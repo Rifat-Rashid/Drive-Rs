@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.22)
+project(drivephysics LANGUAGES C CXX)
+include(PhysX.cmake)
+
+add_library(vehicle STATIC Vehicle.cpp)
+target_compile_features(vehicle PUBLIC cxx_std_17)
+target_compile_options(vehicle PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fexceptions;-ffp-contract=off;-Wall;-Wextra>)
+target_compile_definitions(vehicle PRIVATE NDEBUG PX_PHYSX_STATIC_LIB PX_SUPPORT_PVD=0)
+target_include_directories(vehicle SYSTEM PRIVATE "${PHYSX_ROOT_DIR}/include" "${PXSHARED_PATH}/include")
+target_link_libraries(vehicle PUBLIC PhysXVehicle PhysXExtensions PhysXCooking PhysX log)
+
+add_library(drivephysics SHARED Bridge.cpp)
+target_compile_options(drivephysics PRIVATE -fexceptions -Wall -Wextra)
+target_link_options(drivephysics PRIVATE -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
+target_link_libraries(drivephysics PRIVATE vehicle)
+
+option(DRIVE_NATIVE_TESTS "Build the standalone NDK simulation tests" OFF)
+if(DRIVE_NATIVE_TESTS)
+    add_executable(drivephysx-test tests/VehicleTests.cpp)
+    target_compile_options(drivephysx-test PRIVATE -ffp-contract=off -fexceptions -Wall -Wextra)
+    target_link_libraries(drivephysx-test PRIVATE vehicle)
+endif()

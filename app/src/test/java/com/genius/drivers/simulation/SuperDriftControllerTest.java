@@ -1,0 +1,251 @@
+package com.genius.drivers.simulation;
+
+import com.badlogic.gdx.utils.JsonReader;
+import com.genius.drivers.physics.DriveCommand;
+import com.genius.drivers.physics.VehicleConfig;
+import com.genius.drivers.physics.VehicleState;
+
+import org.junit.Before;
+import org.junit.Test;
+
+import java.util.Arrays;
+
+import static org.junit.Assert.*;
+
+public final class SuperDriftControllerTest {
+    private static final float EPS = 0.0001f;
+    private HandlingConfig config;
+    private VehicleConfig geometry;
+    private VehicleState state;
+    private DriveCommand out;
+    private SuperDriftController control;
+
+    private static Curve flat(float value) {
+        return new Curve(new float[]{0f}, new float[]{value}, new float[]{0}, new float[]{0});
+    }
+
+    private static String wheel(int x, int z) {
+        return "{position:[" + x + ",0," + z + "],radius:0.25,travel:0.5,target:0.5,spring:1000,"
+                + "damper:100,appPoint:0,mass:20,damping:1,forward:[0.4,1,0.8,0.5,1],sideways:[0.2,1,0.5,0.75,1]}";
+    }
+
+    @Before public void buildTestCar() {
+        String wheels = wheel(1,1) + "," + wheel(-1,1) + "," + wheel(1,-1) + "," + wheel(-1,-1);
+        geometry = VehicleConfig.read(new JsonReader().parse(
+                "{physics:{mass:1000,com:[0,0,0],drag:0,angularDrag:0,wheels:[" + wheels + "]}}"));
+        state = new VehicleState(4);
+        Arrays.fill(state.grounded, true);
+        Arrays.fill(state.localHitY, -0.5f);
+        out = new DriveCommand(geometry);
+        config = new HandlingConfig();
+        HandlingConfig.Controller car = config.controller;
+        car.driveTrain = DrivingMath.RWD;
+        car.useCustomMassIncrease = true;
+        car.massIncrease = 1f;
+        car.maxMPH = 160;
+        car.throttleSpeed = car.steerSpeed = car.wheelReturnSpeed = 0.1f;
+        car.maxSteerAngle = 40;
+        car.ackermanAngle = 6;
+        car.steerScaleAtHighSpeed = 0.6f;
+        car.simulationForceMin = car.simulationForceMax = 1;
+        car.arcadeEndMPH = 50;
+        car.tractionControl = 2;
+        car.reverseEntryMaxFriction = 1;
+        car.handbrakeTorque = 3000;
+        car.brakeTorque = 1000;
+        car.antiRollFrontHorizontal = 80;
+        car.antiRollRearHorizontal = 160;
+        car.antiRollVertical = 40;
+        car.useDynamicForwardFriction = true;
+        car.maxFrontSideFriction = 1.2f;
+        car.maxFrontForwardFriction = 1.3f;
+        car.maxRearSideFriction = car.maxRearForwardFriction = 1;
+        car.driftAbility = 1;
+        car.maxDriftGauge = 2;
+        car.driftPowerScale = 2;
+        car.forwardDriftPowerScale = 0.4f;
+        car.awdTorqueSplitToRear = 0.6f;
+        car.cachedGaugeTime = 0.2f;
+        HandlingConfig.Engine e = config.engine;
+        e.numGears = 4;
+        e.horsepower = 400;
+        e.engineTorque = 300;
+        e.finalDriveRatio = 3.2f;
+        e.gearRatios = new float[]{0,2.5f,1.5f,1.2f,0.88f};
+        e.gearSpeeds = new float[]{0,40,80,120,160};
+        e.useCustomGearSpeeds = true;
+        e.maxReverseSpeed = 20;
+        e.shiftUpSpeedScale = 1f;
+        e.gearChangeTimeMilliseconds = 200;
+        e.gearWaitTime = 12;
+        e.engineRPMGearChangeScale = 0.75f;
+        e.minRPM = 500;
+        e.maxRPM = 6000;
+        e.shiftUpRPM = 5000;
+        e.rpm = e.engineRPM = 3000;
+        e.rpmGaugeEnginePercent = 0.5f;
+        e.rpmGaugeMPHPercent = e.rpmGaugeWheelPercent = 0.25f;
+        e.rpmEaseSpeed = 10;
+        e.horsePowerScale = e.torqueScale = 1;
+        e.bounceBackRPM = 100;
+        e.bounceBackDamping = 0.9f;
+        e.powerCurve = flat(0.8f);
+        e.torqueCurve = flat(0.6f);
+        config.wheels = new HandlingConfig.Wheel[4];
+        for (int i = 0; i < 4; i++) config.wheels[i] = new HandlingConfig.Wheel();
+        HandlingConfig.Drift d = config.drift;
+        d.driftForceEase = 0.25f;
+        d.driftTransitionScale = 0.3f;
+        d.driftDamperTime = 0.5f;
+        d.driftDamper = 2;
+        d.inertiaDriftMinMPH = 30;
+        d.pressureDriftMinMPH = 40;
+        d.pressureScale = d.inertiaScale = 1;
+        d.maxPressure = d.maxInertia = 3;
+        d.pressureDamper = d.inertiaDamper = 2;
+        control = new SuperDriftController(config, geometry);
+    }
+
+    @Test public void hermiteMatchesEndpointsAndSlope() {
+        Curve c = new Curve(new float[]{0,2}, new float[]{1,3}, new float[]{0,0}, new float[]{1,0});
+        assertEquals(1f, c.at(-1), 0);
+        assertEquals(2.25f, c.at(1), EPS);
+        assertEquals(3f, c.at(3), 0);
+    }
+
+    @Test public void firstTickFiltersPedalsAfterEngineAndRespectsWheelOrder() {
+        control.setInput(0.8f, 1, 0, 0);
+        control.step(state, out);
+        assertEquals(0.0172634f, control.throttle(), EPS);
+        assertEquals(2998.5f, control.rpm(), EPS);
+        assertTrue(out.steerDegrees[0] > out.steerDegrees[1]);
+        assertTrue(out.steerDegrees[1] > 0);
+        assertEquals(0f, out.steerDegrees[2], 0);
+        for (int i = 0; i < 80; i++) control.step(state, out);
+        assertEquals(1, control.gear());
+        assertEquals(0, out.motorTorque[0], 0);
+        assertTrue(out.motorTorque[2] > 0);
+        assertEquals(out.motorTorque[2], out.motorTorque[3], EPS);
+        control.reset();
+        assertEquals(0, control.gear());
+        control.step(state, out);
+        assertEquals(0f, control.throttle(), 0);
+        assertEquals(0f, out.motorTorque[2], 0);
+    }
+
+    @Test public void automaticReverseUsesNegativeTorqueAndPositiveRpm() {
+        control.setInput(0, 0, 1, 0);
+        for (int i = 0; i < 20; i++) control.step(state, out);
+        assertEquals(-1, control.gear());
+        assertTrue(control.rpm() > 0);
+        assertTrue(out.motorTorque[3] < 0);
+        assertEquals(0, out.brakeTorque[3], 0);
+        assertTrue(out.forceZ < 0);
+    }
+
+    @Test public void handbrakeMotorInhibitionIsDelayedByOneStep() {
+        control.setInput(0, 1, 0, 0);
+        for (int i = 0; i < 80; i++) control.step(state, out);
+        control.setInput(0, 1, 0, 1);
+        control.step(state, out);
+        assertEquals(3000, out.brakeTorque[2], 0);
+        assertTrue(out.motorTorque[2] > 0);
+        control.step(state, out);
+        assertEquals(1e-7f, out.motorTorque[2], 0);
+        control.setInput(0, 1, 0, 0);
+        control.step(state, out);
+        assertEquals(1e-7f, out.motorTorque[2], 0);
+        assertEquals(0f, out.brakeTorque[2], 0);
+        control.step(state, out);
+        assertTrue(out.motorTorque[2] > 0);
+    }
+
+    @Test public void offRoadResponseUsesPreviousHit() {
+        control.setSurface(0, 0.82f, true, true, false);
+        control.step(state, out);
+        assertEquals(1.2f, out.sidewaysStiffness[0], EPS);
+        control.step(state, out);
+        assertEquals(0.984f, out.sidewaysStiffness[0], EPS);
+        assertEquals(1.066f, out.forwardStiffness[0], EPS);
+        assertEquals(1.2f, out.sidewaysStiffness[1], EPS);
+    }
+
+    @Test public void upshiftUsesNewRatioAndPriorSpeedCut() {
+        DriverState s = new DriverState(config);
+        s.engine.gear = 1;
+        s.engine.rpm = 5500;
+        s.forward = 9;
+        s.throttle = 1;
+        s.mph = 45;
+        s.wheelSpeed = 20;
+        s.engine.step(s);
+        assertEquals(2, s.engine.gear);
+        assertEquals(5344.4927f, s.engine.rpm, 0.001f);
+        assertEquals(200f, s.engine.changingMillis, 0);
+        assertEquals(0.48f * DrivingMath.MPH_SCALE, s.engine.power, EPS);
+        assertEquals(0.27f * DrivingMath.MPH_SCALE, s.engine.torque, EPS);
+    }
+
+    @Test public void rpmLimiterBouncesThenDecays() {
+        Powertrain engine = new Powertrain(config);
+        engine.updateRpm(6100);
+        assertEquals(3290, engine.rpm, EPS);
+        assertEquals(90, engine.bounce, EPS);
+    }
+
+    @Test public void pressureAndInertiaUseSeparateSpeedThresholds() {
+        config.controller.isDriftCar = true;
+        DriverState s = driftingInput(0.1f);
+        s.drift.step(s, body(), 2, 0.01f);
+        assertEquals(0.0113843f, s.drift.pressure, EPS);
+        assertEquals(0.0331187f, s.drift.inertia, EPS);
+        assertEquals(0.095445f, s.drift.gauge, EPS);
+        assertFalse(s.drift.active);
+    }
+
+    private DriverState driftingInput(float gauge) {
+        config.controller.driveTrain = DrivingMath.AWD;
+        DriverState s = new DriverState(config);
+        s.throttle = 0.8f;
+        s.side = 2;
+        s.absSteering = s.steering = s.slip = 0.5f;
+        s.mph = 50;
+        s.drift.gauge = gauge;
+        return s;
+    }
+
+    private DrivingBody body() {
+        state.wy = 0.7f;
+        DrivingBody b = new DrivingBody(geometry);
+        b.begin(state, out, 0);
+        return b;
+    }
+
+    @Test public void driftForcesStartOneStepAfterEntryAndIncludeExit() {
+        DriverState s = driftingInput(1.1f);
+        s.drift.step(s, body(), 2, 0.01f);
+        assertTrue(s.drift.active);
+        assertEquals(1.095f, s.drift.gauge, EPS);
+        assertEquals(0f, out.forceX, 0);
+        s.drift.gauge = 0.4f;
+        s.drift.step(s, body(), 2, 0.01f);
+        assertFalse(s.drift.active);
+        assertEquals(0.05925f, s.drift.gauge, EPS);
+        assertEquals(-96f, out.forceX, EPS);
+        assertEquals(38.4f, out.forceZ, EPS);
+        assertEquals(57.6f, out.torqueY, EPS);
+    }
+
+    @Test public void antiRollProducesEqualOppositeForcesAndNonzeroMoments() {
+        float[] travel = {0.375f, 0.125f, 0.25f, 0.625f};
+        for (int i = 0; i < 4; ++i) state.localHitY[i] = -0.25f - 0.5f * travel[i];
+        control.step(state, out);
+        assertEquals(0f, out.forceY, EPS);
+        assertEquals(-30f, out.torqueX, EPS);
+        assertEquals(80f, out.torqueZ, EPS);
+        control.setCollisionFrames(1);
+        control.step(state, out);
+        assertEquals(-90f, out.torqueX, EPS);
+        assertEquals(40f, out.torqueZ, EPS);
+    }
+}

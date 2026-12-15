@@ -1,0 +1,115 @@
+package com.genius.drivers.rendering;
+
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.*;
+import com.badlogic.gdx.graphics.glutils.ShaderProgram;
+import com.badlogic.gdx.math.*;
+import com.badlogic.gdx.utils.Disposable;
+import com.genius.drivers.physics.*;
+
+public final class DriveRenderer implements Disposable {
+    public final PerspectiveCamera camera = new PerspectiveCamera(60,1,1);
+    private final Quaternion rotation = new Quaternion();
+    private final Matrix4 carPose = new Matrix4(), transform = new Matrix4(), identity = new Matrix4();
+    private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
+    private final VehicleConfig vehicle;
+    private final Geometry car, world;
+    private final ShaderProgram shader;
+    private final int[] mounts;
+
+    public DriveRenderer(VehicleConfig config, String base) {
+        vehicle = config;
+        shader = new ShaderProgram(Gdx.files.internal("shaders/surface.vert"),
+                                   Gdx.files.internal("shaders/surface.frag"));
+        if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
+        car = new Geometry(base,"car.bin");
+        world = new Geometry(base,"world.bin");
+        mounts = new int[vehicle.count + 1];
+        for (Geometry.Part part : car.parts) {
+            if (part.mount==0) continue;
+            float nearest = Float.POSITIVE_INFINITY;
+            for (int i=0; i<vehicle.count; i++) {
+                float d = Vector2.dst2(part.pivot.x, -part.pivot.z, vehicle.wheelX[i], vehicle.wheelZ[i]);
+                if (d<nearest) {
+                    nearest = d;
+                    mounts[part.mount] = i;
+                }
+            }
+        }
+        camera.near = .16f;
+        camera.far = 610;
+    }
+
+    public static void collision(VehiclePhysics scene, String file, int layer) {
+        Geometry.attach(scene,file,layer);
+    }
+
+    public void resize(int w, int h) {
+        camera.viewportWidth = w;
+        camera.viewportHeight = h;
+        camera.update();
+    }
+
+    public void draw(VehicleState s, DriveCommand input, float braking) {
+        Coordinates.vector(position,s.x,s.y,s.z);
+        Coordinates.rotation(rotation,s.qx,s.qy,s.qz,s.qw);
+        front.set(0,0,-1).rot(carPose.set(position,rotation));
+        front.y = 0;
+        front.nor();
+        GL20 gl = Gdx.gl;
+        gl.glEnable(GL20.GL_DEPTH_TEST);
+        gl.glDepthMask(true);
+        gl.glClearColor(.685f,.81f,.91f,1);
+        gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
+        gl.glDisable(GL20.GL_BLEND);
+        gl.glEnable(GL20.GL_CULL_FACE);
+        gl.glCullFace(GL20.GL_BACK);
+        shader.bind();
+        shader.setUniformMatrix("u_viewProjection",camera.combined);
+        shader.setUniformf("u_eye",camera.position);
+        shader.setUniformf("u_body",eye.set(camera.position).sub(position));
+        shader.setUniformf("u_front",front);
+        shader.setUniformf("u_brake",braking);
+        shader.setUniformi("u_tex",0);
+        shader.setUniformMatrix("u_model",identity);
+        for (Geometry.Part part : world.parts) {
+            if (!camera.frustum.boundsInFrustum(part.bounds)) continue;
+            if ((part.flags&1)!=0) gl.glDisable(GL20.GL_CULL_FACE);
+            render(part,part.flags|16);
+            if ((part.flags&1)!=0) gl.glEnable(GL20.GL_CULL_FACE);
+        }
+        for (Geometry.Part part : car.parts) {
+            transform.set(carPose);
+            if (part.mount!=0) {
+                int i = mounts[part.mount];
+                float h = vehicle.wheelY[i] - vehicle.suspensionDistance[i]*(1-vehicle.target[i])+s.jounce[i];
+                transform.translate(part.pivot.x,h,part.pivot.z)
+                        .rotate(Vector3.Y,-input.steerDegrees[i])
+                        .rotateRad(Vector3.X,-s.spinRadians[i]);
+            }
+            if ((part.flags&2)!=0) {
+                gl.glDepthMask(false);
+                gl.glEnable(GL20.GL_BLEND);
+                gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
+            }
+            shader.setUniformMatrix("u_model", transform);
+            render(part,part.flags);
+        }
+        gl.glDisable(GL20.GL_BLEND);
+        gl.glDisable(GL20.GL_CULL_FACE);
+        gl.glDisable(GL20.GL_DEPTH_TEST);
+        gl.glDepthMask(true);
+    }
+
+    private void render(Geometry.Part part,int mode) {
+        shader.setUniformi("u_mode",mode);
+        part.texture.bind(0);
+        part.mesh.render(shader,GL20.GL_TRIANGLES);
+    }
+
+    @Override public void dispose() {
+        shader.dispose();
+        car.dispose();
+        world.dispose();
+    }
+}

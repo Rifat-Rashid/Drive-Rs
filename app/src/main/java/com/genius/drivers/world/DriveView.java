@@ -1,0 +1,172 @@
+package com.genius.drivers.world;
+
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.Input;
+import com.badlogic.gdx.InputAdapter;
+import com.badlogic.gdx.graphics.PerspectiveCamera;
+import com.badlogic.gdx.math.MathUtils;
+import com.badlogic.gdx.math.Quaternion;
+import com.badlogic.gdx.math.Vector3;
+import com.genius.drivers.physics.VehicleState;
+import com.genius.drivers.rendering.Coordinates;
+
+/** Driving controls and the chase camera, sampled once per rendered frame. */
+public final class DriveView extends InputAdapter {
+    /** The toolbar, pedals and instruments respond differently to wider screens. */
+    public enum Canvas {
+        TOOLBAR, PEDALS, INSTRUMENTS;
+
+        public static final float WIDTH = 1280, HEIGHT = 720;
+
+        /** Pixels per reference unit, blending width and height in log space. */
+        public float scale(float width, float height) {
+            float sx = width / WIDTH;
+            if (this == TOOLBAR) return sx;
+            float middle = (float) Math.sqrt(sx * (height / HEIGHT));
+            return this == INSTRUMENTS ? middle : (float) Math.sqrt(sx * middle);
+        }
+    }
+
+    /** Fractions of the reference canvas, with the origin at the upper left. */
+    public enum Control {
+        LEFT(62, 389, 116, 111), RIGHT(211, 391, 116, 110),
+        BRAKE(1001, 380, 89, 131), THROTTLE(1133, 375, 88, 139),
+        HANDBRAKE(1139, 245, 85, 68), RESET(210, 8, 36, 36), PAUSE(113, 9, 24, 35);
+
+        public final float x, y, width, height;
+
+        Control(int x, int y, int width, int height) {
+            this.x = x / 1280f;
+            this.y = y / 720f;
+            this.width = width / 1280f;
+            this.height = height / 720f;
+        }
+
+        public boolean contains(float u, float v) {
+            return u >= x && u < x + width && v >= y && v < y + height;
+        }
+
+        public Canvas canvas() {
+            return this == RESET || this == PAUSE ? Canvas.TOOLBAR : Canvas.PEDALS;
+        }
+
+        // Pedals attach to the nearest side and are vertically centered as a group.
+        private float offsetX(float w) { return x < .5f ? 0 : w - Canvas.WIDTH; }
+        private float offsetY(float h) { return canvas() == Canvas.TOOLBAR ? 0 : (h - Canvas.HEIGHT) / 2; }
+
+        public float centerX(float w) { return offsetX(w) + (x + width/2) * Canvas.WIDTH; }
+        public float centerY(float h) { return offsetY(h) + (y + height/2) * Canvas.HEIGHT; }
+
+        public boolean hit(float px, float py, float screenWidth, float screenHeight) {
+            float scale = canvas().scale(screenWidth, screenHeight);
+            return contains((px / scale - offsetX(screenWidth / scale)) / Canvas.WIDTH,
+                    (py / scale - offsetY(screenHeight / scale)) / Canvas.HEIGHT);
+        }
+    }
+
+    public float throttle, brake, steer, handbrake;
+    public boolean resetPressed, pausePressed;
+
+    private boolean resetTap, pauseTap;
+    private final Quaternion car = new Quaternion(), follow = new Quaternion();
+    private final Vector3 forward = new Vector3(), right = new Vector3();
+    private boolean initialized, low;
+    private float distance, height, extraDistance, rotationRate;
+
+    public DriveView() {
+        setVehicleSize(4.018649f, 1.275121f);
+    }
+
+    /** Local bounds of the vehicle with its wheels installed, in metres. */
+    public void setVehicleSize(float length, float bodyHeight) {
+        float back = 4.5f, up = 1.5f;
+        if (bodyHeight > 2.4f || length > 6) {
+            back = length * 1.5f;
+            up = bodyHeight * 1.5f;
+        } else if (bodyHeight > 2 || length > 5) {
+            back = length * 1.1f;
+            up = bodyHeight * 1.05f;
+        } else if (length > 4) {
+            back = length * 1.1f;
+            up = bodyHeight * .99f;
+        } else if (bodyHeight >= 1.8f) {
+            back = length * 1.33f;
+            up = bodyHeight * 1.33f;
+        }
+        distance = (back - .2f) * .847f;
+        height = up * .691f;
+    }
+
+    public void reset() {
+        initialized = low = false;
+        rotationRate = extraDistance = 0;
+        resetPressed = pausePressed = resetTap = pauseTap = false;
+        steer = throttle = brake = handbrake = 0;
+    }
+
+    // A quick tap can begin and end between two frames.
+    @Override public boolean touchDown(int x, int y, int pointer, int button) {
+        float width = Gdx.graphics.getWidth(), height = Gdx.graphics.getHeight();
+        resetTap |= Control.RESET.hit(x, y, width, height);
+        pauseTap |= Control.PAUSE.hit(x, y, width, height);
+        return resetTap || pauseTap;
+    }
+
+    public void sample() {
+        Input input = Gdx.input;
+        resetPressed = resetTap;
+        pausePressed = pauseTap;
+        resetTap = pauseTap = false;
+        float width = Gdx.graphics.getWidth(), height = Gdx.graphics.getHeight();
+        boolean left = false, right = false;
+        throttle = brake = handbrake = 0;
+        for (int i = 0; i < input.getMaxPointers(); i++) {
+            if (!input.isTouched(i)) continue;
+            int x = input.getX(i), y = input.getY(i);
+            left |= Control.LEFT.hit(x, y, width, height);
+            right |= Control.RIGHT.hit(x, y, width, height);
+            if (Control.THROTTLE.hit(x, y, width, height)) throttle = 1;
+            if (Control.BRAKE.hit(x, y, width, height)) brake = 1;
+            if (Control.HANDBRAKE.hit(x, y, width, height)) handbrake = 1;
+        }
+        steer = left == right ? 0 : right ? 1 : -1;
+    }
+
+    public void update(PerspectiveCamera camera, VehicleState s, float dt) {
+        Coordinates.rotation(car, s.qx, s.qy, s.qz, s.qw);
+        float speed = Vector3.len(s.vx, s.vy, s.vz);
+        float speedRatio = Math.min(1, speed * 2.23694f / 200f);
+        extraDistance += .2f * (.75f * speedRatio - extraDistance);
+        boolean airborne = true;
+        for (boolean grounded : s.grounded) airborne &= !grounded;
+        rotationRate += .2f * ((airborne && !low ? .01f : 3.2f) - rotationRate);
+
+        if (!initialized) {
+            follow.set(car);
+            initialized = true;
+        } else {
+            float t = 1 - (float)Math.exp(-rotationRate * dt);
+            float sign = follow.dot(car) < 0 ? -1 : 1;
+            follow.mul(1 - t).add(car.x * sign * t, car.y * sign * t,
+                    car.z * sign * t, car.w * sign * t).nor();
+        }
+        follow.transform(forward.set(0, 0, -1));
+        Coordinates.vector(camera.position, s.x, s.y, s.z).mulAdd(forward, -distance - extraDistance);
+        camera.position.y += height * (1 - .25f * Math.min(1, speed * 3.6f / 100f));
+        camera.up.set(Vector3.Y);
+        camera.lookAt(s.x, s.y, -s.z);
+        camera.position.mulAdd(camera.up, -.15f);
+        low = camera.position.y < s.y + .5f;
+
+        // Pitch about the image's horizontal axis, then bank around the new sight line.
+        camera.rotate(right.set(camera.direction).crs(camera.up).nor(), 9f);
+        car.transform(right.set(Vector3.X));
+        float lateral = right.dot(s.vx, s.vy, -s.vz);
+        float bank = 30 * MathUtils.clamp(lateral, -1, 1) * Math.min(1, Math.abs(lateral) / 50);
+        camera.up.rotate(camera.direction, -MathUtils.clamp(bank, -15, 15));
+        float aspect = camera.viewportWidth / camera.viewportHeight;
+        float scale = aspect > 1.5f ? 1f : (1 + (16f / 9) / aspect) * .5f;
+        camera.fieldOfView = 63 * scale - 1 + 5 * speedRatio;
+        camera.update();
+    }
+}
