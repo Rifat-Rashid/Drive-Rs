@@ -1,0 +1,27 @@
+# Project-local work, editor settings and private content
+/.idea/
+/.gradle/
+/.kotlin/
+/local.properties
+*.iml
+.DS_Store
+**/build/
+/captures/
+.externalNativeBuild
+.cxx
+*.jks
+*.keystore
+*.xapk
+*.apk
+*.aab
+/agents.md
+/AGENTS.md
+/PROGRESS.md
+/docs/
+/audit/
+/recovered/
+/tools/
+/app/src/main/assets/local/
+/app/src/debug/assets/local/
+__pycache__/
+*.pyc
