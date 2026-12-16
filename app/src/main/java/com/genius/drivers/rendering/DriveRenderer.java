@@ -6,6 +6,7 @@ import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.math.*;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.*;
+import com.genius.drivers.traffic.TrafficSystem;
 
 public final class DriveRenderer implements Disposable {
     public final PerspectiveCamera camera = new PerspectiveCamera(60,1,1);
@@ -18,12 +19,16 @@ public final class DriveRenderer implements Disposable {
     private final Sky sky = new Sky();
     private final ShaderProgram shader;
     private int[] mounts;
+    private final TrafficSystem traffic;
+    private final Geometry[] models = new Geometry[5];
+    private final int[][] trafficMount = new int[5][];
 
-    public DriveRenderer() {
+    public DriveRenderer(TrafficSystem traffic) {
+        this.traffic=traffic;
         shader = new ShaderProgram(Gdx.files.internal("shaders/surface.vert"),
                                    Gdx.files.internal("shaders/surface.frag"));
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
-        world = new WorldStream();
+        world = new WorldStream(traffic);
         camera.near = .16f;
         camera.far = 610;
     }
@@ -32,7 +37,11 @@ public final class DriveRenderer implements Disposable {
         if (car!=null) car.dispose();
         vehicle = config;
         car = new Geometry(base,file);
-        mounts = new int[vehicle.count + 1];
+        mounts = bindWheels(vehicle,car);
+    }
+
+    private static int[] bindWheels(VehicleConfig vehicle,Geometry car) {
+        int[] mounts = new int[vehicle.count + 1];
         for (Geometry.Part part : car.parts) {
             if (part.mount==0) continue;
             float nearest = Float.POSITIVE_INFINITY;
@@ -44,6 +53,7 @@ public final class DriveRenderer implements Disposable {
                 }
             }
         }
+        return mounts;
     }
 
     public void bind(VehiclePhysics scene) {
@@ -60,7 +70,7 @@ public final class DriveRenderer implements Disposable {
         camera.update();
     }
 
-    public void draw(VehicleState s, DriveCommand input, float braking) {
+    public void draw(VehicleState s, DriveCommand input, float braking, boolean showTraffic) {
         Coordinates.vector(position,s.x,s.y,s.z);
         Coordinates.rotation(rotation,s.qx,s.qy,s.qz,s.qw);
         front.set(0,0,-1).rot(carPose.set(position,rotation));
@@ -89,6 +99,29 @@ public final class DriveRenderer implements Disposable {
             render(part,part.flags|16);
             if ((part.flags&1)!=0) gl.glEnable(GL20.GL_CULL_FACE);
         }
+        if (showTraffic) for (TrafficSystem.Car actor:traffic.cars) {
+            if (!actor.active) continue;
+            VehicleState other=actor.state;
+            if (!camera.frustum.sphereInFrustum(other.x,other.y,-other.z,6)) continue;
+            int i=actor.model;
+            if (models[i]==null) {
+                models[i]=new Geometry("local/traffic_models/","car"+i+".bin");
+                trafficMount[i]=bindWheels(actor.config,models[i]);
+            }
+            vehicle(other,actor.config,actor.command,models[i],trafficMount[i],actor.brake);
+        }
+        vehicle(s,vehicle,input,car,mounts,braking);
+        gl.glDisable(GL20.GL_CULL_FACE);
+        gl.glDisable(GL20.GL_DEPTH_TEST);
+    }
+
+    private void vehicle(VehicleState s, VehicleConfig vehicle, DriveCommand input, Geometry car,
+                         int[] mounts,float brake) {
+        GL20 gl=Gdx.gl;
+        shader.setUniformf("u_brake",brake);
+        Coordinates.vector(position,s.x,s.y,s.z);
+        Coordinates.rotation(rotation,s.qx,s.qy,s.qz,s.qw);
+        carPose.set(position,rotation);
         for (Geometry.Part part : car.parts) {
             transform.set(carPose);
             if (part.mount!=0) {
@@ -107,8 +140,6 @@ public final class DriveRenderer implements Disposable {
             render(part,part.flags);
         }
         gl.glDisable(GL20.GL_BLEND);
-        gl.glDisable(GL20.GL_CULL_FACE);
-        gl.glDisable(GL20.GL_DEPTH_TEST);
         gl.glDepthMask(true);
     }
 
@@ -122,6 +153,8 @@ public final class DriveRenderer implements Disposable {
         shader.dispose();
         sky.dispose();
         car.dispose();
+        for (Geometry geometry:models) if (geometry!=null) geometry.dispose();
+        traffic.close();
         world.dispose();
     }
 }

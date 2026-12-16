@@ -6,6 +6,7 @@ import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.physics.VehiclePhysics;
+import com.genius.drivers.traffic.TrafficSystem;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -21,6 +22,7 @@ final class WorldStream implements Disposable {
     private Future<Data> request;
     private Tile pending;
     private VehiclePhysics physics;
+    private final TrafficSystem traffic;
     final List<Geometry> visible=new ArrayList<>();
     private int current=Integer.MIN_VALUE;
 
@@ -83,7 +85,8 @@ final class WorldStream implements Disposable {
         }
     }
 
-    WorldStream() {
+    WorldStream(TrafficSystem traffic) {
+        this.traffic=traffic;
         for (JsonValue item : new JsonReader().parse(Gdx.files.internal(BASE+"index.json"))) {
             Tile t=new Tile(item.getInt(0),item.getInt(1),item.getInt(2)!=0);
             if (catalog.put(id(t.x,t.z),t)!=null) throw new IllegalArgumentException("Duplicate cell "+t.stem);
@@ -109,6 +112,8 @@ final class WorldStream implements Disposable {
         tile.geometry=new Geometry(BASE,data.render,textures);
         data.render=null;
         tile.attach(physics);
+        traffic.addRoad(data.terrain,9,tile.x,tile.z);
+        if (data.road!=null) traffic.addRoad(data.road,15,tile.x,tile.z);
         active.add(tile);
         visible.add(tile.geometry);
         Gdx.app.debug("World","Loaded "+tile.x+","+tile.z);
@@ -138,6 +143,8 @@ final class WorldStream implements Disposable {
             active.remove(i);
             visible.remove(t.geometry);
             t.detach(physics);
+            traffic.removeRoad(t.data.terrain);
+            if (t.data.road!=null) traffic.removeRoad(t.data.road);
             t.geometry.dispose();
             t.geometry=null;
             t.data.close();

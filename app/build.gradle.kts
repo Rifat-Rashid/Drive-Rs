@@ -34,7 +34,7 @@ android {
     }
     sourceSets["main"].jniLibs.srcDir(nativeLibs.get().asFile)
     sourceSets["main"].assets.srcDir("src/main/cpp/notices")
-    androidResources { noCompress += listOf("bin", "ogg", "drz") }
+    androidResources { noCompress += listOf("ogg", "drz") }
     compileSdk {
         version = release(37)
     }
@@ -70,8 +70,6 @@ tasks.named("preBuild") { dependsOn(unpackGdx) }
 dependencies {
     implementation(libs.gdx.core)
     implementation(libs.gdx.android)
-    implementation(libs.appcompat)
-    implementation(libs.material)
     testImplementation(libs.junit)
     androidTestImplementation(libs.espresso.core)
     androidTestImplementation(libs.ext.junit)

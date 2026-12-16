@@ -10,6 +10,7 @@ import com.genius.drivers.world.DriveView;
 import com.genius.drivers.ui.DriveHud;
 import com.genius.drivers.ui.Garage;
 import com.genius.drivers.audio.EngineAudio;
+import com.genius.drivers.traffic.TrafficSystem;
 import com.genius.drivers.surfaces.SurfaceSystem;
 
 final class DriveGame extends ApplicationAdapter {
@@ -37,6 +38,8 @@ final class DriveGame extends ApplicationAdapter {
     private boolean choosing;
     private Preferences save;
     private float length;
+    private TrafficSystem traffic;
+    private boolean trafficEnabled;
 
     DriveGame(String run) { this.run=run; }
 
@@ -57,7 +60,8 @@ final class DriveGame extends ApplicationAdapter {
             int choice=save.getInteger("mode",1);
             if (choice>=0 && choice<3) mode=SuperDriftController.Mode.values()[choice];
         }
-        renderer = new DriveRenderer();
+        traffic = new TrafficSystem();
+        renderer = new DriveRenderer(traffic);
         Gdx.input.setInputProcessor(view);
         hud = new DriveHud();
         garage = new Garage();
@@ -87,6 +91,7 @@ final class DriveGame extends ApplicationAdapter {
         view.setVehicleSize(length,size[1]);
         scene = new VehiclePhysics(config);
         flat = "flat".equals(run) || "turn".equals(run);
+        trafficEnabled = !flat && !"road".equals(run) && !"manual".equals(run);
         if (flat) {
             scene.addPlane(0);
             spawn = new float[4];
@@ -102,6 +107,7 @@ final class DriveGame extends ApplicationAdapter {
     }
 
     private void reset() {
+        traffic.reset();
         driver.reset();
         effects.reset();
         command.reset(config);
@@ -143,7 +149,7 @@ final class DriveGame extends ApplicationAdapter {
             }
             if (choosing) {
                 garage.camera(renderer.camera,scene.state(),length,delta);
-                renderer.draw(scene.state(),command,0);
+                renderer.draw(scene.state(),command,0,false);
                 garage.draw(vehicles.get(selected),mode);
                 return;
             }
@@ -169,7 +175,7 @@ final class DriveGame extends ApplicationAdapter {
             audio.update(driver,delta,effects);
             view.update(renderer.camera,scene.state(),delta);
         }
-        renderer.draw(scene.state(), command, driver.brake());
+        renderer.draw(scene.state(), command, driver.brake(),trafficEnabled);
         effects.draw(renderer.camera);
         hud.draw(view,driver,paused);
         if (log!=null) log.frame(step);
@@ -188,8 +194,16 @@ final class DriveGame extends ApplicationAdapter {
         effects.sample(state,driver);
         driver.step(state,command);
         scene.step(command);
+        if (trafficEnabled) traffic.step(state,renderer.camera);
         if (!Float.isFinite(state.x+state.y+state.z)) throw new IllegalStateException("Nonfinite pose at step "+step);
         ++step;
+        if (log!=null && step%200==0) {
+            StringBuilder report=new StringBuilder("vehicles="+traffic.activeCount());
+            for (TrafficSystem.Car actor:traffic.cars) if (actor.active)
+                report.append(" ").append(actor.model).append('@').append(actor.state.x)
+                        .append(',').append(actor.state.y).append(',').append(actor.state.z);
+            Gdx.app.log("Traffic",report.toString());
+        }
         if (log!=null) log.record(step,steer,gas,brake,hand,state,command,driver);
         if (log!=null && step>=1500) { log.dispose(); log=null; }
         if (!flat && state.y < spawn[1]-65) reset();
