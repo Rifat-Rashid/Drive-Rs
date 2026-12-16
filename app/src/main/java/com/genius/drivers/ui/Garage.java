@@ -1,199 +1,297 @@
 package com.genius.drivers.ui;
 
 import com.badlogic.gdx.Gdx;
-import com.badlogic.gdx.graphics.*;
-import com.badlogic.gdx.graphics.g2d.*;
-import com.badlogic.gdx.graphics.glutils.ShapeRenderer;
-import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.math.MathUtils;
 import com.badlogic.gdx.utils.*;
-import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.vehicles.PaintShop;
+import com.genius.drivers.audio.MenuMusic;
 import com.genius.drivers.progression.PlayerProgress;
-import com.genius.drivers.simulation.SuperDriftController.Mode;
+
+import java.util.Locale;
+
+import static com.genius.drivers.ui.GarageLayout.*;
 
 public final class Garage implements Disposable {
-    public enum Action { NONE, PREVIOUS, NEXT, MODE, SELECT, BUY, HOME }
-    private final ShapeRenderer ui = new ShapeRenderer();
-    private final SpriteBatch batch = new SpriteBatch();
-    private final BitmapFont font = new BitmapFont();
-    private final Matrix4 projection = new Matrix4();
-    private final Color cyan = Color.valueOf("72dfff");
-    private final Color white = Color.valueOf("f5f6fb");
-    private float width;
-    private float angle;
-
+    public enum Action { NONE, PREVIOUS, NEXT, SELECT, BUY, HOME }
+    private static final String[] LABELS={"COST:","BHP:","0-60:","WEIGHT:","DRIVETRAIN:","CLASS:","CLASS UPGRADED:"};
+    private static final String[] PARTS={"ENGINE","BRAKES","SUSPENSION","WEIGHT REDUCTION","WHEELS","UNDERGLOW","PAINT","METALLIC PAINT"};
+    private final MenuCanvas ui=new MenuCanvas();
     private final PaintShop paint;
+    private final MenuMusic music;
     private final PlayerProgress player;
-    private boolean confirm;
-    private static final int COLUMNS=9, PITCH=42, SIDE=COLUMNS*PITCH;
+    private final JsonValue stats=new JsonReader().parse(Gdx.files.internal("local/showroom/stats.json"));
+    private final String[] values=new String[LABELS.length];
+    private String shown,notice;
+    private float noticeTime;
+    private boolean confirm,upgrades,drag,down,orbit;
+    private float startX,startY,scroll,initialScroll,yaw,pitch,panX,panY;
+    private int prevX,prevY;
 
-    public Garage(PaintShop paint,PlayerProgress player) {
-        this.player=player;
+    public Garage(PaintShop paint,PlayerProgress player,MenuMusic music) {
+        this.music=music;
         this.paint=paint;
-        font.getRegion().getTexture().setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+        this.player=player;
     }
 
+    public void enter() {
+        yaw=pitch=panX=panY=noticeTime=0;
+        down=orbit=drag=upgrades=confirm=false;
+    }
+
+    private int index(String id) {
+        int i=0;
+        for (JsonValue row:stats) {
+            if (id.equals(row.getString("id"))) return i;
+            i++;
+        }
+        throw new IllegalArgumentException("Missing showroom entry "+id);
+    }
+
+    public int neighbour(String id,int direction,JsonValue cars) {
+        int next=GarageLayout.neighbour(index(id),direction,stats.size);
+        String key=stats.get(next).getString("id");
+        int i=0;
+        for (JsonValue car:cars) {
+            if (key.equals(car.getString("id"))) return i;
+            i++;
+        }
+        throw new IllegalArgumentException("Missing car "+key);
+    }
+
+    public float yaw() { return yaw; }
+    public float pitch() { return pitch; }
+
     public Action back() {
+        down=false;
         if (confirm) confirm=false;
-        else if (paint.open) paint.close();
+        else if (paint.open) {
+            paint.close();
+            upgrades=true;
+        } else if (upgrades) upgrades=false;
         else return Action.HOME;
         return Action.NONE;
     }
 
-    public Action input(String id) {
-        if (!Gdx.input.justTouched()) return Action.NONE;
-        float x=Gdx.input.getX()/(float)Gdx.graphics.getWidth();
-        float y=Gdx.input.getY()/(float)Gdx.graphics.getHeight();
+    private void message(String s) {
+        notice=s;
+        noticeTime=2;
+    }
+
+    public Action input(String id,float dt) {
+        noticeTime-=dt;
+        float unit=HEIGHT/Gdx.graphics.getHeight(), w=Gdx.graphics.getWidth()*unit;
+        float x=Gdx.input.getX()*unit,y=Gdx.input.getY()*unit;
+        float ratio=WIDTH/w,dx=x*ratio,dy=y*ratio,h=HEIGHT*ratio;
+        if (Gdx.input.justTouched()) {
+            down=true;
+            drag=false;
+            initialScroll=scroll;
+            prevX=Gdx.input.getX();
+            prevY=Gdx.input.getY();
+            startX=x;
+            startY=y;
+            orbit=!confirm && !upgrades && y>145 && y<952 && (!paint.open || dx>495);
+        }
+        if (down) {
+            if (Math.abs(x-startX)>14 || Math.abs(y-startY)>14) drag=true;
+            if (drag && orbit) {
+                float gain=.002f*60*dt*20;
+                panX-=(Gdx.input.getX()-prevX)*gain;
+                panY-=(Gdx.input.getY()-prevY)*gain;
+            } else if (drag && paint.open && startX*ratio<=495) {
+                scroll=MathUtils.clamp(initialScroll+(startY-y)*ratio,0,limit(paint.options().size()));
+            }
+            prevX=Gdx.input.getX();
+            prevY=Gdx.input.getY();
+        }
+        yaw+=panX;
+        pitch=MathUtils.clamp(pitch+panY,-87,2.88f);
+        float damping=Math.max(0,1-dt*10);
+        panX*=damping;
+        panY*=damping;
+        if (!down || Gdx.input.isTouched(0)) return Action.NONE;
+        down=false;
+        if (drag) return Action.NONE;
         if (confirm) {
             confirm=false;
-            if (Math.abs(x*width-(width/2+140))<115 && y*720>384 && y*720<456) return Action.BUY;
+            if (x>w/2+20 && x<w/2+314 && y>=570 && y<666) return Action.BUY;
+            return Action.NONE;
+        }
+        if (x<170 && y<104) {
+            if (paint.open) paint.close();
+            return Action.HOME;
+        }
+        if (Math.abs(y-78)<64 && Math.abs(Math.abs(x-w/2)-364)<64) {
+            if (paint.open) paint.close();
+            enter();
+            return x<w/2 ? Action.PREVIOUS : Action.NEXT;
+        }
+        if (y>=968 && y<=1064) {
+            if (x>=200 && x<=620 && player.owns(id)) {
+                if (paint.open) paint.close();
+                upgrades=!upgrades;
+                return Action.NONE;
+            }
+            if (player.owns(id) && x>=w-208 && x<w-16) {
+                if (paint.open) paint.close();
+                return Action.SELECT;
+            }
+            if (x>=56 && x<184) music.toggle();
+        }
+        if (!player.owns(id) && x>=w-390 && x<w-33 && y>=920 && y<1048) {
+            if (player.canBuy(id)) confirm=true;
+            else message("INSUFFICIENT "+(player.currency(id)==PlayerProgress.Currency.GOLD?"GOLD":"CREDITS"));
+            return Action.NONE;
+        }
+        if (upgrades) {
+            int item=upgrade(dx,dy,h,PARTS.length);
+            if (item==6 || item==7) {
+                if (paint.editable()) {
+                    upgrades=false;
+                    paint.open=true;
+                    paint.metal=item==7;
+                    scroll=limit(paint.options().size())*.5f;
+                } else message("PAINT UNAVAILABLE");
+            } else if (item>=0) message(PARTS[item]+" UNAVAILABLE");
+            else if (dy<paintTop(h) || dy>paintTop(h)+720 || dx<90 || dx>1830) upgrades=false;
             return Action.NONE;
         }
         if (paint.open) {
-            float dx=x*width-(width-SIDE-30), dy=y*720-168;
-            if (y>.84f) {
-                if (x<.3f) paint.close();
-                else if (x*width>=width-245) paint.buy();
-            } else if (dx>=0 && dx<SIDE && dy>=-48 && dy<0) {
-                paint.metal=dx>SIDE/2f;
-            } else if (dx>=0 && dx<SIDE && dy>=0 && dy<PITCH*10) {
-                paint.preview((int)(dy/PITCH)*COLUMNS+(int)(dx/PITCH));
+            int key=swatch(dx,dy,h,scroll,paint.options().size());
+            if (key>=0) paint.preview(key);
+            else if (!paint.owned() && Math.abs(x-w/2)<170 && y>=816 && y<906) {
+                if (!paint.buy()) message("INSUFFICIENT CREDITS");
             }
-            return Action.NONE;
         }
-        if (y<.16f && x<.18f) return Action.HOME;
-        if (y>.84f && Math.abs(x-.5f)<.09f) {
-            if (paint.editable() && player.owns(id)) paint.open=true;
-            return Action.NONE;
-        }
-        if (y<.23f && Math.abs(x-.31f)<.064f) return Action.PREVIOUS;
-        if (y<.23f && Math.abs(x-.69f)<.064f) return Action.NEXT;
-        if (y>.84f && x*width>=width-245) {
-            if (player.owns(id)) return Action.SELECT;
-            confirm=player.canBuy(id);
-            return Action.NONE;
-        }
-        if (y>.77f && x<.28f) return Action.MODE;
         return Action.NONE;
     }
 
-    public void camera(PerspectiveCamera camera, VehicleState state, float length, float delta) {
-        angle = (angle+delta*.16f)%6.283185f;
-        float yaw = angle + 1.47f;
-        float radius = length * 1.24f;
-        camera.position.set(state.x+radius*(float)Math.sin(yaw),state.y+length*.285f,
-                -state.z-radius*(float)Math.cos(yaw));
-        camera.up.set(0,1,0);
-        camera.lookAt(state.x,state.y,-state.z);
-        camera.fieldOfView=42;
-        camera.update();
+    private void refresh(String id) {
+        if (id.equals(shown)) return;
+        JsonValue row=stats.get(index(id));
+        shown=id;
+        values[0]=Integer.toString(row.getInt("cost"))+("GOLD".equals(row.getString("currency"))?" GOLD":"");
+        values[1]=String.valueOf(Math.round(row.getFloat("bhp")));
+        values[2]=row.getFloat("stockToSixty")+" secs";
+        values[3]=String.valueOf(Math.round(row.getFloat("weight")));
+        values[4]=row.getString("driveTrain");
+        values[5]=row.getString("performanceClass");
+        values[6]="--";
     }
 
-    private void label(String s, float x, float y, float size, Color color, int align) {
-        font.setColor(color);
-        font.getData().setScale(size/font.getCapHeight());
-        font.draw(batch,s,x,y,0,align,false);
-        font.getData().setScale(1f);
-    }
+    public void draw(String id) {
+        refresh(id);
+        boolean owned=player.owns(id);
+        float w=HEIGHT*Gdx.graphics.getWidth()/Gdx.graphics.getHeight(),center=w/2;
+        String name=stats.get(index(id)).getString("name");
+        ui.begin(w,HEIGHT);
+        ui.image("home",40,22,77,67,1,.8f);
+        ui.text("title","LV: "+player.level()+" XP: "+player.xp(),1,124,48,false,.86f);
+        ui.text("title",player.xp()+" / "+player.nextLevelXp(),1,159,24,false,.63f);
+        ui.strip(0,205,399,44,.04f,.58f,.87f,.81f,false);
+        ui.strip(0,257,399,44,.04f,.58f,.87f,.6f,false);
+        ui.shade(0,307,279,44,.60f);
+        ui.text("wide","CR  "+player.credits(),4,227,44,false,.84f);
+        ui.text("wide","TOKENS: 0",6,279,32,false,.84f);
+        ui.image("gold",7,317,46,30,1,1);
+        ui.text("wide",Integer.toString(player.gold()),65,328,43,false,.86f);
 
-    public void draw(JsonValue car, Mode mode) {
-        String id=car.getString("id");
-        boolean owned=player.owns(id), canBuy=player.canBuy(id);
-        String price=player.price(id)+" "+(player.currency(id)==PlayerProgress.Currency.GOLD?"GOLD":"CR");
-        width = 720f*Gdx.graphics.getWidth()/Gdx.graphics.getHeight();
-        projection.setToOrtho2D(0,0,width,720);
-        ui.setProjectionMatrix(projection);
-        Gdx.gl.glEnable(GL20.GL_BLEND);
-        Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
-        ui.begin(ShapeRenderer.ShapeType.Filled);
-        ui.setColor(.025f,.035f,.055f,.75f);
-        ui.rect(0,610,width,110);
-        ui.rect(0,0,width,118);
-        ui.setColor(.02f,.025f,.035f,.68f);
-        if (!paint.open) {
-            for (int i=0;i<3;i++) ui.rect(width-286,488-i*57,286,48);
-            if (owned && paint.editable()) ui.rect(width*.41f,17,width*.18f,83);
+        ui.text("wide",name.toUpperCase(Locale.ROOT),center,29,45,true,.84f);
+        ui.symbol("right",center-364+64,14,-128,128,.76f);
+        ui.symbol("right",center+364-64,14,128,128,.76f);
+        if (owned && !upgrades) {
+            ui.strip(center-195,151,390,44,.01f,.59f,.9f,.87f,true);
+            ui.text("wide","OWNED",center,172,36,true,.85f);
+        }
+        if (!upgrades) drawStats(w-532,name);
+        if (paint.open && !paint.owned()) {
+
+            ui.panel(center-170,816,340,90,.78f);
+            ui.text("title","Buy for "+paint.cost(),center,861,40,true,1);
+        }
+        ui.panel(56,968,128,96,.72f);
+        ui.symbol("music",88,984,64,64,music.playing()?1:.5f);
+        if (owned) {
+            ui.panel(200,968,420,96,.72f);
+            ui.symbol("wrench",220,984,64,64,.88f);
+            ui.text("title","UPGRADES",302,1016,42,false,.94f);
+            ui.symbol("paint",544,984,64,64,.88f);
+            ui.panel(w-208,968,192,96,.72f);
+            ui.symbol("play",w-148,980,71,71,1);
         } else {
-            float left=width-SIDE-30;
-            ui.rect(left-13,119,SIDE+26,484);
-            ui.setColor(.04f,.58f,.82f,1);
-            ui.rect(left+(paint.metal ? SIDE/2f : 0),562,SIDE/2f,36);
-            int i=0;
-            for (PaintShop.Finish finish:paint.options()) {
-                float x=left+i%COLUMNS*PITCH, y=552-i/COLUMNS*PITCH;
-                if (finish==paint.current() || (finish.stock && paint.current().stock)) {
-                    ui.setColor(Color.WHITE);
-                    ui.rect(x,y-PITCH,PITCH,PITCH);
-                }
-                ui.setColor(finish.color[0],finish.color[1],finish.color[2],1);
-                ui.rect(x+3,y-PITCH+3,PITCH-6,PITCH-6);
-                if (finish.stock) {
-                    ui.setColor(.08f,.09f,.1f,1);
-                    ui.rectLine(x+8,y-8,x+PITCH-8,y-PITCH+8,3);
-                }
-                i++;
-            }
-        }
-        ui.setColor(.04f,.68f,.93f,.95f);
-        if (!owned && !canBuy) ui.setColor(.17f,.21f,.27f,.95f);
-        ui.rect(width-245,17,210,83);
-        ui.setColor(white);
-        if (!paint.open) for (int sign : new int[]{-1,1}) {
-            float c=width*(.5f+.19f*sign);
-            ui.rectLine(c-10*sign,643,c+10*sign,665,8);
-            ui.rectLine(c-10*sign,687,c+10*sign,665,8);
-        }
-        if (!paint.open && owned) ui.triangle(width-89,38,width-89,79,width-51,58);
-        if (confirm) {
-            ui.setColor(.02f,.035f,.065f,.97f);
-            ui.rect(width/2-306,224,612,272);
-            ui.setColor(.04f,.68f,.93f,1);
-            ui.rect(width/2+25,264,230,72);
+            ui.panel(w-390,920,357,128,.77f);
+            ui.text("title","BUY CAR",w-212,984,42,true,.96f);
         }
         ui.end();
-        batch.setProjectionMatrix(projection);
-        batch.begin();
-        label(paint.open?"GARAGE":"<   HOME",38,677,21,white,Align.left);
-        label(car.getString("name").toUpperCase(java.util.Locale.ROOT),width/2,694,28,white,Align.center);
-        label(owned?"OWNED":price,width/2,646,15,cyan,Align.center);
-        if (confirm) {
-            label("BUY "+car.getString("name")+"?",width/2,459,22,white,Align.center);
-            label(price,width/2,408,21,cyan,Align.center);
-            label("CANCEL",width/2-140,312,18,white,Align.center);
-            label("BUY",width/2+140,312,18,white,Align.center);
-            batch.end();
-            return;
+        if (upgrades || paint.open) panel(HEIGHT*WIDTH/w);
+        if (noticeTime>0 || confirm) {
+            ui.begin(w,HEIGHT);
+            if (confirm) {
+                ui.panel(center-400,368,800,344,.94f);
+                ui.text("title","BUY "+name+"?",center,447,48,true,1);
+                ui.text("title",values[0],center,514,40,true,.87f);
+                ui.fill(center+20,570,294,96,.05f,.6f,.85f,1);
+                ui.text("title","CANCEL",center-160,618,36,true,1);
+                ui.text("title","BUY",center+167,618,36,true,1);
+            } else {
+                ui.shade(center-400,722,800,72,.75f);
+                ui.text("title",notice,center,758,38,true,.96f);
+            }
+            ui.end();
         }
-        if (paint.open) {
-            float left=width-SIDE-30;
-            label("CR "+paint.credits(),width-36,679,20,white,Align.right);
-            label("PAINT",left+SIDE*.25f,588,17,white,Align.center);
-            label("METALLIC",left+SIDE*.75f,588,17,white,Align.center);
-            label("<   BACK",38,71,21,white,Align.left);
-            label(paint.current().stock?"STOCK":paint.current().name,width/2,73,22,white,Align.center);
-            String buy=paint.owned()?"APPLIED":(paint.cost()<=paint.credits()?"BUY  ":"NEED  ")+paint.cost()+" CR";
-            label(buy,width-140,68,18,white,Align.center);
-            batch.end();
-            return;
-        }
-        label("CR "+player.credits()+"    GOLD "+player.gold(),width-32,681,16,white,Align.right);
-        if (owned && paint.editable()) label("PAINT",width/2,71,21,white,Align.center);
-        label("BHP",width-265,521,17,white,Align.left);
-        label("WEIGHT",width-265,464,17,white,Align.left);
-        label("DRIVETRAIN",width-265,407,17,white,Align.left);
-        label(""+car.get("engine").getInt("horsepower"),width-24,521,17,white,Align.right);
-        label(car.getInt("weight")+" kg",width-24,464,17,white,Align.right);
-        label(new String[]{"FWD","RWD","AWD"}[car.get("controller").getInt("driveTrain")],width-24,407,17,white,Align.right);
-        label("PHYSICS MODE",38,90,15,cyan,Align.left);
-        label(new String[]{"SIMCADE","SIM","PRO SIM"}[mode.ordinal()]+"   >",38,56,23,white,Align.left);
-        if (owned) label("SELECT",width-225,72,21,white,Align.left);
-        else label(canBuy?"BUY":"LOCKED",width-140,71,20,white,Align.center);
-        batch.end();
     }
 
-    @Override public void dispose() {
-        ui.dispose();
-        batch.dispose();
-        font.dispose();
+    private void drawStats(float left,String name) {
+        ui.text("title",name,left+230,174,36,true,.94f);
+        for (int i=0;i<LABELS.length;i++) {
+            float y=244+84*i;
+            ui.fill(left,y,460,70,.16f,.16f,.16f,.94f);
+            ui.text("title",LABELS[i],left+16,y+36,36,false,.91f);
+            if (i<5) ui.right("title",values[i],left+444,y+36,36,.93f);
+            else ui.text("title",values[i],left+426,y+36,36,true,.96f,.97f,i==5?.5f:.87f,.22f);
+        }
     }
+
+    private void panel(float h) {
+        float top=paintTop(h);
+        ui.begin(WIDTH,h);
+        if (upgrades) {
+            ui.panel(90,top,1740,720,.8f);
+            ui.strip(762,top,396,44,.02f,.4f,.64f,.68f,true);
+            ui.text("title","UPGRADES",960,top+26,32,true,.94f);
+            for (int i=0;i<PARTS.length;i++) {
+                float x=94+(i%6)*288,y=top+96+(i/6)*288;
+                ui.symbol("upgrade"+i,x,y,256,256,1);
+                ui.text("title",PARTS[i],x+128,y+18,22.5f,true,.95f);
+            }
+        } else {
+            ui.panel(72,top,420,720,.78f);
+            float u=Gdx.graphics.getWidth()/WIDTH;
+            Gdx.gl.glEnable(GL20.GL_SCISSOR_TEST);
+            Gdx.gl.glScissor(0,Math.round((h-top-720)*u),Gdx.graphics.getWidth(),Math.round(720*u));
+            int i=0;
+            for (PaintShop.Finish finish:paint.options()) {
+                float x=PAINT_X+(i%2)*PITCH,y=top+i/2*PITCH-scroll;
+                i++;
+                if (y+192<top || y>top+720) continue;
+                float[] c=finish.color;
+                boolean selected=finish==paint.current();
+                ui.panel(x,y,192,192,selected?1:c[0],selected?1:c[1],selected?1:c[2],1);
+                ui.panel(x+4,y+4,184,184,.97f);
+                ui.disc(x+14,y+14,164,c);
+                ui.shade(x+8,y+10,176,32,.4f);
+                ui.shade(x+8,y+154,176,32,.4f);
+                ui.text("title",finish.stock?"STOCK":finish.name.toUpperCase(Locale.ROOT),x+96,y+26,24,true,.95f);
+                ui.text("title",paint.owns(finish)?"Owned":"cr"+paint.cost(finish),x+96,y+170,30,true,.96f,1,.84f,.16f);
+            }
+            ui.end();
+            Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
+            ui.begin(WIDTH,h);
+            ui.text("title",paint.metal?"METALLIC PAINT":"PAINT",282,top+26,32,true,1);
+        }
+        ui.end();
+    }
+
+    @Override public void dispose() { ui.dispose(); }
 }

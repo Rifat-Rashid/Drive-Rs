@@ -113,9 +113,10 @@ public final class PaintShop {
     public List<Finish> options() { return metal ? metallic : solid; }
     public Finish current() { return preview; }
     public int credits() { return progress.credits(); }
-    public int cost() { return (int)(preview.baseCost*priceScale); }
+    public int cost() { return cost(preview); }
+    public int cost(Finish item) { return (int)(item.baseCost*priceScale); }
     public boolean owned() { return owns(preview); }
-    private boolean owns(Finish item) {
+    public boolean owns(Finish item) {
         return item.stock || store.getBoolean(prefix+"19."+item.name,false);
     }
 

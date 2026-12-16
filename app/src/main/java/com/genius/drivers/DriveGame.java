@@ -13,6 +13,7 @@ import com.genius.drivers.ui.Garage;
 import com.genius.drivers.ui.EventMap;
 import com.genius.drivers.progression.DriftEvent;
 import com.genius.drivers.audio.EngineAudio;
+import com.genius.drivers.audio.MenuMusic;
 import com.genius.drivers.progression.PlayerProgress;
 import com.genius.drivers.vehicles.PaintShop;
 import com.genius.drivers.traffic.TrafficSystem;
@@ -38,6 +39,7 @@ final class DriveGame extends ApplicationAdapter {
     private EngineAudio audio;
     private Garage garage;
     private MainMenu home;
+    private MenuMusic music;
     private boolean atHome;
     private int activeCar;
     private PaintShop paint;
@@ -85,7 +87,10 @@ final class DriveGame extends ApplicationAdapter {
         view.tilt=view.hasTilt() && run==null && save.getBoolean("tilt",false);
         hud.metric=run==null && save.getBoolean("metric",false);
         paint = new PaintShop(save,progress);
-        garage = new Garage(paint,progress);
+        if (run==null) {
+            music=new MenuMusic(save);
+            garage = new Garage(paint,progress,music);
+        }
         event = progress.event();
         map = new EventMap(progress);
         choosing = run==null;
@@ -94,6 +99,7 @@ final class DriveGame extends ApplicationAdapter {
             activeCar=selected;
             atHome=true;
             home.enter();
+            music.enter(false);
             Gdx.input.setCatchKey(Input.Keys.BACK,true);
         }
         loadVehicle(selected);
@@ -177,11 +183,14 @@ final class DriveGame extends ApplicationAdapter {
         progress.save();
         if (!choosing) changeScene(true);
         if (activeCar!=selected) loadVehicle(activeCar);
+        boolean returning=atHome;
         atHome=true;
         home.enter();
+        if (!returning) music.enter(false);
     }
 
     private void drive() {
+        music.stop();
         activeCar=selected;
         save.putString("car",vehicles.get(selected).getString("id")).putInteger("mode",mode.ordinal()).flush();
         atHome=false;
@@ -204,7 +213,7 @@ final class DriveGame extends ApplicationAdapter {
             if (back) home.back();
             switch (home.input(delta)) {
                 case WORLD: drive(); return;
-                case GARAGE: atHome=false; return;
+                case GARAGE: music.enter(true); garage.enter(); atHome=false; return;
                 case COURSE: home.message("COURSE DATA UNAVAILABLE"); break;
                 default: break;
             }
@@ -217,14 +226,10 @@ final class DriveGame extends ApplicationAdapter {
         }
         if (choosing) {
             String id=vehicles.get(selected).getString("id");
-            switch (back ? garage.back() : garage.input(id)) {
+            switch (back ? garage.back() : garage.input(id,delta)) {
                 case HOME: returnHome(); return;
-                case NEXT: loadVehicle(selected+1); break;
-                case PREVIOUS: loadVehicle(selected-1); break;
-                case MODE:
-                    mode=SuperDriftController.Mode.values()[(mode.ordinal()+1)%3];
-                    driver.setMode(mode);
-                    break;
+                case NEXT: loadVehicle(garage.neighbour(id,1,vehicles)); break;
+                case PREVIOUS: loadVehicle(garage.neighbour(id,-1,vehicles)); break;
                 case BUY:
                     progress.buyCar(id);
                     break;
@@ -237,9 +242,9 @@ final class DriveGame extends ApplicationAdapter {
                 default: break;
             }
             if (choosing) {
-                garage.camera(renderer.camera,scene.state(),length,delta);
-                renderer.drawGarage(scene.state(),command);
-                garage.draw(vehicles.get(selected),mode);
+                String current=vehicles.get(selected).getString("id");
+                renderer.drawShowroom(scene.state(),command,current,garage.yaw(),garage.pitch());
+                garage.draw(current);
                 return;
             }
         }
@@ -378,7 +383,8 @@ final class DriveGame extends ApplicationAdapter {
         progress.save();
         map.dispose();
         hud.dispose();
-        garage.dispose();
+        if (garage!=null) garage.dispose();
+        if (music!=null) music.dispose();
         if (home!=null) home.dispose();
         audio.dispose();
         effects.dispose();

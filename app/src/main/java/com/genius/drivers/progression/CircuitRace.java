@@ -19,7 +19,7 @@ public final class CircuitRace {
 
     private static final class Racer {
         int index, lap = 1, recovery = -1, place;
-        float cachedDistance, rank, metres, stalled, outside, reversing, warning;
+        float cachedDistance, segmentAlpha, gridOffset, rank, metres, stalled, outside, reversing, warning;
         boolean checkpoint, inGoal, finished;
     }
 
@@ -33,6 +33,8 @@ public final class CircuitRace {
     private final float[] arc, goalCenter, goalSize;
     private final float forwardX, forwardY, forwardZ, rightX, rightZ;
     private final String[][] classes;
+    private final JsonValue opponentProfiles;
+    final float waypointRadius, angleBrakeThreshold;
     private final Racer[] field;
     private double elapsed, intro;
     private boolean started;
@@ -65,6 +67,9 @@ public final class CircuitRace {
         goalSize = race.require("goalSize").asFloatArray();
         int count = race.getInt("numOpponents");
         JsonValue groups = race.require("opponentClasses");
+        opponentProfiles = race.get("opponentProfiles");
+        waypointRadius = race.getFloat("waypointRadius", Float.NaN);
+        angleBrakeThreshold = race.getFloat("splineAngleBrakeThreshold", Float.NaN);
         if (start < 0 || start + 2 >= finish || finish != route.size - 1 || route.size < 8
                 || laps < 2 || count < 1 || level < 1 || baseXp < 0 || divisions < 1
                 || !(checkpointOffset > 0 && raceDistance / divisions >= 32)
@@ -114,7 +119,22 @@ public final class CircuitRace {
         }
     }
 
-    private int next(int i) { return i == finish ? 0 : i + 1; }
+    int next(int i) { return i == finish ? 0 : i + 1; }
+    int pointCount() { return path.length; }
+    float[] point(int i) { return path[i]; }
+    float segmentAlpha(int slot) { return field[slot].segmentAlpha; }
+    float rank(int slot) { return field[slot].rank; }
+    void startOpponent(int slot, int index) {
+        Racer racer = field[slot];
+        racer.index = index;
+        racer.rank = index;
+    }
+    float initialOffset(int slot) { return -field[slot].gridOffset; }
+    JsonValue profile(String stem) {
+        if (opponentProfiles == null || !(waypointRadius > 0 && angleBrakeThreshold > 0))
+            throw new IllegalArgumentException("Missing opponent settings");
+        return opponentProfiles.require(stem);
+    }
 
     private float wrap(float d) {
         float value = d % length;
@@ -156,7 +176,9 @@ public final class CircuitRace {
     }
 
     public void grid(int slot, float sample, float[] pose) {
-        sample(gridDistance(slot), gridOffset(slot, sample), pose);
+        float offset = gridOffset(slot, sample);
+        field[slot].gridOffset = offset;
+        sample(gridDistance(slot), offset, pose);
     }
 
     /** Smoke pairs in driving order. The first and last pair mark start and finish. */
@@ -249,13 +271,13 @@ public final class CircuitRace {
         }
     }
 
-    private float distanceSquared(VehicleState car, int point) {
+    float distanceSquared(VehicleState car, int point) {
         float[] p = path[point];
         float dx = car.x - p[0], dy = car.y - p[1], dz = car.z - p[2];
         return dx*dx + dy*dy + dz*dz;
     }
 
-    private int nearest(VehicleState car, int index, boolean all) {
+    int nearest(VehicleState car, int index, boolean all) {
         float best = Float.MAX_VALUE;
         int found = index, end = all ? finish : index + 6;
         for (int k = all ? 0 : index-2; k <= end; ++k) {
@@ -315,6 +337,7 @@ public final class CircuitRace {
         int next = next(i);
         float nextDistance = (float)Math.sqrt(distanceSquared(car, next));
         float segment = nextDistance > 0 ? Math.min(1, .5f * r.cachedDistance / nextDistance) : 1;
+        r.segmentAlpha = segment;
         r.rank = i + segment + (r.lap-1) * finish;
         float[] a = path[i], b = path[next];
         float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
@@ -345,7 +368,7 @@ public final class CircuitRace {
         Racer r = field[slot];
         r.index = r.recovery;
         r.recovery = -1;
-        r.reversing = r.stalled = r.outside = r.warning = r.cachedDistance = 0;
+        r.reversing = r.stalled = r.outside = r.warning = r.cachedDistance = r.segmentAlpha = 0;
         r.metres = wrap(arc[r.index] - arc[start]);
         sample(r.metres, 0, pose);
         r.inGoal = true;

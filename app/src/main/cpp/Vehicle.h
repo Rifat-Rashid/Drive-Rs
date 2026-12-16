@@ -43,6 +43,9 @@ public:
     int addMesh(const float* xyz, size_t floats, const uint32_t* indices, size_t count, int layer);
     int addMesh(const RoadMesh& road, int layer);
     bool removeRoad(int handle);
+    float roadHeight(float x, float y, float z) const;
+    float linecastDistance(float x, float y, float z, float endX, float endY, float endZ,
+                           uint32_t layerMask) const;
     void reset(float x, float y, float z, float headingDegrees);
     void setCommand(const float* command);
     void advance();

@@ -207,6 +207,99 @@ static Values coast(const Values& config) {
     return input;
 }
 
+static void testSceneQueries(const Values& config) {
+    const Values body = {1, 10, 0, 0, 0, 1.6f, .7f, 3.8f};
+    Vehicle player(config.data(), config.size(), body.data(), body.size());
+    Vehicle ai(player, config.data(), config.size(), body.data(), body.size());
+    player.reset(0, 5, 0, 0);
+    ai.reset(0, 5, 10, 0);
+    constexpr uint32_t indices[] = {0, 1, 2, 2, 3, 0};
+    auto deck = [&](float height, int layer) {
+        const float p[] = {-20,height,-20, -20,height,20, 20,height,20, 20,height,-20};
+        return player.addMesh(p, 12, indices, 6, layer);
+    };
+    player.addPlane(2);
+    deck(1, 9);
+    check(std::isnan(player.roadHeight(0, 8, 0)), "Road probe hit terrain, plane or chassis");
+    const int lower = deck(-4, 15);
+    const int upper = deck(-1, 15);
+    check(std::fabs(ai.roadHeight(0, 8, 0) + 1) < 1.e-4f, "Missing upper pavement");
+    check(std::fabs(player.roadHeight(0, -2, 0) + 4) < 1.e-4f, "Wrong pavement below overpass");
+    check(std::isnan(player.roadHeight(0, -5, 0)), "Pavement probe looked upward");
+    check(std::isnan(player.roadHeight(30, 8, 0)), "Pavement probe outside mesh");
+    auto front = [&](float z, uint32_t mask) {
+        // The segment starts behind the player. Its own front and rear faces must be ignored.
+        return player.linecastDistance(0, 5, -3, 0, 5, z, mask);
+    };
+    check(std::fabs(front(20, 1u << 10) - 11.1f) < 1.e-4f, "Sensor self hit or wrong distance");
+    check(std::isnan(front(8, 1u << 10)), "Sensor exceeded endpoint");
+    check(std::isnan(front(20, 0)) && std::isnan(front(20, 1u << 15)), "Sensor ignored layer mask");
+    check(std::isnan(front(-3, ~0u)), "Zero length sensor reported contact");
+    check(std::fabs(ai.linecastDistance(0, 5, 10, 0, 5, -3, ~0u) - 8.1f) < 1.e-4f,
+          "Sensor ignored the owner instead of the casting car");
+    check(std::fabs(ai.linecastDistance(2, 8, 2, 2, -8, 2, (1u << 9) | (1u << 15)) - 7) < 1.e-4f,
+          "Sensor missed nearest static shape");
+    const float wall[] = {-5,0,4, -5,10,4, 5,10,4, 5,0,4};
+    const int barrier = player.addMesh(wall, 12, indices, 6, 31);
+    const uint32_t mask = (1u << 10) | (1u << 31);
+    check(std::fabs(front(20, mask) - 7) < 1.e-4f, "Sensor missed closer high-bit layer");
+    check(player.removeRoad(barrier) && std::fabs(front(20, mask) - 11.1f) < 1.e-4f,
+          "Sensor retained an unloaded obstacle");
+    check(player.removeRoad(upper) && std::fabs(ai.roadHeight(0, 8, 0) + 4) < 1.e-4f,
+          "Query retained an unloaded road");
+    check(player.removeRoad(lower) && std::isnan(ai.roadHeight(0, 8, 0)), "Query retained last surface");
+    std::puts("sceneQueries pavement=pass linecast=pass");
+}
+
+static void testStartingGrid(const Values& config, const Values& geometry) {
+    Vehicle owner(config.data(), config.size(), geometry.data(), geometry.size());
+    std::vector<std::unique_ptr<Vehicle>> opponents;
+    std::vector<int> attachments;
+    constexpr uint32_t indices[] = {0, 1, 2, 2, 3, 0};
+    // Four independent surfaces per cell exercise more than a full 36-tile circuit.
+    for (int i = 0; i < 36; ++i) {
+        const float x = 16.f * (i % 6);
+        const float z = 16.f * (i / 6);
+        float y = 0;
+        for (int layer : {15, 9, 3, 7}) {
+            const float p[] = {x-8,y,z-8, x-8,y,z+8, x+8,y,z+8, x+8,y,z-8};
+            attachments.push_back(owner.addMesh(p, 12, indices, 6, layer));
+            y -= 2;
+        }
+    }
+    const auto input = coast(config);
+    for (unsigned i = 0; i < 24; ++i) {
+        if (i) opponents.push_back(std::make_unique<Vehicle>(owner, config.data(), config.size(),
+                                                             geometry.data(), geometry.size()));
+        Vehicle& car = owner.member(i);
+        const float x = 16.f * (i % 6);
+        const float z = 16.f * (i / 6);
+        const float floor = car.roadHeight(x, 5, z);
+        check(std::fabs(floor) < 1.e-4f, "Grid missed road");
+        car.reset(x, floor + 1.5f, z, 0);
+        car.setCommand(input.data());
+    }
+    check(owner.memberCount() == 24, "Grid missing drivers");
+    for (int i = 0; i < 300; ++i) owner.advance();
+    Values state(stateCapacity(owner.wheels()));
+    auto checkField = [&](int layer) {
+        for (size_t n = 0; n < owner.memberCount(); ++n) {
+            auto& car = owner.member(n);
+            car.snapshot(state.data());
+            for (unsigned j = 0; j < car.wheels(); ++j) {
+                check(state[StateBase + WheelState * j + 7] == layer, "Incorrect grid wheel contact");
+            }
+        }
+    };
+    checkField(15);
+    for (int id : attachments) check(owner.removeRoad(id), "Grid road unload failed");
+    checkField(-1);
+    opponents.clear();
+    owner.advance();
+    check(owner.memberCount() == 1 && std::isnan(owner.roadHeight(0, 5, 0)), "Grid cleanup failed");
+    std::printf("grid cars=24 tiles=36 attachments=%zu steps=300\n", attachments.size());
+}
+
 // Free fall removes all tire forces and static surfaces from this measurement.
 // The layer-8 control must pass through without any longitudinal impulse.
 static void testMomentum(Values config, const Values& geometry) {
@@ -406,6 +499,8 @@ int main(int argc, char**) {
         testMomentum(config, shapes);
         testWallEntries(config);
         testSharedScene(config, shapes);
+        testSceneQueries(config);
+        testStartingGrid(config, shapes);
         std::puts("PASS");
         return 0;
     } catch (const std::exception& ex) {

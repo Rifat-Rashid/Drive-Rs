@@ -132,6 +132,26 @@ Java_com_genius_drivers_physics_VehiclePhysics_resetBody(JNIEnv* env, jclass, jl
     });
 }
 
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_queryRoadHeight(JNIEnv* env, jclass, jlong vehicle,
+                                                               jfloat x, jfloat y, jfloat z) {
+    float result = 0;
+    checked(env, [&] { result = get(vehicle).roadHeight(x, y, z); });
+    return result;
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_querySegment(JNIEnv* env, jclass, jlong vehicle,
+                                                            jfloat x, jfloat y, jfloat z,
+                                                            jfloat endX, jfloat endY, jfloat endZ,
+                                                            jint layerMask) {
+    float result = 0;
+    checked(env, [&] {
+        result = get(vehicle).linecastDistance(x, y, z, endX, endY, endZ, static_cast<uint32_t>(layerMask));
+    });
+    return result;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_simulate(JNIEnv* env, jclass, jlong scene,
                                                         jobjectArray inputs, jobjectArray states) {

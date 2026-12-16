@@ -102,6 +102,28 @@ final class MenuCanvas implements Disposable {
         batch.draw(art.computeIfAbsent(name,k->load(ART+k+".png")),x,height-y-h,w,h);
     }
 
+    void symbol(String name,float x,float y,float w,float h,float alpha) {
+        batch.setShader(null);
+        batch.setColor(1,1,1,alpha);
+        batch.draw(art.computeIfAbsent("room/"+name,k->load("local/showroom_ui/"+name+".png")),
+                x,height-y-h,w,h);
+    }
+
+    void disc(float x,float y,float diameter,float[] color) {
+        batch.setShader(null);
+        batch.setColor(color[0],color[1],color[2],1);
+        batch.draw(rounded,x,height-y-diameter,diameter,diameter);
+    }
+
+    void strip(float x,float y,float w,float h,float r,float g,float b,float a,boolean center) {
+        final int count=40;
+        for (int i=0;i<count;i++) {
+            float f=(i+.5f)/count;
+            float edge=center ? Math.abs(f*2-1) : f;
+            fill(x+w*i/count,y,w/count,h,r,g,b,a*Math.min(1,2*(1-edge)));
+        }
+    }
+
     void photo(String name,float x,float y,float w,float h,float tint,float top,float shade,float bottom) {
         batch.setShader(card);
         batch.flush();
@@ -119,9 +141,19 @@ final class MenuCanvas implements Disposable {
     void shade(float x,float y,float w,float h,float a) { fill(x,y,w,h,0,0,0,a); }
 
     void panel(float x,float y,float w,float h,float a) {
+        panel(x,y,w,h,0,0,0,a);
+    }
+
+    void panel(float x,float y,float w,float h,float r,float g,float b,float a) {
         batch.setShader(null);
-        batch.setColor(0,0,0,a*opacity);
+        batch.setColor(r,g,b,a*opacity);
         panel.draw(batch,x,height-y-h,w,h);
+    }
+
+    void right(String name,String value,float right,float y,float size,float alpha) {
+        Face f=faces.computeIfAbsent(name,k->new Face(k,metrics.require(k)));
+        for (int i=0;i<value.length();i++) right-=f.get(value.charAt(i)).advance*size/f.size;
+        text(name,value,right,y,size,false,alpha);
     }
 
     void text(String face,String value,float x,float centerY,float size,boolean centered,float alpha) {

@@ -115,6 +115,22 @@ public final class VehiclePhysics implements AutoCloseable {
         return true;
     }
 
+    /** Y of the nearest loaded pavement (static layer 15) at or below the given world point, or NaN. */
+    public float roadHeight(float x, float y, float z) {
+        synchronized (owner) {
+            return queryRoadHeight(bodyHandle(), x, y, z);
+        }
+    }
+
+    /** Metres to the closest selected shape along a world-space segment, excluding this chassis.
+     * An empty segment, empty layer mask or clear line returns NaN. */
+    public float linecastDistance(float x, float y, float z, float endX, float endY, float endZ,
+                                  int layerMask) {
+        synchronized (owner) {
+            return querySegment(bodyHandle(), x, y, z, endX, endY, endZ, layerMask);
+        }
+    }
+
     public void reset(float x, float y, float z, float headingDegrees) {
         synchronized (owner) {
             resetBody(bodyHandle(), x, y, z, headingDegrees, state.packet);
@@ -175,6 +191,9 @@ public final class VehiclePhysics implements AutoCloseable {
     private static native void freeMesh(long mesh);
     private static native int attachMesh(long handle, long mesh, int layer);
     private static native boolean detachMesh(long handle, int roadHandle, float[][] states);
+    private static native float queryRoadHeight(long handle, float x, float y, float z);
+    private static native float querySegment(long handle, float x, float y, float z,
+                                             float endX, float endY, float endZ, int layerMask);
     private static native void resetBody(long handle, float x, float y, float z, float heading, float[] state);
     private static native void simulate(long handle, float[][] commands, float[][] states);
     private static native void destroy(long handle);

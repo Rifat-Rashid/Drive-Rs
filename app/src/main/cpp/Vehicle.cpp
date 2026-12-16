@@ -180,6 +180,21 @@ PxQueryHitType::Enum wheelFilter(PxFilterData, PxFilterData object,
     return drivesOn ? PxQueryHitType::eBLOCK : PxQueryHitType::eNONE;
 }
 
+// Unbatched queries already filter on shape.word0 (the layer bit). Ignore
+// every shape belonging to the casting car before selecting the closest hit.
+struct ExcludeBody final : PxQueryFilterCallback {
+    explicit ExcludeBody(const PxRigidActor* self) : self(self) {}
+    const PxRigidActor* self;
+
+    PxQueryHitType::Enum preFilter(const PxFilterData&, const PxShape*, const PxRigidActor* actor,
+                                   PxHitFlags&) override {
+        return actor == self ? PxQueryHitType::eNONE : PxQueryHitType::eBLOCK;
+    }
+    PxQueryHitType::Enum postFilter(const PxFilterData&, const PxQueryHit&) override {
+        return PxQueryHitType::eBLOCK;
+    }
+};
+
 void attach(PxRigidActor& actor, const PxGeometry& shape, PxMaterial& material, unsigned layer,
             bool staticSurface, const PxTransform& local = PxTransform(PxIdentity)) {
     require(layer < 32 && local.isValid(), "Invalid collider");
@@ -472,6 +487,33 @@ bool Vehicle::removeRoad(int handle) {
     for (auto* car : scene->members) car->world->invalidateContacts(entry->second.get());
     scene->roads.erase(entry);
     return true;
+}
+
+float Vehicle::roadHeight(float x, float y, float z) const {
+    const PxVec3 point(x, y, z);
+    require(point.isFinite(), "Invalid pavement query");
+    const PxQueryFilterData filter(PxFilterData(1u << 15, 0, 0, 0), PxQueryFlag::eSTATIC);
+    PxRaycastBuffer hit;
+    if (scene->physics->raycast(point, PxVec3(0, -1, 0), PX_MAX_F32, hit,
+                                PxHitFlag::ePOSITION, filter)) return hit.block.position.y;
+    return std::numeric_limits<float>::quiet_NaN();
+}
+
+float Vehicle::linecastDistance(float x, float y, float z, float endX, float endY, float endZ,
+                                uint32_t layerMask) const {
+    const PxVec3 point(x, y, z);
+    const PxVec3 ray = PxVec3(endX, endY, endZ) - point;
+    const float length = ray.magnitude();
+    require(point.isFinite() && std::isfinite(length), "Invalid sensor segment");
+    // PhysX treats zero filter data as an unrestricted query.
+    if (!layerMask || !length) return std::numeric_limits<float>::quiet_NaN();
+    const PxQueryFilterData filter(PxFilterData(layerMask, 0, 0, 0),
+        PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER);
+    ExcludeBody exclude(world->body);
+    PxRaycastBuffer hit;
+    if (scene->physics->raycast(point, ray / length, length, hit, PxHitFlags(), filter, &exclude))
+        return hit.block.distance;
+    return std::numeric_limits<float>::quiet_NaN();
 }
 
 void Vehicle::World::invalidateContacts(const PxRigidStatic* actor) {

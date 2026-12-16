@@ -17,6 +17,7 @@ public final class DriveRenderer implements Disposable {
     private VehicleConfig vehicle;
     private Geometry car, hangar;
     private Showcase showcase;
+    private Showroom showroom;
     private Texture floor;
     private String floorAlbedo;
     private boolean home;
@@ -85,6 +86,13 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void drawHome(VehicleState s,DriveCommand input,String id) {
+        if (showroom!=null) {
+            showroom.dispose();
+            showroom=null;
+            camera.near=.16f;
+            camera.far=610;
+            camera.update();
+        }
         if (showcase==null) showcase=new Showcase();
         if (light==null) light=new MenuLight();
         long minute=System.currentTimeMillis()/60000;
@@ -99,7 +107,18 @@ public final class DriveRenderer implements Disposable {
         home=false;
     }
 
-    public void drawGarage(VehicleState s,DriveCommand input) {
+    public void drawShowroom(VehicleState s,DriveCommand input,String id,float yaw,float pitch) {
+        if (showroom==null) showroom=new Showroom();
+        if (hangar!=null) { hangar.dispose(); hangar=null; }
+        if (floor!=null) { floor.dispose(); floor=null; }
+        if (showcase==null) showcase=new Showcase();
+        showcase.select(id);
+        showroom.position(camera,yaw,pitch);
+        draw(s,input,0,false,true);
+        showroom.capture();
+    }
+
+    private void drawGarage(VehicleState s,DriveCommand input) {
         if (floor==null) {
             floorAlbedo=new com.badlogic.gdx.utils.JsonReader()
                     .parse(Gdx.files.internal("local/showfloor/floor.json")).getString("albedo");
@@ -139,7 +158,9 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformf("u_front",front);
         shader.setUniformf("u_brake",braking);
         shader.setUniformi("u_garage",garage?1:0);
-        if (garage) {
+        shader.setUniformi("u_room",showroom!=null?1:0);
+        if (showroom!=null) showroom.bind(shader);
+        else if (garage) {
             if (light==null) light=new MenuLight();
             shader.setUniform3fv("u_roof",light.sky,0,3);
             shader.setUniform3fv("u_wall",light.equator,0,3);
@@ -149,7 +170,8 @@ public final class DriveRenderer implements Disposable {
         }
         shader.setUniformi("u_environment",6);
         shader.setUniformi("u_floor",7);
-        if (garage) floor.bind(7);
+        shader.setUniformi("u_grid",8);
+        if (garage && floor!=null) floor.bind(7);
         (garage ? indoors : outdoors).bind(6);
         gl.glActiveTexture(GL20.GL_TEXTURE0);
         shader.setUniformi("u_tex",0);
@@ -162,13 +184,15 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformMatrix("u_model",identity);
         if (garage) {
             gl.glDisable(GL20.GL_CULL_FACE);
-            for (Geometry.Part p:hangar.parts) {
+            if (showroom!=null) showroom.screen(shader);
+            for (Geometry.Part p:(showroom==null?hangar:showroom.geometry).parts) {
+                if ((p.flags&128)!=0) continue;
                 if ((p.flags&2)!=0) {
                     gl.glEnable(GL20.GL_BLEND);
                     gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
                     gl.glDepthMask(false);
                 }
-                render(p,p.flags|16|(floorAlbedo.equals(p.name)?64:0));
+                render(p,p.flags|16|(showroom==null && floorAlbedo.equals(p.name)?64:0));
             }
             gl.glDepthMask(true);
             gl.glDisable(GL20.GL_BLEND);
@@ -189,7 +213,7 @@ public final class DriveRenderer implements Disposable {
                 }
             }
         }
-        sky.draw(camera,garage ? light : null);
+        if (showroom==null) sky.draw(camera,garage ? light : null);
         shader.bind();
         if (showTraffic) for (TrafficSystem.Car actor:traffic.cars) {
             if (!actor.active) continue;
@@ -222,7 +246,7 @@ public final class DriveRenderer implements Disposable {
         Coordinates.vector(position,s.x,s.y,s.z);
         Coordinates.rotation(rotation,s.qx,s.qy,s.qz,s.qw);
         carPose.set(position,rotation);
-        if (home && car==this.car) showcase.drawDriver(shader,carPose);
+        if ((home || showroom!=null) && car==this.car) showcase.drawDriver(shader,carPose);
         for (Geometry.Part part : car.parts) {
             transform.set(carPose);
             if (part.mount!=0) {
@@ -252,6 +276,7 @@ public final class DriveRenderer implements Disposable {
 
     @Override public void dispose() {
         if (showcase!=null) showcase.dispose();
+        if (showroom!=null) showroom.dispose();
         if (floor!=null) floor.dispose();
         indoors.dispose();
         outdoors.dispose();
