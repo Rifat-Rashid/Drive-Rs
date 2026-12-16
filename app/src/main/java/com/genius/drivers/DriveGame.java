@@ -182,7 +182,7 @@ final class DriveGame extends ApplicationAdapter {
             for (int i=0;i<vehicles.size;i++)
                 if (HuayraAero.ID.equals(vehicles.get(i).getString("id"))) selected=i;
         }
-        if ("laferrari".equals(run)) {
+        if ("laferrari".equals(run) || "shoreline".equals(run)) {
             for (int i=0;i<vehicles.size;i++)
                 if (LaFerrariAero.ID.equals(vehicles.get(i).getString("id"))) selected=i;
             if (!LaFerrariAero.ID.equals(vehicles.get(selected).getString("id")))
@@ -348,6 +348,7 @@ final class DriveGame extends ApplicationAdapter {
             spawn = "grove".equals(run) ? new float[]{-1923.75f,84.57f,-822.56f,70.1f}
                     : "lamps".equals(run) ? new float[]{-479.2f,24.52f,3600.0f,97.4f}
                     : "coast".equals(run) ? new float[]{-4633,14.07f,1220,-35}
+                    : "shoreline".equals(run) ? new float[]{-3812.8f,9.55f,2148,-9}
                     : ("beach".equals(run) || "laferrari".equals(run)) ? new float[]{-3808,11.24f,2180,-49}
                     : "radar".equals(run) ? new float[]{2084.4053f,40.67978f,3916.9644f,-89.56928f}
                     : "cones".equals(run) ? new float[]{-494.006f,25.462f,3342.466f,90}
@@ -439,6 +440,7 @@ final class DriveGame extends ApplicationAdapter {
         if (aero!=null) aero.reset();
         renderer.setAero(aero);
         effects.reset();
+        renderer.resetCoast();
         audio.reset();
         command.reset(config);
         float clearance = 0;
@@ -938,13 +940,16 @@ final class DriveGame extends ApplicationAdapter {
         driver.setInput(steer,gas,brake,hand);
         if (view.usingTilt() && !flat && !"road".equals(run) && (circuit==null || circuit.racing()) && (city==null || city.driving())) driver.setTilt(steer);
         VehicleState state = scene.state();
-        effects.sample(state,driver);
+        SurfaceSystem.Coast coast=renderer.stepCoast(state,VehiclePhysics.STEP);
+        effects.sampleCoast(state,driver,coast);
         driver.step(state,command);
+        effects.applyResistance(command);
         if (aero!=null) {
             aero.step(command,state,driver.forwardSpeed(),driver.brake(),VehiclePhysics.STEP);
             renderer.stepExhaust(VehiclePhysics.STEP,driver.forwardSpeed(),driver.rpm(),gas,driver.gear(),driver.shifting());
         }
         audio.step(driver,effects,gas);
+        audio.splash(coast!=null && coast.nearWater(state.y-2),renderer.splashStrength());
         if (trafficEnabled && !event.active() && !collecting) traffic.step(state,renderer.camera);
         if (!flat && (city==null || !city.course.stunt())) scene.setPlayerMph(driver.mph());
         scene.step(command,renderer.roadWetness());
@@ -1003,7 +1008,7 @@ final class DriveGame extends ApplicationAdapter {
                     +" brake="+driver.brake()+" x="+state.x);
         }
         if (log!=null && step>=(aeroTest?4600:1500)) { log.dispose(); log=null; }
-        if (!flat && city==null && renderer.belowMap(state.y)) {
+        if (!flat && city==null && (renderer.belowMap(state.y) || effects.submerged())) {
             if (circuit!=null) recoverCircuit(false);
             else reset();
         }

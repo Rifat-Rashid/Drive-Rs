@@ -20,6 +20,7 @@ uniform vec3 u_eye;
 uniform vec4 u_flash;
 uniform vec2 u_origin;
 uniform vec4 u_scale;
+uniform vec4 u_beach, u_seaBounds;
 uniform highp sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
 uniform bool u_garage, u_room, u_city;
 uniform bool u_enhanced;
@@ -479,9 +480,10 @@ float footprint(vec2 point) {
 }
 out vec4 result;
 // Both terrain passes use the same two strongest filtered mask channels.
-vec3 terrain(vec2 p) {
+vec3 terrain(vec2 p,out float sand) {
     vec2 st=p*.001+vec2(0.,1.);
     vec4 w=texture(u_weights,(st*511.+.5)/512.);
+    sand=w.r;
     // Count the layers ahead of each channel. Later channels win ties.
     vec3 beatR=step(w.rrr,w.gba);
     vec2 beatG=step(w.gg,w.ba);
@@ -500,6 +502,64 @@ vec3 terrain(vec2 p) {
     if (pair.z>0.) c+=textureGrad(u_ground2,p*u_scale.z,dx,dy).rgb*pair.z;
     if (pair.w>0.) c+=textureGrad(u_ground3,p*u_scale.w,dx,dy).rgb*pair.w;
     return c;
+}
+
+// The sand is layer zero only in terrain batches identified by the renderer.
+// The displaced water and both high-water marks use simulation XZ, like ocean.vert.
+float beach(float weight,inout vec3 albedo,inout vec3 n,out float glint) {
+    glint=0.;
+    float pixel=max(length(dFdx(ray.xz)),length(dFdy(ray.xz)));
+    float sand=smoothstep(.08,.95,weight);
+    if (sand<.001) return 0.;
+    vec2 p=vec2(u_eye.x-ray.x,ray.z-u_eye.z);
+    float h=u_eye.y-ray.y-u_beach.w;
+    float near=1.-smoothstep(32.,126.,length(ray));
+    // Resample the local sand at oblique angles and different scales. Coarse
+    // mottling breaks up repeats and gives the capillary fringe a porous edge.
+    vec2 q=mat2(.8,.6,-.6,.8)*p;
+    float mottle=clamp(22.*(textureLod(u_ground0,q*.027,3.).r-.404),-1.,1.)*near;
+    vec2 grain=vec2(0.);
+    if (near>0.) {
+        float mip=max(0.,log2(max(.001,pixel*268.)));
+        grain=textureLod(u_ground0,q*.523,mip).rg-vec2(.404,.290);
+        grain*=near;
+    }
+    float damp=0., film=0.;
+    if (h<1.8 && all(greaterThanEqual(p,u_seaBounds.xy)) && all(lessThanEqual(p,u_seaBounds.zw))) {
+        float y=h+.105*mottle+.14*grain.x;
+        damp=.78*(1.-smoothstep(.32,1.58,y));
+        vec2 offset=(p-u_beach.xy)*u_beach.z;
+        float edge=max(abs(offset.x),abs(offset.y));
+        if (u_beach.z>0. && edge<.5) {
+            vec3 levels=3.*(textureLod(u_tex,.5+offset,0.).rgb-.5);
+            float fade=1.-smoothstep(.33,.5,edge);
+            float wash=1.-smoothstep(0.,.38,h-levels.r);
+            float stain=1.-smoothstep(-.05,.19,y-levels.b);
+            damp=max(damp,fade*max(wash,.93*stain));
+            // Newly exposed sand still mirrors the sky. Break up and drain
+            // this thin sheet before the slower high-water stain disappears.
+            float exposed=smoothstep(-.10,.02,h-levels.r);
+            film=exposed*fade*(1.-smoothstep(-.13,.19,h-levels.g+.11*mottle+.24*grain.x));
+            glint=smoothstep(.041,.119,grain.x+.022*mottle);
+        }
+    }
+    float dry=1.-damp;
+    // Fine, wind-sculpted ridges flatten as the grains pack down. Fade at the
+    // pixel footprint before the crests become narrower than two samples.
+    float relief=(1.-smoothstep(.029,.145,pixel))*near*dry;
+    float ridge=0.;
+    if (relief>0.) {
+        float flow=dot(p,vec2(.62,-1.15))+1.45*sin(dot(p,vec2(.41,.78)));
+        float fold=dot(p,vec2(1.18,.79))+1.8*sin(dot(q,vec2(-.84,.27)));
+        float ripple=dot(p,vec2(13.8,4.8))+4.7*sin(flow)+2.9*sin(fold)+.88*mottle;
+        ridge=.75*relief*(.58+.36*mottle)*(.77+.23*cos(flow-fold))*(sin(ripple)+.24*sin(2.*ripple));
+    }
+    vec2 slope=vec2(.1,-.031)*ridge+vec2(grain.x,grain.y-1.5*grain.x)*(.32-.23*damp);
+    n=normalize(n+sand*vec3(slope.x,0.,slope.y));
+    vec3 tint=mix(vec3(1.075,1.095,1.18),vec3(.455,.375,.335),damp);
+    float textureLight=1.+(.10*mottle+.95*grain.x+.058*ridge)*(1.-.54*damp);
+    albedo*=mix(vec3(1.),tint*textureLight,sand);
+    return sand*film;
 }
 
 // The five nonempty faces of the room probe. A one-texel apron handles cube seams.
@@ -642,9 +702,11 @@ void main() {
     bool ground = (u_mode & 32)!=0;
     bool pavement = (u_mode & 2048)!=0;
     vec4 sampleColor, detail;
+    float sand=0.;
     vec3 n=normalize(normal);
     if (pavement) n=roadSurface(n,detail,sampleColor);
-    else sampleColor = ground ? vec4(terrain((u_eye.xz-u_origin)-ray.xz),1.) : texture(u_tex,tex);
+    else if (ground) sampleColor=vec4(terrain((u_eye.xz-u_origin)-ray.xz,sand),1.);
+    else sampleColor=texture(u_tex,tex);
     vec4 albedo = ground ? sampleColor : sampleColor * tint;
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
     // When both tree levels are available, hand off coverage from the mesh to
@@ -670,6 +732,8 @@ void main() {
     }
     vec3 v = normalize(ray);
     vec3 diffuse = ground ? albedo.rgb : linearRGB(albedo.rgb);
+    float film=0., glint=0.;
+    if (u_enhanced && ground && (u_mode & 268435456)!=0) film=beach(sand,diffuse,n,glint);
     bool painted = (u_mode & 4)!=0 && u_paint!=0;
     float gloss = floorSurface ? wet.a : (u_mode & 4096)!=0 ? .83 : 1.;
     if (painted) {
@@ -751,6 +815,14 @@ void main() {
                 // The screen trace uses the smooth body depth behind the bead.
                 reflectivity*=1.-.74*water.x;
             }
+        } else if (film>0.) {
+            vec3 r=reflect(-v,n);
+            float edge=1.-clamp(dot(v,n),0.,1.);
+            vec3 sky=mix(u_haze,u_zenith,.75*smoothstep(-.05,.75,r.y));
+            float fresnel=.072+.64*edge*edge*edge;
+            color=mix(color,sky*sky,film*fresnel*(1.-.42*u_weather.y));
+            color+=film*sunlightColor()*visibility*(.12*glint+.029*highlight(n,v,u_sunDirection,.24));
+            reflectivity=film*(.31+.43*edge);
         } else if (pavement) {
             // Gloss resolves worn asphalt. Marking coverage sharpens the paint highlight.
             float glossRoad=clamp((1.-detail.b)*u_roadParams.x,0.,1.);

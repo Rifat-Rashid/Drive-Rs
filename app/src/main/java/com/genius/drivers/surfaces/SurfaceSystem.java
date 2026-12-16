@@ -9,6 +9,7 @@ import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
+import com.genius.drivers.physics.DriveCommand;
 import com.genius.drivers.physics.VehicleConfig;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.simulation.SuperDriftController;
@@ -20,6 +21,13 @@ import java.util.Random;
 
 /** Contact sampling is fixed-step. Marks and particles use the last sampled hit once per frame. */
 public final class SurfaceSystem implements Disposable {
+    public interface Coast {
+        default boolean nearWater(float y) { return true; }
+        float sand(float x,float z);
+        float height(float x,float z);
+        float wetness(float x,float y,float z);
+    }
+
     public static final class Surface {
         public final int index;
         public final String material;
@@ -41,6 +49,7 @@ public final class SurfaceSystem implements Disposable {
     }
 
     static final class Wheel {
+        final BeachContact beach=new BeachContact();
         final Vector3 point = new Vector3(), normal = new Vector3(), velocity = new Vector3();
         final boolean powered;
         final float centerX;
@@ -57,6 +66,7 @@ public final class SurfaceSystem implements Disposable {
         }
 
         void reset() {
+            beach.clear();
             surface = null;
             markDelta = warmth = 0;
             primary = secondary = -1;
@@ -76,6 +86,8 @@ public final class SurfaceSystem implements Disposable {
     private final float width, load, minSlip, maxSlip, interval, intensity;
     private final float minTime, maxTime, limit, driftMultiplier, spinBoost, spinWarmth, brakeBoost, brakeWarmth;
     private float time, skidLevel, sunlight = 1, particleAlpha = 1;
+    private float submergedSeconds;
+    private boolean atCoast;
     private SurfaceRenderer renderer;
 
     public SurfaceSystem(VehicleConfig config) {
@@ -137,7 +149,8 @@ public final class SurfaceSystem implements Disposable {
         for (Wheel w : wheels) w.reset();
         for (TireTracks t : tracks) t.count = t.segments = 0;
         for (TireParticles e : particles) e.live = 0;
-        time = skidLevel = 0;
+        time = skidLevel = submergedSeconds = 0;
+        atCoast=false;
     }
 
     public Surface contact(int wheel) { return wheels[wheel].surface; }
@@ -163,6 +176,21 @@ public final class SurfaceSystem implements Disposable {
 
     /** Optional resolved material per wheel when the caller has explicit material identities. */
     public void sample(VehicleState s, SuperDriftController driver, Surface[] contacts) {
+        sample(s,driver,contacts,null);
+    }
+
+    public void sampleCoast(VehicleState s, SuperDriftController driver, Coast coast) {
+        sample(s,driver,null,coast);
+    }
+
+    private void sample(VehicleState s, SuperDriftController driver, Surface[] contacts, Coast coast) {
+        if (atCoast && coast==null) {
+            // A live switch to Legacy must also retire existing Enhanced marks and dust.
+            rows[2].tracks.count=rows[2].tracks.segments=0;
+            rows[2].particles.live=0;
+        }
+        atCoast=coast!=null;
+        boolean underwater=false;
         rotation.set(s.qx, s.qy, s.qz, s.qw);
         rotation.transform(center.set(config.comX, config.comY, config.comZ)).add(s.x, s.y, s.z);
         rotation.transform(up.set(Vector3.Y));
@@ -170,17 +198,24 @@ public final class SurfaceSystem implements Disposable {
         rotation.transform(forward.set(Vector3.Z));
         for (int i = 0; i < wheels.length; ++i) {
             Wheel w = wheels[i];
+            w.beach.clear();
             if (!s.grounded[i]) {
                 w.surface = null;
                 driver.setSurface(i, 1, false, false, false);
                 continue;
             }
-            // Only the four terrain tiles have non-null materials in the current world slice.
             boolean road = s.hitLayer[i] != 9;
             Surface row = contacts == null ? rows[road ? 0 : 1] : contacts[i];
-            w.surface = row;
-            driver.setSurface(i, row.grip, row.offRoad, road, row.water);
             w.point.set(s.hitX[i], s.hitY[i], s.hitZ[i]);
+            if (coast!=null && !road) {
+                BeachContact b=w.beach;
+                b.sample(coast,w.point,config.radius[i]);
+                if (b.depth>.025f) row=rows[4];
+                else if (b.sand>.15f) row=rows[2];
+                driver.setSurface(i,b.grip(rows[1].grip,rows[2].grip,rows[4].grip),true,false,b.flooded>=1);
+                underwater|=b.depth>1;
+            } else driver.setSurface(i,row.grip,row.offRoad,road,row.water);
+            w.surface = row;
             w.normal.set(s.normalX[i], s.normalY[i], s.normalZ[i]);
             w.forward = s.forwardSlip[i];
             w.slip = Math.abs(w.forward) + Math.abs(s.sidewaysSlip[i]);
@@ -190,6 +225,22 @@ public final class SurfaceSystem implements Disposable {
             float n2 = w.normal.len2();
             if (n2 > Float.MIN_VALUE) w.velocity.mulAdd(w.normal, -w.velocity.dot(w.normal) / n2);
         }
+        // Require sustained immersion over the cabin. Ignore a passing crest or a
+        // road running under the sea and give the player time to back out.
+        // Once the cabin has gone under, ripples around the roof should not keep
+        // restarting the recovery timer. Clear it when the car comes back out.
+        float clearance=submergedSeconds>0?.40f:.72f;
+        if (underwater && coast.height(s.x,s.z)>s.y+clearance)
+            submergedSeconds+=SuperDriftController.FIXED_SECONDS;
+        else submergedSeconds=0;
+    }
+
+    public boolean submerged() { return submergedSeconds>=.90f; }
+
+    /** Apply to the same fixed-step command as steering, tire forces and aero. */
+    public void applyResistance(DriveCommand command) {
+        if (!atCoast) return;
+        for (Wheel w:wheels) w.beach.resist(command,w.point,center,w.velocity,w.pressure,load,w.slip);
     }
 
     static float fraction(float low, float high, float x) {
@@ -207,7 +258,8 @@ public final class SurfaceSystem implements Disposable {
     }
 
     void mark(Wheel w, float dt) {
-        if (w.last >= 0 && w.surface != null && w.markDelta < interval) {
+        boolean sand=w.surface==rows[2] && w.beach.sand>0;
+        if (!sand && w.last >= 0 && w.surface != null && w.markDelta < interval) {
             w.markDelta += dt;
             return;
         }
@@ -224,12 +276,18 @@ public final class SurfaceSystem implements Disposable {
         if (w.tracks == null) return;
         float pressure = MathUtils.clamp(0.5f * intensity * w.pressure, 0, 1);
         float skid = fraction(minSlip, maxSlip, w.slip + 0.25f * Math.abs(w.forward));
+        if (sand) skid=w.beach.imprint(skid);
         position.set(w.point).mulAdd(right, -w.centerX).mulAdd(w.velocity, used);
+        if (sand && w.tracks.gap(position,w.last)) w.last=-1;
         w.last = w.tracks.add(position, w.normal, pressure, skid, width, w.last);
     }
 
     void emit(Wheel w, float dt, boolean drifting, float mph, float throttle, float brake) {
         TireParticles e = w.surface == null ? null : w.surface.particles;
+        // The wave renderer owns Enhanced spray. Do not also spawn the flat water emitter.
+        if (w.beach.depth>0) e=null;
+        float dust=w.surface==rows[2] && w.beach.sand>0 ? w.beach.dust() : 1;
+        if (dust<.01f) e=null;
         if (e == null || e != w.emitter) w.primary = w.secondary = -1;
         w.emitter = e;
         if (e == null) {
@@ -257,7 +315,7 @@ public final class SurfaceSystem implements Disposable {
         w.warmth = MathUtils.clamp(w.warmth + heat, 0, limit);
         float ratio = skid * fraction(minTime, maxTime, w.warmth);
         tire.set(forward).scl(w.forward);
-        w.primary = e.emit(time, w.primary, false, position, w.velocity, tire, pressure, ratio, sunlight, particleAlpha);
+        w.primary = e.emit(time, w.primary, false, position, w.velocity, tire, pressure, ratio, sunlight, particleAlpha*dust);
         if (e.secondary) {
             w.secondary = e.emit(time, w.secondary, true, position, w.velocity, tire, pressure, ratio, sunlight, particleAlpha);
         }
@@ -265,7 +323,7 @@ public final class SurfaceSystem implements Disposable {
 
     public void draw(Camera camera) {
         if (renderer == null) renderer = new SurfaceRenderer(tracks, particles);
-        renderer.draw(camera, tracks, particles);
+        renderer.draw(camera, tracks, particles, atCoast ? rows[2].tracks : null);
     }
 
     @Override public void dispose() {

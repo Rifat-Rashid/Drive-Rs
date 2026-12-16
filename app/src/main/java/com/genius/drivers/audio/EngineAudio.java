@@ -15,6 +15,7 @@ import java.util.Random;
 /** Owns the local player's PCM stream. All blocking device I/O stays off the render thread. */
 public final class EngineAudio implements Disposable {
     private final EngineMixer mixer;
+    private final WaterAudio surf=new WaterAudio();
     private final Thread worker;
     private boolean paused, ready, closed;
     private boolean fixed, skidding, dirt, nextDirt, water;
@@ -47,6 +48,12 @@ public final class EngineAudio implements Disposable {
         fixed = skidding = dirt = nextDirt = water = false;
         accelerator = 0;
         mixer.resetEffects();
+        surf.stop();
+    }
+
+    /** Contact and audio use the same entry event, regardless of the frame rate. */
+    public synchronized void splash(boolean nearWater,float energy) {
+        if (!closed && !paused) surf.step(nearWater,energy,SuperDriftController.FIXED_SECONDS);
     }
 
     /** Player contact entry. Supply the other collider layer, impulse in N s, speed in m/s. */
@@ -113,7 +120,7 @@ public final class EngineAudio implements Disposable {
         }
     }
 
-    public synchronized void pause() { paused = true; }
+    public synchronized void pause() { paused = true; surf.stop(); }
 
     public synchronized void resume() {
         paused = false;
@@ -157,6 +164,7 @@ public final class EngineAudio implements Disposable {
     @Override public void dispose() {
         synchronized (this) {
             closed = true;
+            surf.dispose();
             notifyAll();
         }
         try {

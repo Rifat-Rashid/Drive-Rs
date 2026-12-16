@@ -32,6 +32,7 @@ final class WorldStream implements Disposable {
     private VehiclePhysics physics;
     final RoadObjects objects=new RoadObjects();
     private boolean raceRoads;
+    private boolean sandEnabled;
     private final TrafficSystem traffic;
     final List<Geometry> visible=new ArrayList<>();
     private int current=Integer.MIN_VALUE;
@@ -144,9 +145,10 @@ final class WorldStream implements Disposable {
     private static final class Data implements AutoCloseable {
         VehiclePhysics.Road road, terrain, solids;
         Geometry.Upload render, props;
+        BeachMask sand;
         final float lowest;
 
-        Data(Tile tile,Set<String> cached) {
+        Data(Tile tile,Set<String> cached,boolean enhanced) {
             try {
                 float[] grid=Geometry.collision(tile.stem+".ter.drz");
                 float[] pavement=tile.road?tile.pavement():null;
@@ -154,7 +156,7 @@ final class WorldStream implements Disposable {
                 terrain=VehiclePhysics.cookRoad(grid);
                 if (pavement!=null) road=VehiclePhysics.cookRoad(pavement);
                 render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached,tile.material,tile.hidden());
-                if (tile.material!=null) tile.material.prepare(render,cached);
+                if (tile.material!=null) sand=tile.material.prepare(render,cached,enhanced);
                 if (tile.structures) {
                     String path=STRUCTURES+tile.x+"_"+tile.z;
                     if (tile.collidable) solids=VehiclePhysics.cookRoad(Geometry.collision(path+".col.drz"));
@@ -231,6 +233,23 @@ final class WorldStream implements Disposable {
         return false;
     }
 
+    boolean hasSandNear(float x,float z) {
+        for (int i=0;i<active.size();i++) {
+            Tile t=active.get(i);
+            if (t.material!=null && t.material.hasSand() && t.distance(x,z)<=6*6) return true;
+        }
+        return false;
+    }
+
+    float sand(float x,float z) {
+        int cx=cell(x),cz=cell(z);
+        for (int i=0;i<active.size();i++) {
+            Tile t=active.get(i);
+            if (t.x==cx && t.z==cz) return t.material==null ? 0 : t.material.sand(x,z);
+        }
+        return 0;
+    }
+
     void stageRace(JsonValue course,VehiclePhysics scene) {
         if (physics!=null || !corridor.isEmpty()) throw new IllegalStateException("Race requires a new scene");
         raceRoads(true);
@@ -300,7 +319,8 @@ final class WorldStream implements Disposable {
         }
         tile.data=data;
         if (tile.material!=null) {
-            tile.material.load(textures,data.render);
+            tile.material.load(textures,data.render,data.sand,sandEnabled);
+            data.sand=null;
         }
         if (data.props!=null) {
             tile.overlay=new Geometry(STRUCTURES,data.props,textures);
@@ -338,6 +358,10 @@ final class WorldStream implements Disposable {
         t.geometry=null;
         t.data.close();
         t.data=null;
+        if (t.material!=null && t.material.hasSand()) {
+            for (Tile other:active) if (other.material==t.material) return;
+            t.material.releaseMask();
+        }
     }
 
     void raceRoads(boolean enabled) {
@@ -409,6 +433,9 @@ final class WorldStream implements Disposable {
     }
 
     boolean update(float px,float pz,boolean enhanced) {
+        if (sandEnabled && !enhanced)
+            for (Tile t:active) if (t.material!=null) t.material.releaseMask();
+        sandEnabled=enhanced;
         int x=cell(px),z=cell(pz);
         int ex=edge(px,x,enhanced),ez=edge(pz,z,enhanced);
         if (id(x,z)!=current || edgeX!=ex || edgeZ!=ez) {
@@ -419,12 +446,12 @@ final class WorldStream implements Disposable {
         Tile here=catalog.get(current);
         if (here==null) return false;
         if (request!=null && (pending==here || request.isDone())) upload(pending,finish());
-        if (here.data==null) upload(here,new Data(here,null));
+        if (here.data==null) upload(here,new Data(here,null,enhanced));
         if (request==null) {
             for (Tile t:desired) if (t.data==null) {
                 pending=t;
                 Set<String> cached=new HashSet<>(textures.keySet());
-                request=worker.submit(()->new Data(t,cached));
+                request=worker.submit(()->new Data(t,cached,enhanced));
                 break;
             }
         }

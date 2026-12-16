@@ -19,6 +19,8 @@ final class TerrainMaterial {
     private final float[] scale;
     private final String[] files = new String[5];
     private final Texture[] layers = new Texture[5];
+    private final boolean sandLayer;
+    private BeachMask sand;
 
     // Keep one immutable table across the stream worker and synchronous spawn loads.
     private static final class Borders {
@@ -36,22 +38,49 @@ final class TerrainMaterial {
         surface = row.getString("base");
         files[0] = row.getString("mask");
         for (int i=0; i<4; i++) files[i+1] = row.require("layers").getString(i);
+        sandLayer="d7333f27d4aa3f029a1c7.png".equals(files[1]);
         scale = row.require("scale").asFloatArray();
         if (scale.length!=4) throw new IllegalArgumentException("Layer scales");
     }
 
-    void prepare(Geometry.Upload upload, Set<String> cached) {
+    boolean hasSand() { return sandLayer; }
+
+    float sand(float px,float pz) {
+        if (!sandLayer) return 0;
+        if (sand==null) {
+            // The player enabled Enhanced on a tile that Legacy had already uploaded.
+            Pixmap source=rgba(new Pixmap(Gdx.files.internal(BASE+files[0])));
+            try { sand=weights(source); }
+            finally { source.dispose(); }
+        }
+        return sand.sample(px-x,pz-z);
+    }
+
+    void releaseMask() { sand=null; }
+
+    private static BeachMask weights(Pixmap image) {
+        return new BeachMask(image.getWidth(),image.getHeight(),image.getPixels());
+    }
+
+    BeachMask prepare(Geometry.Upload upload, Set<String> cached,boolean enhanced) {
         if (Borders.TABLE != null) {
             for (Geometry.Part part : upload.parts) {
                 if (part.terrain == this) Borders.TABLE.apply(x,z,part.vertices);
             }
         }
-        if (cached==null) return;
+        if (cached==null) return null;
         for (String file:files) if (!cached.contains(file))
             upload.pixels.computeIfAbsent(file, key -> rgba(new Pixmap(Gdx.files.internal(BASE+key))));
+        Pixmap mask=upload.pixels.get(files[0]);
+        return enhanced && sandLayer && mask!=null ? weights(mask) : null;
     }
 
-    void load(Map<String,Texture> cache, Geometry.Upload upload) {
+    void load(Map<String,Texture> cache, Geometry.Upload upload, BeachMask prepared,boolean enhanced) {
+        if (enhanced && prepared!=null) sand=prepared;
+        if (enhanced && sandLayer && sand==null) {
+            // The initial synchronous spawn has no worker decode. Reuse these pixels for upload.
+            sand=weights(upload.pixels.computeIfAbsent(files[0], key -> rgba(new Pixmap(Gdx.files.internal(BASE+key)))));
+        }
         layers[0] = cache.computeIfAbsent(files[0], key ->
                 Geometry.texture(BASE,key,upload.pixels.remove(key)));
         layers[0].setWrap(Texture.TextureWrap.ClampToEdge,Texture.TextureWrap.ClampToEdge);

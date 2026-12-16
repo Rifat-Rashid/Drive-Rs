@@ -5,6 +5,7 @@ uniform mat4 u_viewProjection;
 uniform vec3 u_center, u_eye, u_intensity;
 uniform vec2 u_extent;
 uniform float u_clock;
+uniform vec4 u_washMap;
 uniform vec4 u_directionAB, u_directionCD, u_amplitude, u_frequency, u_speed, u_steepness;
 out vec3 surface;
 out vec3 normal;
@@ -22,6 +23,11 @@ void main() {
     vec4 drift = u_steepness*c;
     vec3 move = u_intensity*vec3(dot(drift,x),dot(s,vec4(1.)),dot(drift,z));
     surface = vec3(p.x,u_center.y,p.y)+move;
+    if (u_washMap.w>0.) {
+        normal=vec3(0.,1.,0.);
+        gl_Position=vec4((surface.xz-eye)*u_washMap.w,(u_center.y-surface.y)/1.5,1.);
+        return;
+    }
     vec4 slope = u_frequency*c;
     vec4 lateral = -u_frequency*u_steepness*s;
     vec3 dx = vec3(1.,0.,0.)+u_intensity*vec3(dot(lateral,x*x),dot(slope,x),dot(lateral,x*z));

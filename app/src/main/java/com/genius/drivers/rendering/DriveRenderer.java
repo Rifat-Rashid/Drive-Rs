@@ -25,6 +25,7 @@ public final class DriveRenderer implements Disposable {
     private static final int FIXED_HUB=8192, WING=16384, LIP=32768, STRUT=65536;
     private static final int MATERIAL_BITS=FIXED_HUB-1;
     private static final int FLAP_MASK=15<<17;
+    private static final int SAND=1<<28;
     private ActiveAero aero;
     private VehicleConfig vehicle;
     private Geometry testStraight;
@@ -150,6 +151,7 @@ public final class DriveRenderer implements Disposable {
 
     public void setVehicle(VehicleConfig config, String base, String file, String id, float[] size) {
         if (post!=null) post.invalidate();
+        resetCoast();
         bend.reset();
         cockpit.select(id,size,config);
         halfSize.set(size[0]*.5f,size[2]*.5f);
@@ -170,12 +172,33 @@ public final class DriveRenderer implements Disposable {
         return enhanced ? weather.wet : 0;
     }
 
+    private void prepareLighting() {
+        if (lighting!=null) return;
+        lighting=new DriveLighting(weather);
+        post=new EnhancedPost();
+    }
+
+    public void resetCoast() {
+        if (lighting!=null) lighting.ocean.reset();
+    }
+
+    public float splashStrength() {
+        return enhanced && world!=null && testStraight==null && lighting!=null
+                ? lighting.ocean.splashStrength() : 0;
+    }
+
+    /** Once per physics step, never per camera. */
+    public Shoreline stepCoast(VehicleState state,float dt) {
+        if (!enhanced || world==null || circuit!=null || testStraight!=null) return null;
+        prepareLighting();
+        return lighting.ocean.step(world,state,vehicle,dt);
+    }
+
     public void advanceWeather(float delta) {
         if (enhanced) {
             if (!holdWeather) weather.advance(delta);
             else if (weather.rain>0) weather.animateRain(delta);
             bend.advance(delta);
-            if (lighting!=null) lighting.ocean.advance(delta);
             if (cockpit.active) cockpit.advanceGlass(delta);
         }
     }
@@ -204,6 +227,7 @@ public final class DriveRenderer implements Disposable {
 
     public void bind(VehiclePhysics scene) {
         bend.reset();
+        resetCoast();
         if (post!=null) post.invalidate();
         if (scene==null && lighting!=null) lighting.invalidate();
         if (world!=null) world.bind(scene);
@@ -222,6 +246,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void circuit(String root,String eventName,VehiclePhysics scene) {
+        resetCoast();
         if (post!=null) post.invalidate();
         if (world!=null) world.dispose();
         world=null;
@@ -377,9 +402,10 @@ public final class DriveRenderer implements Disposable {
             foliage=null;
         }
         if (enhanced && !garage) {
-            if (lighting==null) {
-                lighting=new DriveLighting(weather);
-                post=new EnhancedPost();
+            prepareLighting();
+            if (detail) {
+                if (!cockpit.active) lighting.ocean.keepAboveWater(camera,s);
+                lighting.ocean.updateWash(s.x,s.y,s.z);
             }
             java.util.List<Geometry> scene=circuit==null ? world.visible : circuit.visible;
             Coordinates.vector(lightOrigin,s.x,s.y,s.z);
@@ -466,6 +492,7 @@ public final class DriveRenderer implements Disposable {
         float headlights=city!=null && (city.light.hour<8 || city.light.hour>18) ? 1 : weather.headlights;
         if (lighting!=null) {
             lighting.bind(shader,camera,rear);
+            if (world!=null && testStraight==null) lighting.ocean.bindSand(shader);
             if (world==null || testStraight!=null) shader.setUniformf("u_valleyScale",0f,0f);
             lighting.shafts.bind(shader,rear);
             FoliageWind.bind(shader,weather);
@@ -546,7 +573,11 @@ public final class DriveRenderer implements Disposable {
                         flags|=FoliageWind.mode(part.name);
                         if (near && foliage.hasTrees() && FoliageWind.isCard(flags)) flags|=FoliageWind.FAR;
                     }
-                    if (part.terrain!=null) flags|=32;
+                    if (part.terrain!=null) {
+                        flags|=32;
+                        if (lighting!=null && world!=null && testStraight==null &&
+                                part.terrain.hasSand() && lighting.ocean.available()) flags|=SAND;
+                    }
                     else if (lighting!=null && lighting.pavement(part.name,shader)) flags|=2048;
                     render(part,flags,lighting==null?null:lighting.range);
                 }
@@ -579,6 +610,7 @@ public final class DriveRenderer implements Disposable {
         }
         gl.glDisable(GL20.GL_CULL_FACE);
         if (resolve) post.resolve(camera);
+        if (lighting!=null && world!=null && testStraight==null) lighting.ocean.drawSpray(camera);
         if (resolve && cockpit.active) cockpit.glass(post.resolved(),weather.rain,s);
         if (lighting!=null) lighting.drawRain(camera,s.vx,s.vy,-s.vz);
         gl.glDisable(GL20.GL_DEPTH_TEST);
@@ -690,7 +722,9 @@ public final class DriveRenderer implements Disposable {
 
     private void render(Geometry.Part part,int mode,WorldRange range) {
         shader.setUniformi("u_mode",mode);
-        part.texture.bind(0);
+        // Layered ground has no base image. Its spare unit carries the film history.
+        if ((mode&SAND)!=0 && lighting.ocean.wash()!=null) lighting.ocean.wash().bind(0);
+        else part.texture.bind(0);
         if (range==null) part.mesh.render(shader,GL20.GL_TRIANGLES);
         else part.mesh.render(shader,GL20.GL_TRIANGLES,range.offset,range.count);
     }

@@ -3,6 +3,12 @@ precision highp float;
 in vec3 surface;
 in vec3 normal;
 uniform highp sampler2D u_depth;
+uniform highp sampler2D u_wash;
+uniform vec4 u_washMap;
+uniform vec3 u_center, u_drain;
+uniform int u_wheelCount;
+uniform vec4 u_sweep[20];
+uniform float u_strength[20];
 uniform sampler2D u_detail, u_cloud;
 uniform vec3 u_eye, u_translucency, u_fog, u_optics, u_sun, u_haze, u_zenith;
 uniform vec4 u_bumpTiling, u_bumpSpeed01, u_bumpSpeed23, u_sky;
@@ -11,6 +17,30 @@ out vec4 result;
 
 vec2 ripple(vec2 uv) {
     return texture(u_detail,uv).rg*2.-1.;
+}
+
+vec4 wash(vec2 p) {
+    vec2 uv=(p-u_washMap.xy)*u_washMap.z+.5;
+    if (u_washMap.z==0. || any(lessThan(uv,vec2(0.))) || any(greaterThan(uv,vec2(1.)))) return vec4(0.);
+    return textureLod(u_wash,uv,0.);
+}
+
+vec4 receding(vec2 p) {
+    vec3 old=max(vec3(0.),wash(p).gba-u_drain);
+    float level=.5+(surface.y-u_center.y)/3.;
+    float foam=old.z;
+    vec2 car=p-vec2(u_eye.x,-u_eye.z);
+    if (dot(car,car)<256.) for (int i=0;i<u_wheelCount;i++) {
+        vec2 offset=p-u_sweep[i].xy;
+        vec2 path=u_sweep[i].zw-u_sweep[i].xy;
+        float f=clamp(dot(offset,path)/max(.0001,dot(path,path)),0.,1.);
+        float power=u_strength[i];
+        float band=1.-smoothstep(.12,.32+.55*power,length(offset-f*path));
+        foam=max(foam,power*band);
+    }
+    // R is the waterline, G the draining film, B the slowly drying high-water
+    // mark. A stores foam deposited by tire contact this frame and earlier.
+    return vec4(level,max(old.xy,vec2(level)),foam);
 }
 
 vec3 skyColor(vec3 r, vec3 horizon) {
@@ -28,13 +58,17 @@ vec3 skyColor(vec3 r, vec3 horizon) {
 
 void main() {
     vec2 p = surface.xz;
+    if (u_washMap.w>0.) {
+        result=receding(p);
+        return;
+    }
     vec3 view = u_eye-vec3(surface.xy,-surface.z);
     float distanceToEye = length(view);
     view /= max(.001,distanceToEye);
     // Ground depth below mean sea level, sampled in the same frame as the waves.
     vec2 uv = (p-vec2(-5000.,-2981.))/vec2(2048.,6400.);
     float deep = uv.x<0. ? 12. : texture(u_depth,uv).r*15.-3.;
-    float depth = max(.0,deep+surface.y-9.);
+    float depth = max(.0,deep+surface.y-u_center.y);
     vec2 motion = .05*vec2(u_clock);
     vec2 slope = ripple(p*(.1*u_bumpTiling.x)+u_bumpSpeed01.xy*motion);
     slope += .64*ripple(p*(.1*u_bumpTiling.y)+u_bumpSpeed01.zw*motion);
@@ -63,5 +97,19 @@ void main() {
     float fog = smoothstep(74.,615.,distanceToEye/max(1.,u_horizonGain));
     float through = .57*(1.-absorption)*(1.-reflection)*(1.-fog);
     vec3 color = body*(1.-through-reflection)+sky*reflection+glint;
+    // A broken edge in the last handspan of water. The displaced height and
+    // bed depth locate it, so wave crests offshore never acquire a white rim.
+    float wake=distanceToEye<85. ? wash(p).a : 0.;
+    if ((depth<.31 || wake>.005) && distanceToEye<185.) {
+        vec2 q=p*.19+vec2(.04,-.021)*u_clock;
+        vec2 froth=textureLod(u_detail,q,1.).rg-.485;
+        vec2 bubbles=textureLod(u_detail,q*2.7+vec2(0.,.08*u_clock),1.).gr-.485;
+        float lace=clamp(.44+dot(froth,vec2(9.,-8.))+dot(bubbles,vec2(11.,-7.)),0.,1.);
+        float edge=1.-smoothstep(.018,.14+.14*lace,depth);
+        float foam=max(.72*edge,wake)*(.21+.77*lace)*(1.-smoothstep(48.,185.,distanceToEye));
+        vec3 white=vec3(.83,.94,.96)*(1.-.33*u_sky.y)*(1.-.76*u_sky.z);
+        color=mix(color,white,foam);
+        through*=1.-foam;
+    }
     result = vec4(mix(color,haze,fog),1.-through);
 }

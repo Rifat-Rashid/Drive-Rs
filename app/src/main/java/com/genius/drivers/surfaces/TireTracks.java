@@ -43,6 +43,10 @@ final class TireTracks {
         tint = config.require("tint").asFloatArray();
     }
 
+    boolean gap(Vector3 contact,int last) {
+        return last>=0 && contact.dst2(points[last%points.length].position)>maxDistance*maxDistance;
+    }
+
     int add(Vector3 contact, Vector3 normal, float pressure, float skid, float width, int last) {
         if (skid <= 0 || pressure <= 0) return -1;
         float alpha = pressure >= 1 ? skid : (1 - (float) Math.pow(1 - pressure, exponent)) * skid;

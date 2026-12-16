@@ -78,14 +78,15 @@ final class SurfaceRenderer implements Disposable {
         vertices[cursor++] = alpha;
     }
 
-    private void drawMarks(TireTracks t) {
+    private void drawMarks(TireTracks t,boolean imprint) {
         int count = Math.min(t.segments, t.quads.length);
         red = t.tint[0];
         green = t.tint[1];
         blue = t.tint[2];
+        float opacity=t.tint[3]*(imprint?.58f:1);
         for (int j = 0; j < count; ++j) {
             TireTracks.Quad q = t.quads[(t.segments - count + j) % t.quads.length];
-            float a = t.tint[3] * t.alpha(j, false), b = t.tint[3] * t.alpha(j, true);
+            float a = opacity * t.alpha(j, false), b = opacity * t.alpha(j, true);
             vertex(q.a, 0, t.uvOffset, a);
             vertex(q.b, 1, t.uvOffset, a);
             vertex(q.c, 0, 1 - t.uvOffset, b);
@@ -125,7 +126,7 @@ final class SurfaceRenderer implements Disposable {
         cursor = 0;
     }
 
-    void draw(Camera camera, TireTracks[] tracks, TireParticles[] particles) {
+    void draw(Camera camera, TireTracks[] tracks, TireParticles[] particles, TireTracks sand) {
         GL20 gl = Gdx.gl;
         gl.glEnable(GL20.GL_DEPTH_TEST);
         gl.glDepthMask(false);
@@ -135,7 +136,13 @@ final class SurfaceRenderer implements Disposable {
         shader.setUniformMatrix("u_vp", camera.combined);
         shader.setUniformi("u_tex", 0);
         right.set(camera.direction).crs(camera.up).nor();
-        for (TireTracks t : tracks) if (t.segments > 0) drawMarks(t);
+        for (TireTracks t : tracks) if (t.segments > 0) {
+            // Shade the underlying grains through the tread's alpha mask. Painting
+            // the strip a fixed colour would make it glow at night and on wet sand.
+            if (t==sand) gl.glBlendFuncSeparate(GL20.GL_ZERO,GL20.GL_ONE_MINUS_SRC_ALPHA,GL20.GL_ZERO,GL20.GL_ONE);
+            drawMarks(t,t==sand);
+            if (t==sand) gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
+        }
         for (TireParticles e : particles) if (e.live > 0) drawParticles(e, camera);
         gl.glDisable(GL20.GL_BLEND);
         gl.glDepthMask(true);
