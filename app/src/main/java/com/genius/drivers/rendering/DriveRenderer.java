@@ -12,18 +12,26 @@ public final class DriveRenderer implements Disposable {
     private final Quaternion rotation = new Quaternion();
     private final Matrix4 carPose = new Matrix4(), transform = new Matrix4(), identity = new Matrix4();
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
-    private final VehicleConfig vehicle;
-    private final Geometry car, world;
+    private VehicleConfig vehicle;
+    private Geometry car;
+    private final Geometry world;
+    private final Sky sky = new Sky();
     private final ShaderProgram shader;
-    private final int[] mounts;
+    private int[] mounts;
 
-    public DriveRenderer(VehicleConfig config, String base) {
-        vehicle = config;
+    public DriveRenderer(String base) {
         shader = new ShaderProgram(Gdx.files.internal("shaders/surface.vert"),
                                    Gdx.files.internal("shaders/surface.frag"));
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
-        car = new Geometry(base,"car.bin");
         world = new Geometry(base,"world.bin");
+        camera.near = .16f;
+        camera.far = 610;
+    }
+
+    public void setVehicle(VehicleConfig config, String base, String file) {
+        if (car!=null) car.dispose();
+        vehicle = config;
+        car = new Geometry(base,file);
         mounts = new int[vehicle.count + 1];
         for (Geometry.Part part : car.parts) {
             if (part.mount==0) continue;
@@ -36,8 +44,6 @@ public final class DriveRenderer implements Disposable {
                 }
             }
         }
-        camera.near = .16f;
-        camera.far = 610;
     }
 
     public static void collision(VehiclePhysics scene, String file, int layer) {
@@ -61,6 +67,7 @@ public final class DriveRenderer implements Disposable {
         gl.glDepthMask(true);
         gl.glClearColor(.685f,.81f,.91f,1);
         gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
+        sky.draw(camera);
         gl.glDisable(GL20.GL_BLEND);
         gl.glEnable(GL20.GL_CULL_FACE);
         gl.glCullFace(GL20.GL_BACK);
@@ -109,6 +116,7 @@ public final class DriveRenderer implements Disposable {
 
     @Override public void dispose() {
         shader.dispose();
+        sky.dispose();
         car.dispose();
         world.dispose();
     }

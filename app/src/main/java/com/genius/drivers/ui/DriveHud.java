@@ -94,6 +94,11 @@ public final class DriveHud implements Disposable {
         shapes.setColor(1, 1, 1, .79f);
         shapes.rect(px - 12, py - 17, 6, 34);
         shapes.rect(px + 6, py - 17, 6, 34);
+        shapes.triangle(157,py+1,176,py+19,195,py+1);
+        shapes.rect(163,py-16,26,18);
+        shapes.setColor(.04f,.08f,.12f,.85f);
+        shapes.rect(172,py-16,8,12);
+        shapes.setColor(1,1,1,.79f);
         arc(rx, ry, 15.5f, 135, 444, 3.5f);
         shapes.triangle(rx - 17, ry + 16, rx - 5, ry + 17, rx - 6, ry + 5);
     }

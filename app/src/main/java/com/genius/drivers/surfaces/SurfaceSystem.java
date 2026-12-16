@@ -82,6 +82,17 @@ public final class SurfaceSystem implements Disposable {
         this(config, new JsonReader().parse(Gdx.files.internal("local/surfaces.json")), new RandomXS128());
     }
 
+    public SurfaceSystem(VehicleConfig config, JsonValue tire) {
+        this(config, withTires(tire), new RandomXS128());
+    }
+
+    private static JsonValue withTires(JsonValue tire) {
+        JsonValue rows = new JsonReader().parse(Gdx.files.internal("local/surfaces.json"));
+        rows.remove("tire");
+        rows.addChild("tire", new JsonReader().parse(tire.toJson(com.badlogic.gdx.utils.JsonWriter.OutputType.json)));
+        return rows;
+    }
+
     SurfaceSystem(VehicleConfig config, JsonValue data, Random random) {
         if (data.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Surface data version");
         this.random = random;

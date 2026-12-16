@@ -1,0 +1,16 @@
+#version 300 es
+precision highp float;
+in vec3 direction;
+uniform sampler2D u_cloud;
+out vec4 result;
+void main() {
+    vec3 d = normalize(direction);
+    float altitude = max(0.,d.y);
+    vec3 sky = mix(vec3(.49,.839,1.), vec3(.0004,.334,.901), sqrt(altitude));
+    vec2 uv = vec2(atan(d.x,d.z)/6.2831853,asin(d.y)/3.1415926) * vec2(4.,-2.);
+    float field = texture(u_cloud,uv).r;
+    float amount = smoothstep(1.-.412909-.1145,1.-.412909+.1145,field)*.819967;
+    sky = mix(sky, vec3(.843137,.866667,.905882),amount);
+    sky = mix(vec3(.77,.84,.89),sky,smoothstep(-.055,.13,d.y));
+    result = vec4(sky,1.);
+}

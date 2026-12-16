@@ -8,6 +8,8 @@ import com.genius.drivers.rendering.DriveRenderer;
 import com.genius.drivers.simulation.*;
 import com.genius.drivers.world.DriveView;
 import com.genius.drivers.ui.DriveHud;
+import com.genius.drivers.ui.Garage;
+import com.genius.drivers.audio.EngineAudio;
 import com.genius.drivers.surfaces.SurfaceSystem;
 
 final class DriveGame extends ApplicationAdapter {
@@ -27,23 +29,61 @@ final class DriveGame extends ApplicationAdapter {
     private int step;
     private boolean paused, flat;
     private PhysicsBench bench;
+    private EngineAudio audio;
+    private Garage garage;
+    private JsonValue vehicles;
+    private int selected;
+    private SuperDriftController.Mode mode;
+    private boolean choosing;
+    private Preferences save;
+    private float length;
 
     DriveGame(String run) { this.run=run; }
 
     @Override public void create() {
         if (!Gdx.graphics.isGL30Available()) throw new IllegalStateException("OpenGL ES 3.0 is required");
         Gdx.app.log("Drive","Creating scene on "+Gdx.gl.glGetString(GL20.GL_RENDERER));
-        if (!Gdx.files.internal("local/vehicle.json").exists() || "bench".equals(run)) {
+        if (!Gdx.files.internal("local/garage.json").exists() || "bench".equals(run)) {
             bench = new PhysicsBench();
             return;
         }
         JsonReader reader = new JsonReader();
-        JsonValue vehicle = reader.parse(Gdx.files.internal("local/vehicle.json"));
+        vehicles = reader.parse(Gdx.files.internal("local/garage.json"));
+        save = Gdx.app.getPreferences("driving-v1");
+        mode = SuperDriftController.Mode.SIMCADE;
+        if (run==null) {
+            String id=save.getString("car","");
+            for (int i=0;i<vehicles.size;i++) if (vehicles.get(i).getString("id").equals(id)) selected=i;
+            int choice=save.getInteger("mode",1);
+            if (choice>=0 && choice<3) mode=SuperDriftController.Mode.values()[choice];
+        }
+        renderer = new DriveRenderer(GEOMETRY);
+        Gdx.input.setInputProcessor(view);
+        hud = new DriveHud();
+        garage = new Garage();
+        choosing = run==null;
+        loadVehicle(selected);
+        if (run!=null) log = new RunLog(config.count);
+    }
+
+    private void loadVehicle(int index) {
+        if (scene!=null) {
+            audio.dispose();
+            effects.dispose();
+            scene.close();
+        }
+        selected=(index+vehicles.size)%vehicles.size;
+        JsonValue vehicle = vehicles.get(selected);
         if (vehicle.getInt("schemaVersion")!=1) throw new IllegalArgumentException("Vehicle data version");
         config = VehicleConfig.read(vehicle);
         driver = new SuperDriftController(HandlingConfig.read(vehicle),config);
+        driver.setMode(mode);
         command = new DriveCommand(config);
-        effects = new SurfaceSystem(config);
+        effects = new SurfaceSystem(config,vehicle.require("tire"));
+        audio = new EngineAudio(vehicle.getString("id"));
+        float[] size=vehicle.require("size").asFloatArray();
+        length=size[2];
+        view.setVehicleSize(length,size[1]);
         scene = new VehiclePhysics(config);
         flat = "flat".equals(run) || "turn".equals(run);
         if (flat) {
@@ -52,13 +92,11 @@ final class DriveGame extends ApplicationAdapter {
         } else {
             DriveRenderer.collision(scene,GEOMETRY+"collision.bin",15);
             DriveRenderer.collision(scene,GEOMETRY+"terrain.bin",9);
-            spawn = reader.parse(Gdx.files.internal(GEOMETRY+"spawn.json")).asFloatArray();
+            spawn = new JsonReader().parse(Gdx.files.internal(GEOMETRY+"spawn.json")).asFloatArray();
         }
-        renderer = new DriveRenderer(config,GEOMETRY);
-        Gdx.input.setInputProcessor(view);
-        hud = new DriveHud();
-        if (run!=null) log = new RunLog(config.count);
+        renderer.setVehicle(config,GEOMETRY,vehicle.getString("mesh"));
         reset();
+        if (choosing) for (int i=0;i<100;i++) scene.step(command);
         Gdx.app.log("Drive","Ready "+vehicle.getString("name")+" wheels="+config.count+" mass="+config.mass);
     }
 
@@ -84,9 +122,38 @@ final class DriveGame extends ApplicationAdapter {
         if (bench!=null) { bench.render(); return; }
         float delta = Math.min(.1f,Gdx.graphics.getDeltaTime());
         view.sample();
+        if (choosing) {
+            switch (garage.input()) {
+                case NEXT: loadVehicle(selected+1); break;
+                case PREVIOUS: loadVehicle(selected-1); break;
+                case MODE:
+                    mode=SuperDriftController.Mode.values()[(mode.ordinal()+1)%3];
+                    driver.setMode(mode);
+                    break;
+                case DRIVE:
+                    save.putString("car",vehicles.get(selected).getString("id")).putInteger("mode",mode.ordinal()).flush();
+                    choosing=false;
+                    reset();
+                    audio.resume();
+                    break;
+                default: break;
+            }
+            if (choosing) {
+                garage.camera(renderer.camera,scene.state(),length,delta);
+                renderer.draw(scene.state(),command,0);
+                garage.draw(vehicles.get(selected),mode);
+                return;
+            }
+        }
+        if (!paused && Gdx.input.justTouched() && Gdx.input.getY()<Gdx.graphics.getWidth()*.052f &&
+                Math.abs(Gdx.input.getX()/(float)Gdx.graphics.getWidth()-.137f)<.019f) {
+            audio.pause();
+            choosing=true;
+            return;
+        }
         if (paused) {
-            if (Gdx.input.justTouched()) paused=false;
-        } else if (view.pausePressed) paused=true;
+            if (Gdx.input.justTouched()) { paused=false; audio.resume(); }
+        } else if (view.pausePressed) { paused=true; audio.pause(); }
         else if (view.resetPressed) reset();
         if (!paused) {
             accumulator+=delta;
@@ -96,6 +163,7 @@ final class DriveGame extends ApplicationAdapter {
             }
             driver.update(delta);
             effects.update(delta,driver);
+            audio.update(driver,delta,effects);
             view.update(renderer.camera,scene.state(),delta);
         }
         renderer.draw(scene.state(), command, driver.brake());
@@ -126,13 +194,15 @@ final class DriveGame extends ApplicationAdapter {
 
     @Override public void pause() {
         if (log!=null) log.flush();
-        if (scene!=null) paused=true;
+        if (scene!=null) { paused=!choosing; audio.pause(); }
     }
 
     @Override public void dispose() {
         if (bench!=null) { bench.dispose(); return; }
         if (log!=null) log.dispose();
         hud.dispose();
+        garage.dispose();
+        audio.dispose();
         effects.dispose();
         renderer.dispose();
         scene.close();
