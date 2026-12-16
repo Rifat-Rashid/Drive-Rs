@@ -9,6 +9,7 @@ import com.badlogic.gdx.graphics.glutils.ShapeRenderer;
 import com.badlogic.gdx.math.*;
 import com.badlogic.gdx.utils.*;
 import com.genius.drivers.physics.VehicleState;
+import com.genius.drivers.world.SpeedCameras;
 import com.genius.drivers.rendering.PackTexture;
 import com.genius.drivers.progression.DriftEvent;
 import com.genius.drivers.progression.PlayerProgress;
@@ -28,7 +29,8 @@ public final class EventMap extends InputAdapter implements Disposable {
     private final Color cyan = Color.valueOf("7de8ff");
     private final Color gold = Color.valueOf("ffc54e");
     private final Color panel = new Color(.022f,.043f,.062f,.91f);
-    private Texture map;
+    private final SpeedCameras cameras;
+    private Texture map,ring,camera,star;
     private float width, left, mapWidth, mapHeight, bottom;
     private boolean open;
     private int tapX,tapY;
@@ -40,7 +42,8 @@ public final class EventMap extends InputAdapter implements Disposable {
         return false;
     }
 
-    public EventMap(PlayerProgress player) {
+    public EventMap(PlayerProgress player,SpeedCameras cameras) {
+        this.cameras=cameras;
         this.player=player;
         event=player.event();
         font.getRegion().getTexture().setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
@@ -147,6 +150,42 @@ public final class EventMap extends InputAdapter implements Disposable {
         ui.rect(x,y,w,h);
     }
 
+    private Texture marker(String file) {
+        Texture icon=new Texture(Gdx.files.internal("local/radar/"+file+".png"),true);
+        icon.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
+        return icon;
+    }
+
+    // The map is informational. Only the roadside trigger can post a speed.
+    private void cameras() {
+        if (cameras==null) return;
+        if (camera==null) {
+            camera=marker("camera");
+            ring=PackTexture.open("local/circuits/images/f682c325e1e20b356b6b.png");
+            ring.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
+            star=marker("star");
+        }
+        for (int i=0;i<cameras.size();i++) {
+            SpeedCameras.Camera sensor=cameras.camera(i);
+            float mx=x(sensor.mapX), my=y(sensor.mapZ);
+            if (sensor.locked) {
+                label("?",mx+1,my+6,14,panel);
+                label("?",mx,my+7,14,Color.WHITE);
+                continue;
+            }
+            batch.setColor(1,.945f,.212f,1);
+            batch.draw(ring,mx-16,my-16,32,32);
+            batch.setColor(Color.WHITE);
+            batch.draw(camera,mx-7,my-4,14,11.4f);
+            for (int j=0;j<3;j++) {
+                batch.setColor(1,1,1,j<sensor.stars()?1:.25f);
+                batch.draw(star,mx-9+6*j,my-10,6,6);
+            }
+            batch.setColor(Color.WHITE);
+            label(sensor.bestMph()==0?"NEW!":sensor.bestMph()+" MPH",mx,my+28,9,Color.WHITE);
+        }
+    }
+
     public void draw(VehicleState state, boolean showMinimap, boolean mirror) {
         layout(showMinimap,mirror);
         projection.setToOrtho2D(0,0,width,720);
@@ -162,6 +201,7 @@ public final class EventMap extends InputAdapter implements Disposable {
             ScreenUtils.clear(.029f,.066f,.103f,1);
             batch.begin();
             batch.draw(map,left,bottom,mapWidth,mapHeight);
+            cameras();
             batch.end();
         }
         float center=width*.5f, sidebar=width-160;
@@ -247,6 +287,9 @@ public final class EventMap extends InputAdapter implements Disposable {
     @Override public void dispose() {
         minimap.dispose();
         if (map!=null) map.dispose();
+        if (camera!=null) camera.dispose();
+        if (star!=null) star.dispose();
+        if (ring!=null) ring.dispose();
         font.dispose();
         batch.dispose();
         ui.dispose();

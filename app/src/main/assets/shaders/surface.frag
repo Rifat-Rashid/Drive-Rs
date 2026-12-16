@@ -17,6 +17,7 @@ uniform float u_capture;
 in vec3 fixedShadow, farShadow, movingShadow;
 uniform int u_resolve;
 uniform vec3 u_eye;
+uniform vec4 u_flash;
 uniform vec2 u_origin;
 uniform vec4 u_scale;
 uniform sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
@@ -677,6 +678,17 @@ void main() {
         }
         diffuse = base;
     }
+    vec3 flashLight = vec3(0.);
+    if (u_flash.w>0.) {
+        vec3 toLamp = u_flash.xyz+ray;
+        float d2 = max(dot(toLamp,toLamp),.001);
+        float falloff = clamp(1.-d2/(32.*32.),0.,1.);
+        vec3 l = toLamp*inversesqrt(d2);
+        float ndl = max(0.,dot(n,l));
+        float spec = pow(max(0.,dot(reflect(-l,n),v)),44.);
+        flashLight = vec3(1.,.95686,.83922)*(u_flash.w*falloff*falloff/(1.+.025*d2))
+                *ndl*(diffuse+vec3(.18*spec));
+    }
     float alpha = 1.;
     float reflectivity = 0.;
     vec3 lit;
@@ -765,7 +777,7 @@ void main() {
                 color+=roadLights(receiver,diffuse,v,highlightStrength);
             }
         }
-        lit = filmRGB(color);
+        lit = filmRGB(color+flashLight);
     } else {
         vec3 sun = u_city ? u_cityDir : normalize(vec3(0.,.9135,-.4067));
         float direct = max(0.,dot(n,sun));
@@ -779,7 +791,7 @@ void main() {
             vec3 irradiance = mix(u_wall, n.y>0. ? u_roof : u_floorLight, abs(n.y));
             light = linearRGB(irradiance) * u_ambient;
         }
-        lit = displayRGB(diffuse * light);
+        lit = displayRGB(diffuse * light+flashLight);
         if ((u_mode & 4102) != 0 || floorSurface) {
             float edge = pow(1.-clamp(dot(n,v),0.,1.),4.);
             float roughness = 1.-gloss;
@@ -795,7 +807,7 @@ void main() {
                 float grazing = clamp(1.+gloss-k,0.,1.);
                 vec3 indirect = env * mix(f0,vec3(grazing),edge);
                 float glint = u_garage ? 0. : pow(max(0.,dot(n,normalize(v+sun))),96.);
-                lit = displayRGB(diffuse*light*k + indirect + f0*glint);
+                lit = displayRGB(diffuse*light*k + indirect + f0*glint+flashLight);
             }
         }
     }

@@ -18,6 +18,7 @@ import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.progression.PlayerProgress;
 import com.genius.drivers.simulation.SuperDriftController;
 import com.genius.drivers.world.DriveView;
+import com.genius.drivers.world.SpeedCameras;
 import com.genius.drivers.world.DriveView.Canvas;
 import com.genius.drivers.world.DriveView.Control;
 
@@ -26,6 +27,7 @@ public final class DriveHud implements Disposable {
     private final HashMap<String,Texture> pages = new HashMap<>();
     private final HashMap<String,TextureRegion> icons = new HashMap<>();
     public boolean metric, cockpit;
+    public SpeedCameras.Camera reading;
     private static final Color WHITE = Color.valueOf("f7fbff");
     private static final Color SILVER = Color.valueOf("c6d0da");
     private static final Color GEAR = Color.valueOf("ffe360");
@@ -175,6 +177,10 @@ public final class DriveHud implements Disposable {
                 text("NOT ENOUGH CREDITS", width/2, height/2 + 55, 30, WHITE);
             }
             text(label("CR ").append(progress.credits()), width/2, height/2 - 17, 23, WHITE);
+        } else if (reading!=null) {
+            text(reading.name,width/2,height-165*scale,17,WHITE);
+            text(label(reading.newRecord()?"NEW RECORD! : ":"SCORE : ").append(reading.mph()).append(" MPH"),
+                    width/2,height-196*scale,22,reading.newRecord()?GEAR:WHITE);
         } else if (progress.notification() != null) {
             // Long messages also clear the right-hand event panel below the MAP button.
             text(progress.notification(), width/2, height - 196*scale, 22, WHITE);

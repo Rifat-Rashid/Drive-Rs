@@ -7,6 +7,7 @@ import com.badlogic.gdx.math.*;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.*;
 import com.genius.drivers.traffic.TrafficSystem;
+import com.genius.drivers.world.SpeedCameras;
 import com.genius.drivers.simulation.RaceField;
 import com.genius.drivers.simulation.ActiveWing;
 import com.genius.drivers.simulation.ActiveAero;
@@ -131,6 +132,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     public boolean holdWeather;
+    public SpeedCameras.Camera flash;
 
     public float roadWetness() {
         return enhanced ? weather.wet : 0;
@@ -398,6 +400,10 @@ public final class DriveRenderer implements Disposable {
         shader.bind();
         shader.setUniformMatrix("u_viewProjection",camera.combined);
         shader.setUniformf("u_eye",camera.position);
+        if (flash!=null && !garage && world!=null) {
+            shader.setUniformf("u_flash",flash.lampX-camera.position.x,flash.lampY-camera.position.y,
+                    -flash.lampZ-camera.position.z,4);
+        } else shader.setUniformf("u_flash",0,0,0,0);
         shader.setUniformf("u_body",eye.set(camera.position).sub(position));
         shader.setUniformf("u_front",front);
         if (enhanced) shader.setUniformf("u_halfSize",halfSize);

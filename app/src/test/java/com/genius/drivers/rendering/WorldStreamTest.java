@@ -5,6 +5,30 @@ import java.util.HashSet;
 import static org.junit.Assert.*;
 
 public final class WorldStreamTest {
+    @Test public void mirroredAndRegularRoofFacesBothPointDown() {
+        float[] roof=new float[4*9];
+        roof[9]=roof[27]=3;
+        roof[20]=roof[29]=4;
+        roof[10]=roof[28]=1;
+        roof[3]=-1;
+        short[] triangles={0,1,2, 1,2,3};
+        Geometry.faceTunnelInterior(roof,triangles);
+        assertArrayEquals(new short[]{0,1,2, 1,3,2},triangles);
+        for (int i=0;i<roof.length;i+=9) {
+            assertEquals(1/Math.sqrt(10),roof[i+3],1e-6);
+            assertEquals(-3/Math.sqrt(10),roof[i+4],1e-6);
+            assertEquals(0,roof[i+5],0);
+        }
+    }
+
+    @Test public void recoveryFloorIncludesLowerTunnelDeck() {
+        float[] hills={-500,144,150, 20,300,40, -320,180,20};
+        float[] tunnel={-10,53,50, 12,40,30, 11,42,0};
+        assertEquals(144,WorldStream.lowestSurface(hills,null),0);
+        assertEquals(40,WorldStream.lowestSurface(hills,tunnel),0);
+        assertEquals(40,WorldStream.lowestSurface(tunnel,hills),0);
+    }
+
     @Test public void floorAcrossSignedWorldBoundaries() {
         assertEquals(-1,WorldStream.cell(-0.0001f));
         assertEquals(0,WorldStream.cell(0));

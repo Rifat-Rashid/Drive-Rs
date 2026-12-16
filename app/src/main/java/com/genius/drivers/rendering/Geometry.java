@@ -62,6 +62,35 @@ final class Geometry implements Disposable {
         return xyz;
     }
 
+    // Some tunnel sections are mirrored. Their single-sided ceiling panels
+    // face the mountain, with normals pointing along the road. Rebuild both
+    // in render coordinates, leaving the collision geometry untouched.
+    static void faceTunnelInterior(float[] v,short[] indices) {
+        for (int p=0;p<v.length;p+=9) v[p+3]=v[p+4]=v[p+5]=0;
+        for (int i=0;i<indices.length;i+=3) {
+            int a=(indices[i]&65535)*9, b=(indices[i+1]&65535)*9, c=(indices[i+2]&65535)*9;
+            float x=v[b]-v[a],y=v[b+1]-v[a+1],z=v[b+2]-v[a+2];
+            float u=v[c]-v[a],w=v[c+1]-v[a+1],r=v[c+2]-v[a+2];
+            float nx=y*r-z*w,ny=z*u-x*r,nz=x*w-y*u;
+            if (ny>0) {
+                short swap=indices[i+1];
+                indices[i+1]=indices[i+2];
+                indices[i+2]=swap;
+                nx=-nx; ny=-ny; nz=-nz;
+            }
+            for (int j=i;j<i+3;j++) {
+                int n=(indices[j]&65535)*9+3;
+                v[n]+=nx; v[n+1]+=ny; v[n+2]+=nz;
+            }
+        }
+        for (int p=3;p<v.length;p+=9) {
+            float len=Vector3.len(v[p],v[p+1],v[p+2]);
+            if (len>0) {
+                v[p]/=len; v[p+1]/=len; v[p+2]/=len;
+            } else v[p+1]=-1;
+        }
+    }
+
     static final class Upload implements AutoCloseable {
         final ArrayList<Part> parts = new ArrayList<>();
         final Map<String,Pixmap> pixels = new HashMap<>();
@@ -115,6 +144,7 @@ final class Geometry implements Disposable {
             b.asShortBuffer().get(indices);
             b.position(b.position()+ni*2);
             for (short index : indices) if ((index & 65535)>=nv) throw new IllegalArgumentException("Bad index");
+            if (name.equals("593d12a8d8d10c28d7ab.png")) faceTunnelInterior(vertices,indices);
             part.landIndices=part.flags==0 && size==0 && base.equals("local/chunks/")
                     ? CoastalWater.partition(vertices,indices) : ni;
             part.lampKind=StreetLights.kind(name);

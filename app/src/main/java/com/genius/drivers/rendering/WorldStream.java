@@ -116,17 +116,26 @@ final class WorldStream implements Disposable {
         }
     }
 
+    // A tunnel may be much deeper than the terrain-only recovery margin.
+    static float lowestSurface(float[] terrain,float[] roads) {
+        float lowest=Float.POSITIVE_INFINITY;
+        for (int i=1;i<terrain.length;i+=3) lowest=Math.min(lowest,terrain[i]);
+        if (roads!=null) for (int i=1;i<roads.length;i+=3) lowest=Math.min(lowest,roads[i]);
+        return lowest;
+    }
+
     private static final class Data implements AutoCloseable {
         VehiclePhysics.Road road, terrain, solids;
         Geometry.Upload render, props;
-        float lowest=Float.POSITIVE_INFINITY;
+        final float lowest;
 
         Data(Tile tile,Set<String> cached) {
             try {
                 float[] grid=Geometry.collision(tile.stem+".ter.drz");
-                for (int i=1;i<grid.length;i+=3) lowest=Math.min(lowest,grid[i]);
+                float[] pavement=tile.road?Geometry.collision(tile.stem+".col.drz"):null;
+                lowest=lowestSurface(grid,pavement);
                 terrain=VehiclePhysics.cookRoad(grid);
-                if (tile.road) road=VehiclePhysics.cookRoad(Geometry.collision(tile.stem+".col.drz"));
+                if (pavement!=null) road=VehiclePhysics.cookRoad(pavement);
                 render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached,tile.material);
                 if (tile.material!=null) tile.material.prepare(render,cached);
                 if (tile.structures) {

@@ -7,6 +7,8 @@ import com.genius.drivers.physics.*;
 import com.genius.drivers.rendering.DriveRenderer;
 import com.genius.drivers.simulation.*;
 import com.genius.drivers.world.DriveView;
+import com.genius.drivers.world.SpeedCameras;
+import com.badlogic.gdx.audio.Sound;
 import com.genius.drivers.ui.DriveHud;
 import com.genius.drivers.ui.CityHud;
 import com.genius.drivers.ui.OptionsMenu;
@@ -69,6 +71,9 @@ final class DriveGame extends ApplicationAdapter {
     private PaintShop paint;
     private UpgradeShop parts;
     private EventMap map;
+    private SpeedCameras cameras;
+    private Sound shutter;
+    private boolean sensorsActive;
     private DriftEvent event;
     private JsonValue vehicles,cameraBounds;
     private int selected;
@@ -145,7 +150,12 @@ final class DriveGame extends ApplicationAdapter {
             garage.setFirstVisitListener(profile);
         }
         event = progress.event();
-        map = new EventMap(progress);
+        if (Gdx.files.internal("local/radar/speed-cameras.json").exists()) {
+            cameras=new SpeedCameras(reader.parse(Gdx.files.internal("local/radar/speed-cameras.json")),
+                    reader.parse(Gdx.files.internal("local/circuits/city/trigger.json")),run==null?save:null);
+            shutter=Gdx.audio.newSound(Gdx.files.internal("local/radar/camera.ogg"));
+        }
+        map = new EventMap(progress,cameras);
         Gdx.input.setInputProcessor(new InputMultiplexer(map,view));
         for (int code:new int[]{Input.Keys.W,Input.Keys.A,Input.Keys.S,Input.Keys.D,
                 Input.Keys.LEFT,Input.Keys.RIGHT,Input.Keys.UP,Input.Keys.DOWN,Input.Keys.C})
@@ -273,9 +283,12 @@ final class DriveGame extends ApplicationAdapter {
     private void startScene() {
         scene = new VehiclePhysics(sceneConfig());
         flat = choosing || aeroTest || "flat".equals(run) || "turn".equals(run) || "drift".equals(run);
-        // The grove preview parks on a live lane for fixed-camera foliage comparisons.
+        sensorsActive=cameras!=null && !flat && city==null && circuit==null;
+        hud.reading=null;
+        renderer.flash=null;
+        // Keep the fixed foliage view and straight-line sensor test clear of traffic.
         trafficEnabled = !flat && !"road".equals(run) && !"manual".equals(run)
-                && !"cones".equals(run) && !"grove".equals(run);
+                && !"cones".equals(run) && !"grove".equals(run) && !"radar".equals(run);
         if (city!=null) {
             trafficEnabled=false;
             spawn=new float[4];
@@ -302,6 +315,7 @@ final class DriveGame extends ApplicationAdapter {
                     : "lamps".equals(run) ? new float[]{-479.2f,24.52f,3600.0f,97.4f}
                     : "coast".equals(run) ? new float[]{-4633,14.07f,1220,-35}
                     : "beach".equals(run) ? new float[]{-3808,11.24f,2180,-49}
+                    : "radar".equals(run) ? new float[]{2084.4053f,40.67978f,3916.9644f,-89.56928f}
                     : "cones".equals(run) ? new float[]{-494.006f,25.462f,3342.466f,90}
                     : new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
@@ -331,7 +345,13 @@ final class DriveGame extends ApplicationAdapter {
             clearance=Math.max(clearance,body.radius[i]-body.wheelY[i]+body.suspensionDistance[i]);
         scene.reset(spawn[0],spawn[1]+clearance,spawn[2],spawn[3]);
         if (!flat && !renderer.stream(spawn[0],spawn[2])) throw new IllegalStateException("Start outside world");
-        boolean owned = progress.beginDrive(vehicles.get(selected).getString("id"),scene.state());
+        String vehicleId=vehicles.get(selected).getString("id");
+        boolean owned = progress.beginDrive(vehicleId,scene.state());
+        if (sensorsActive) {
+            cameras.beginDrive(vehicleId);
+            hud.reading=null;
+            renderer.flash=null;
+        }
         if (!choosing && !owned) throw new IllegalStateException("Unowned vehicle");
         view.reset();
         accumulator = 0;
@@ -635,6 +655,7 @@ final class DriveGame extends ApplicationAdapter {
         }
         if (!paused) {
             if (city!=null) delta=city.course.frameSeconds(delta);
+            if (sensorsActive) cameras.updateFrame(delta);
             accumulator+=delta;
             while (accumulator>=VehiclePhysics.STEP) {
                 accumulator -= VehiclePhysics.STEP;
@@ -649,6 +670,10 @@ final class DriveGame extends ApplicationAdapter {
             effects.update(delta,driver);
             audio.update(driver,delta,effects);
             progress.update(delta);
+            if (sensorsActive) {
+                hud.reading=cameras.notice();
+                renderer.flash=cameras.flash();
+            }
             renderer.advanceWeather(delta);
             if (progress.lowFuel() || resultReady()) audio.pause();
             if (!interior && (circuit==null || !circuit.flyby(renderer.camera)))
@@ -702,6 +727,13 @@ final class DriveGame extends ApplicationAdapter {
             steer=0;
             view.throttle=gas;
             view.brake=brake;
+        } else if ("radar".equals(run)) {
+            gas=step>=100 && scene.state().x>1600 ? 1:0;
+            hand=scene.state().x<=1600 ? 1:0;
+            brake=hand>0 && driver.forwardSpeed()>1 ? 1:0;
+            steer=0;
+            view.throttle=gas;
+            view.brake=brake;
         } else if (flat || "road".equals(run) || "cones".equals(run)) {
             gas = step>=100 && step<900 ? 1:0;
             brake = step>=900 && step<1350 ? 1:0;
@@ -739,6 +771,16 @@ final class DriveGame extends ApplicationAdapter {
         if (trafficEnabled && !event.active()) traffic.step(state,renderer.camera);
         if (city!=null && !city.course.stunt()) scene.setPlayerMph(driver.mph());
         scene.step(command,renderer.roadWetness());
+        if (sensorsActive) {
+            SpeedCameras.Camera previous=cameras.flash();
+            cameras.step(state);
+            SpeedCameras.Camera flash=cameras.flash();
+            if (flash!=null && flash!=previous) {
+                long stream=shutter.play();
+                if (run!=null) Gdx.app.log("SpeedCamera",flash.name+" mph="+flash.mph()+" stars="+flash.stars()
+                        +" best="+flash.bestMph()+" shutter="+stream+" step="+step+" position="+state.x+","+state.y+","+state.z);
+            }
+        }
         for (int i=0;i<state.impactCount;i++)
             audio.impact(state.impactLayer[i],state.impactImpulse[i],state.impactSpeed[i]);
         progress.step(state,driver);
@@ -802,6 +844,7 @@ final class DriveGame extends ApplicationAdapter {
         if (log!=null) log.dispose();
         progress.save();
         map.dispose();
+        if (shutter!=null) shutter.dispose();
         options.dispose();
         hud.dispose();
         if (garage!=null) garage.dispose();
