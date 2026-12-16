@@ -163,6 +163,15 @@ final class WorldStream implements Disposable {
     static int cell(float p) { return (int)Math.floor(p/SIDE); }
     static int id(int x,int z) { return (x<<16) | (z&65535); }
 
+    boolean loaded(float x,float z) {
+        int cx=cell(x), cz=cell(z);
+        for (int i=0;i<active.size();i++) {
+            Tile tile=active.get(i);
+            if (tile.x==cx && tile.z==cz) return true;
+        }
+        return false;
+    }
+
     void bind(VehiclePhysics scene) {
         if (physics==scene) return;
         for (Tile t : active) t.detach(physics);

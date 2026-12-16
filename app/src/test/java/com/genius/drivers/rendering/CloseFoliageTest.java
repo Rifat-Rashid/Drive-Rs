@@ -1,0 +1,115 @@
+package com.genius.drivers.rendering;
+
+import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.math.Vector3;
+import org.junit.Test;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+import static org.junit.Assert.*;
+
+public final class CloseFoliageTest {
+    private static ByteBuffer buffer() {
+        return ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN);
+    }
+
+    private static ByteBuffer grove(String file,int species) {
+        ByteBuffer b=buffer();
+        byte[] name=file.getBytes(StandardCharsets.US_ASCII);
+        b.putInt(1).putInt(name.length).put(name).putInt(3);
+        for (float x:new float[]{25,-10,-10}) {
+            b.putInt(species).putFloat(x).putFloat(5).putFloat(130);
+            b.putFloat((float)Math.PI/2).putFloat(2).putFloat(3);
+        }
+        b.flip();
+        return b;
+    }
+
+    @Test public void handlesReflectedYawAndDifferentTrunkAndCanopyScales() {
+        CloseFoliage.Grove g=new CloseFoliage.Grove(grove("oak.drz",0));
+        assertEquals(0,g.start(-10));
+        assertEquals(2,g.start(-9.99f));
+        assertEquals(2,g.start(25));
+        assertEquals(3,g.start(25.01f));
+        Matrix4 transform=g.entries[0].transform(new Matrix4());
+        Vector3 v=new Vector3(1,2,-4).mul(transform);
+        assertEquals(-2,v.x,.0001f);
+        assertEquals(11,v.y,.0001f);
+        assertEquals(-128,v.z,.0001f);
+    }
+
+    @Test public void rejectsInvalidMeshReferencesSpeciesAndCounts() {
+        assertThrows(IllegalArgumentException.class,()->new CloseFoliage.Grove(grove("../oak.drz",0)));
+        assertThrows(IllegalArgumentException.class,()->new CloseFoliage.Grove(grove("oak.drz",1)));
+        assertThrows(IllegalArgumentException.class,
+                ()->new CloseFoliage.Grove(grove("oak.drz",0).putInt(15,9999)));
+    }
+
+    @Test public void agreesWithBakedJitterOnBothSidesOfTheOrigin() {
+        assertEquals(0xc585b297,VergeGrass.seed(-3796,1904));
+        assertEquals(0x1397d8ff,VergeGrass.seed(-6000,-3600));
+        assertEquals(0x38cf3137,VergeGrass.seed(5980,4770));
+        int hash=VergeGrass.seed(-3796,1904);
+        assertEquals(-3162.84601f,VergeGrass.sample(-3796,hash),.0005f);
+        assertEquals(1587.23516f,VergeGrass.sample(1904,hash>>>8),.0005f);
+    }
+
+    private static ByteBuffer field() {
+        ByteBuffer b=buffer();
+        b.putInt(1).putShort((short)-10).putShort((short)2).putShort((short)2);
+        b.put((byte)1).put(new byte[VergeGrass.MASK-2]).put((byte)128);
+        b.putShort((short)1520).putShort((short)(1875|32768)).flip();
+        return b;
+    }
+
+    @Test public void sparsePatchReadsBothEndBitsAndUnpacksHeightSeparatelyFromTint() {
+        VergeGrass.Field f=new VergeGrass.Field(field());
+        int offset=f.offset(-10,2);
+        assertNotEquals(0,offset);
+        assertEquals(0,f.offset(-10,1));
+        assertEquals(0,f.offset(490,1));
+        VergeGrass.Patch patch=new VergeGrass.Patch();
+        float[] v=new float[VergeGrass.MAX_VERTICES*VergeGrass.STRIDE];
+        int n=VergeGrass.populate(f,patch,v,offset,-10,2);
+        assertEquals(2*VergeGrass.PLANES*6*VergeGrass.STRIDE,n);
+        assertEquals((15.20f+18.75f)/2,patch.y,.001f);
+        assertEquals(15.06f,v[1],.001f);
+        assertEquals(18.61f,v[n/2+1],.001f);
+        assertTrue(v[0]<-198 && v[2]<-39 && v[n/2]>-182 && v[n/2+2]<-58);
+        for (int k=0;k<n;k+=VergeGrass.STRIDE) {
+            assertTrue(v[k+6]>=0 && v[k+6]<=1);
+            boolean root=k%(VergeGrass.STRIDE*6)/VergeGrass.STRIDE<2
+                    || k%(VergeGrass.STRIDE*6)/VergeGrass.STRIDE==5;
+            assertEquals(root ? 1 : 0,v[k+7],0);
+            if (!root) assertTrue(v[k+1]>(k<n/2 ? 15.20f : 18.75f));
+        }
+        float[] repeat=new float[n];
+        VergeGrass.populate(f,patch,repeat,offset,-10,2);
+        assertArrayEquals(Arrays.copyOf(v,n),repeat,0);
+    }
+
+    @Test public void corruptOccupancyCannotReadTheNextPatch() {
+        VergeGrass.Field f=new VergeGrass.Field(field().put(10,(byte)3));
+        assertThrows(IllegalArgumentException.class,()->VergeGrass.populate(f,new VergeGrass.Patch(),
+                new float[VergeGrass.MAX_VERTICES*VergeGrass.STRIDE],f.offset(-10,2),-10,2));
+    }
+
+    @Test public void clumpsHaveDistinctCutoutsAndTransparentTileEdges() {
+        int[] rgba=VergeGrass.atlas();
+        assertArrayEquals(rgba,VergeGrass.atlas());
+        for (int variant=0;variant<VergeGrass.VARIANTS;variant++) {
+            int visible=0, differences=0;
+            for (int y=0;y<VergeGrass.TILE;y++) for (int x=0;x<VergeGrass.TILE;x++) {
+                int i=y*VergeGrass.WIDTH+variant*VergeGrass.TILE+x;
+                if (x==0 || x==VergeGrass.TILE-1 || y==0) assertEquals(0,rgba[i]&255);
+                if ((rgba[i]&255)>=115) visible++;
+                if (variant>0 && rgba[i]!=rgba[i-VergeGrass.TILE]) differences++;
+            }
+            assertTrue(visible>1500 && visible<8500);
+            if (variant>0) assertTrue(differences>1000);
+        }
+    }
+}

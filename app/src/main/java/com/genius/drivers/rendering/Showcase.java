@@ -8,6 +8,7 @@ import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.VertexAttribute;
 import com.badlogic.gdx.graphics.glutils.GLOnlyTextureData;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
+import com.badlogic.gdx.math.Matrix3;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.Disposable;
@@ -20,12 +21,14 @@ public final class Showcase implements Disposable {
     private final JsonValue cars = new JsonReader().parse(Gdx.files.internal(BASE+"showcase.json"));
     private final Matrix4 world = new Matrix4(), inverse = new Matrix4(), seat = new Matrix4();
     private final Vector3 eye = new Vector3();
+    private final Matrix3 carAxes = new Matrix3();
+    private final Vector3 leftLamp = new Vector3(), rightLamp = new Vector3();
     private String selected;
     private Geometry driver, bulbs;
     private boolean occupied;
     private Beam[] beams;
     private Mesh cone;
-    private ShaderProgram light, glow;
+    private ShaderProgram light, glow, drivingGlow;
     private Texture noise, background;
     private float[] emission;
     private float elapsed;
@@ -60,7 +63,54 @@ public final class Showcase implements Disposable {
         JsonValue list = car.get("beams");
         beams = new Beam[list.size];
         int i = 0;
-        for (JsonValue b : list) beams[i++] = new Beam(b);
+        for (JsonValue b : list) {
+            Beam beam = beams[i] = new Beam(b);
+            // Some models have an additional inboard pair. Use the outer lamps
+            // for the road pattern, independent of the ordering of the meshes.
+            float x=beam.pose.val[Matrix4.M03];
+            if (i==0 || x<leftLamp.x) beam.pose.getTranslation(leftLamp);
+            if (i==0 || x>rightLamp.x) beam.pose.getTranslation(rightLamp);
+            i++;
+        }
+    }
+
+    void bindHeadlights(ShaderProgram shader,Matrix4 carPose,float power) {
+        if (beams==null || beams.length==0) power=0;
+        shader.setUniformf("u_headlights",power);
+        if (power<=0) return;
+        shader.setUniformMatrix("u_carAxes",carAxes.set(carPose));
+        shader.setUniformf("u_leftLamp",leftLamp);
+        shader.setUniformf("u_rightLamp",rightLamp);
+    }
+
+    private void emit(ShaderProgram lamp, PerspectiveCamera camera, Matrix4 carPose, float power) {
+        if (bulbs==null) bulbs = new Geometry(BASE,selected+".drz");
+        lamp.bind();
+        lamp.setUniformMatrix("u_viewProjection",camera.combined);
+        lamp.setUniformMatrix("u_pose",carPose);
+        lamp.setUniformi("u_image",0);
+        lamp.setUniformf("u_emission",power*emission[0],power*emission[1],power*emission[2]);
+        // Emissive surfaces can share the exact triangles of the opaque pass.
+        Gdx.gl.glDepthFunc(GL20.GL_LEQUAL);
+        for (Geometry.Part part : bulbs.parts) {
+            part.texture.bind(0);
+            part.mesh.render(lamp,GL20.GL_TRIANGLES);
+        }
+        Gdx.gl.glDepthFunc(GL20.GL_LESS);
+    }
+
+    /** Enhanced driving lights the road in the surface pass. Only the lenses
+     * need additive blending here, without copying the full back buffer. */
+    void drawBulbs(PerspectiveCamera camera,Matrix4 carPose,float power) {
+        if (emission==null || power<=0) return;
+        if (drivingGlow==null) drivingGlow=program("shaders/drivingLamp");
+        GL20 gl=Gdx.gl;
+        gl.glDepthMask(false);
+        gl.glEnable(GL20.GL_BLEND);
+        gl.glBlendFunc(GL20.GL_ONE,GL20.GL_ONE);
+        emit(drivingGlow,camera,carPose,power);
+        gl.glDisable(GL20.GL_BLEND);
+        gl.glDepthMask(true);
     }
 
     /** Render with the vehicle's opaque pass, before its transparent windows. */
@@ -74,9 +124,9 @@ public final class Showcase implements Disposable {
         }
     }
 
-    private static ShaderProgram program(String name) {
-        ShaderProgram shader = new ShaderProgram(Gdx.files.internal(BASE+name+".vert"),
-                Gdx.files.internal(BASE+name+".frag"));
+    private static ShaderProgram program(String path) {
+        ShaderProgram shader = new ShaderProgram(Gdx.files.internal(path+".vert"),
+                Gdx.files.internal(path+".frag"));
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
         return shader;
     }
@@ -85,7 +135,7 @@ public final class Showcase implements Disposable {
     public void drawLights(PerspectiveCamera camera, Matrix4 carPose, int hour) {
         if (beams==null || beams.length==0 || (hour>=8 && hour<=18)) return;
         if (light==null) {
-            light = program("beam");
+            light = program(BASE+"beam");
             noise = new Texture(Gdx.files.internal(BASE+"noise.png"));
             noise.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
         }
@@ -98,20 +148,8 @@ public final class Showcase implements Disposable {
         gl.glEnable(GL20.GL_BLEND);
         gl.glBlendFunc(GL20.GL_ONE,GL20.GL_ONE);
         if (emission!=null) {
-            if (glow==null) glow = program("lamp");
-            if (bulbs==null) bulbs = new Geometry(BASE,selected+".drz");
-            glow.bind();
-            glow.setUniformMatrix("u_viewProjection",camera.combined);
-            glow.setUniformMatrix("u_pose",carPose);
-            glow.setUniformi("u_image",0);
-            glow.setUniform3fv("u_emission",emission,0,3);
-            // Emissive surfaces can share the exact triangles of the opaque pass.
-            gl.glDepthFunc(GL20.GL_LEQUAL);
-            for (Geometry.Part part : bulbs.parts) {
-                part.texture.bind(0);
-                part.mesh.render(glow,GL20.GL_TRIANGLES);
-            }
-            gl.glDepthFunc(GL20.GL_LESS);
+            if (glow==null) glow=program(BASE+"lamp");
+            emit(glow,camera,carPose,1);
         }
         // The surface pass writes display RGB. Read those colors in the beam shader
         // so light is added in linear space even on a non-sRGB default framebuffer.
@@ -199,6 +237,7 @@ public final class Showcase implements Disposable {
         if (driver!=null) driver.dispose();
         if (light!=null) light.dispose();
         if (glow!=null) glow.dispose();
+        if (drivingGlow!=null) drivingGlow.dispose();
         if (noise!=null) noise.dispose();
         if (background!=null) background.dispose();
     }

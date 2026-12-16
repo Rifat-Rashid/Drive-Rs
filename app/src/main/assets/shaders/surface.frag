@@ -6,7 +6,10 @@ in vec3 ray;
 in vec4 tint;
 uniform sampler2D u_tex, u_floor;
 uniform highp samplerCube u_environment, u_local;
-uniform highp sampler2DShadow u_landscape, u_moving;
+uniform highp sampler2DShadow u_landscape, u_moving, u_contact;
+uniform vec2 u_contactScale;
+uniform vec4 u_poolPlane;
+uniform mat4 u_puddleVP;
 uniform sampler2D u_pavement;
 uniform vec2 u_roadParams;
 uniform float u_capture;
@@ -26,7 +29,7 @@ uniform vec3 u_roomSun, u_roomTint, u_spot, u_spotDir;
 uniform vec4 u_roomPower, u_roomFog;
 uniform vec3 u_roof, u_wall, u_floorLight;
 uniform float u_ambient, u_reflect;
-uniform int u_mode;
+uniform highp int u_mode;
 uniform int u_paint;
 uniform vec3 u_base;
 uniform vec3 u_inner;
@@ -134,22 +137,35 @@ vec3 clearcoat(vec3 base, vec3 probe, vec3 r, float edge, float gloss, bool glas
     return mix(base,source,fresnel*finish);
 }
 
+uniform vec2 u_shaftScale;
 vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
     float facing = clamp(dot(-v,u_sunDirection),0.,1.);
     float phase = facing*facing;
     vec3 horizon = mix(u_haze,u_scatter,phase*phase);
     float density = (u_city ? .00056 : .00135) + .003*u_weather.y + .005*u_weather.z;
     float air = max(0.,distanceToEye-14.)*density;
-    return mix(color,horizon,(air+fog)/(1.+air));
+    color=mix(color,horizon,(air+fog)/(1.+air));
+    if (u_shaftScale.x>0.) {
+        // Stop in front of this surface. A single filtered lookup interpolates
+        // adjacent camera rays, and the ramp interpolates depth along this ray.
+        vec4 beam=texture(u_grid,gl_FragCoord.xy*u_shaftScale);
+        vec4 ramp=clamp(distanceToEye*.1-vec4(0.,1.,2.,3.),0.,1.);
+        float energy=dot(beam,ramp-vec4(ramp.yzw,0.));
+        color+=max(vec3(0.),1.-color)*u_scatter*(.38*energy);
+    }
+    return color;
 }
 
-// Reuse the live outdoor probe and the tileable cloud field. Water pools in
-// world space, smoothing small normal variations but preserving the road grade.
+// Two scales of stationary runoff define the puddles. A shallow film darkens
+// the surrounding asphalt but only standing water gives a clear reflection.
 vec3 wetRoad(vec3 base, vec3 n, vec3 v, float grazing) {
-    float field = texture(u_waterBreakup,(u_eye-ray).xz*.024).r;
-    float pooling = smoothstep(.68,.792,field);
+    vec3 world = u_eye-ray;
+    float field = texture(u_waterBreakup,world.xz*.043).r;
+    float fine = texture(u_waterBreakup,world.zx*.151+vec2(.37,.21)).r;
     float wet = u_weather.w*smoothstep(.51,.88,normal.y);
-    vec3 smoothNormal = normalize(mix(n,normal,.79*pooling));
+    float level = .829-.077*wet;
+    float pooling = smoothstep(level-.013,level+.014,mix(field,fine,.22));
+    vec3 smoothNormal = normalize(mix(n,normal,.91*pooling));
     vec3 r = reflect(-v,smoothNormal);
     vec3 tint = mix(u_haze,u_zenith,clamp(r.y,0.,1.));
     vec3 reflection = tint*tint;
@@ -157,8 +173,25 @@ vec3 wetRoad(vec3 base, vec3 n, vec3 v, float grazing) {
         vec3 sampleRGB = textureLod(u_local,r,4.2-2.65*pooling).rgb;
         reflection = mix(reflection,sampleRGB*sampleRGB,u_roadCapture);
     }
-    float fresnel = .07+.52*grazing*grazing;
-    return mix(base*(1.-.44*wet),reflection,fresnel*wet*(.28+.72*pooling));
+    if (pooling>0. && u_poolPlane.w>0.) {
+        // Reproject from the camera that captured this frame, including on
+        // ticks between captures. Reject other levels, banks and distant road.
+        float height = u_poolPlane.w-dot(ray,u_poolPlane.xyz);
+        float valid = (1.-smoothstep(.08,.42,abs(height)))
+                      *smoothstep(.96,.997,dot(normal,u_poolPlane.xyz))
+                      *(1.-smoothstep(34.,78.,length(ray)));
+        vec4 clip = u_puddleVP*vec4(world,1.);
+        vec2 uv = .5+.5*clip.xy/max(clip.w,.01);
+        vec2 edge = min(uv,1.-uv);
+        valid *= smoothstep(0.,.017,min(edge.x,edge.y))*step(.1,clip.w);
+        // Water levels the road texture. Small residual ripples soften the
+        // reflected silhouettes, especially in the rain.
+        uv += (n.xz-normal.xz)*(.006+.012*u_weather.z);
+        vec3 captured = textureLod(u_probe,uv,0.).rgb;
+        reflection = mix(reflection,captured*captured,valid*pooling);
+    }
+    float fresnel = .16+.66*grazing*grazing;
+    return mix(base*(1.-.47*wet),reflection,fresnel*wet*(.17+.83*pooling));
 }
 
 uniform float u_brake;
@@ -168,6 +201,57 @@ uniform vec4 u_neonShape, u_neonColor;
 uniform vec3 u_body;
 uniform vec3 u_front;
 uniform vec2 u_halfSize;
+uniform mat3 u_carAxes;
+uniform vec3 u_leftLamp,u_rightLamp;
+uniform float u_headlights;
+
+// Dipped beams, evaluated on actual receivers in the player's local frame.
+// A broad shoulder surrounds each hot spot, with a much sharper upper cutoff.
+float dippedBeam(vec3 delta, vec3 n, float side) {
+    float d = -delta.z;
+    vec2 slope = delta.xy/max(.10,d);
+    vec2 angle = slope-vec2(side*.085,-.087);
+    vec2 cone = angle*vec2(2.46,4.45);
+    float radius2 = dot(cone,cone);
+    float intensity = (1.-smoothstep(.035,2.1,radius2))*(.12+1.53/(1.+6.3*radius2));
+    intensity *= 1.-smoothstep(.002,.085,slope.y);
+    float falloff = smoothstep(.1,1.1,d)*(1.-smoothstep(22.,42.,d))/(1.+.0021*d*d);
+    float facing = max(0.,-dot(n,delta))*inversesqrt(max(.01,dot(delta,delta)));
+    return intensity*falloff*facing/(.16+facing);
+}
+
+vec3 headlamps(vec3 n,vec3 albedo) {
+    // Row-vector multiplication applies the inverse of the car's rotation.
+    vec3 p = (u_body-ray)*u_carAxes;
+    float depth = min(u_leftLamp.z,u_rightLamp.z)-p.z;
+    if (depth<0. || depth>42. || abs(p.x)>1.6+.69*depth) return vec3(0.);
+    vec3 localNormal = n*u_carAxes;
+    float energy = dippedBeam(p-u_leftLamp,localNormal,-1.)
+                 + dippedBeam(p-u_rightLamp,localNormal,1.);
+    return (albedo+.008)*vec3(4.75,4.38,3.68)*(u_headlights*energy);
+}
+
+// The bottom-facing depth map records the nearest underside, viewed from below.
+// Two small taps catch tire contact, four wider taps soften the underbody edge.
+float contactShade(vec3 offset) {
+    vec3 p = .5+offset.xzy*u_contactScale.xxy;
+    vec3 edge = abs(p-.5);
+    float extent = max(max(edge.x,edge.y),edge.z);
+    if (extent>.49) return 1.;
+    float below = texture(u_contact,p-vec3(0.,0.,.16*u_contactScale.y));
+    vec2 tight = vec2(.057,.032)*u_contactScale.x;
+    vec3 tire = p+vec3(0.,0.,.112*u_contactScale.y);
+    float nearLit = texture(u_contact,tire+vec3(tight,0.))
+                  + texture(u_contact,tire-vec3(tight,0.));
+    vec2 wide = vec2(.115,.065)*u_contactScale.x;
+    vec3 body = p+vec3(0.,0.,.49*u_contactScale.y);
+    float bodyLit = texture(u_contact,body+vec3(wide,0.))
+                  + texture(u_contact,body-vec3(wide,0.))
+                  + texture(u_contact,body+vec3(-wide.y,wide.x,0.))
+                  + texture(u_contact,body+vec3(wide.y,-wide.x,0.));
+    float occlusion = max(0.,below-.18*nearLit-.16*bodyLit);
+    return 1.-.86*occlusion*(1.-smoothstep(.37,.49,extent));
+}
 
 // Soft, rounded footprint on receivers near the player. No extra shadow pass.
 float footprint(vec2 point) {
@@ -344,6 +428,14 @@ void main() {
         n=roadNormal(n,detail.rg);
     }
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
+    // When both tree levels are available, hand off coverage from the mesh to
+    // its crossed cards with complementary, stable screen-space thresholds.
+    int level=(u_mode>>24)&3;
+    if (level!=0) {
+        float fade=smoothstep(42.,62.,length(ray.xz));
+        float threshold=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
+        if ((level==1)==(threshold<fade)) discard;
+    }
     bool slab = (u_mode & 256)!=0;
     bool floorSurface = (u_mode & 64)!=0 || slab;
     vec4 wet=vec4(0.);
@@ -432,6 +524,10 @@ void main() {
             float sheen = smoothstep(.935,1.,facing);
             color += .058*sunlightColor()*sheen*sheen*visibility;
         }
+        if (!u_garage && u_headlights>0.) {
+            vec3 receiver = pavement ? mix(normal,n,.32) : n;
+            color += headlamps(receiver,diffuse);
+        }
         lit = filmRGB(color);
     } else {
         vec3 sun = u_city ? u_cityDir : normalize(vec3(0.,.9135,-.4067));
@@ -470,10 +566,11 @@ void main() {
     if ((u_mode & 16) != 0) {
         vec3 offset = u_body - ray;
         if (u_enhanced) {
+            if (!u_garage && n.y>.25) lit*=contactShade(offset);
             if (dot(offset,offset)<36. && n.y>.25) {
                 float proximity = 1.-smoothstep(1.,1.8,abs(offset.y));
                 float contact = 1.-smoothstep(-.17,.49,footprint(offset.xz));
-                lit *= 1.-proximity*.58*contact;
+                lit *= 1.-proximity*(u_garage ? .58 : .26)*contact;
             }
         } else {
             float along = dot(offset.xz,u_front.xz);

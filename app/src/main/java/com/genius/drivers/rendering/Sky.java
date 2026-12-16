@@ -11,6 +11,8 @@ final class Sky implements Disposable {
     private final Mesh screen = new Mesh(true,3,0,new VertexAttribute(VertexAttributes.Usage.Position,2,"a_position"));
     private final Texture clouds = new Texture(Gdx.files.internal("local/clouds.png"),true);
     private final WeatherCycle weather;
+    // Consumed once by the primary view, never by mirrors or reflection probes.
+    SunShafts nextShafts;
 
     Sky(WeatherCycle weather) {
         this.weather=weather;
@@ -43,6 +45,11 @@ final class Sky implements Disposable {
         shader.setUniformMatrix("u_inverse",camera.invProjectionView);
         shader.setUniformf("u_eye",camera.position);
         shader.setUniformi("u_cloud",0);
+        shader.setUniformi("u_grid",8);
+        if (nextShafts!=null) {
+            nextShafts.bind(shader,false);
+            nextShafts=null;
+        } else shader.setUniformf("u_shaftScale",0,0);
         shader.setUniformi("u_enhanced",enhanced?1:0);
         shader.setUniformi("u_garage",light!=null?1:0);
         shader.setUniformi("u_city",city==null?0:1);

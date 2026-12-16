@@ -9,19 +9,30 @@ import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.BufferUtils;
 import com.badlogic.gdx.utils.Disposable;
+import com.genius.drivers.physics.VehicleState;
+import com.genius.drivers.vehicles.PaintShop.Material;
 import java.util.ArrayList;
 import java.util.List;
 
 /** Enhanced outdoor passes. All positions here have already been converted to render coordinates. */
 final class DriveLighting implements Disposable {
     private static final Cubemap.CubemapSide[] SIDES = Cubemap.CubemapSide.values();
-    private static final int STATIC_UNIT=10, MOVING_UNIT=11, CUBE_UNIT=12;
+    private static final int PROBE_UNIT=9, STATIC_UNIT=10, MOVING_UNIT=11, CUBE_UNIT=12, CONTACT_UNIT=15;
+    private static final float CONTACT_WIDTH=18, CONTACT_HEIGHT=12;
     private final ShaderProgram sun=program("sun"), probe=program("probe"), rain=program("rain");
     private final WeatherCycle weather;
+    final SunShafts shafts=new SunShafts();
     private final Depth landscape=new Depth(1280,768), cars=new Depth(768,512);
+    private final Depth contacts=new Depth(384,384);
+    private final OrthographicCamera underneath=new OrthographicCamera();
     private final LocalCube reflections=new LocalCube();
     private final OrthographicCamera fixed=new OrthographicCamera(), moving=new OrthographicCamera();
     private final PerspectiveCamera lens=new PerspectiveCamera(90,256,256);
+    private final PerspectiveCamera reflected=new PerspectiveCamera();
+    private final PuddlePlane plane=new PuddlePlane();
+    private FrameBuffer puddles;
+    private Texture puddleImage;
+    private float sincePuddle;
     private final Vector3 anchor=new Vector3(), center=new Vector3(), cachedSun=new Vector3();
     private final Matrix4 identity=new Matrix4();
     private final List<Geometry> previous=new ArrayList<>();
@@ -114,6 +125,8 @@ final class DriveLighting implements Disposable {
         shader.setUniformMatrix("u_model",identity);
         shader.setUniformi("u_tex",0);
         shader.setUniformi("u_cutout",0);
+        shader.setUniformi("u_mode",0);
+        FoliageWind.bind(shader,weather);
     }
 
     /** Keep stationary shadows stable while the player moves within the cached region. */
@@ -129,6 +142,7 @@ final class DriveLighting implements Disposable {
         if (resetProbe(center.dst2(position),changed || reflections.dirty)) {
             face=filled=0;
             blend=0;
+            puddleImage=null;
             reflections.dirty=false;
         }
         if (filled==6) blend=Math.min(.94f,blend+Gdx.graphics.getDeltaTime()*6);
@@ -152,6 +166,63 @@ final class DriveLighting implements Disposable {
         Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
     }
 
+    /** Measure actual clearance to the underside of nearby vehicles and props.
+     * Looking up along +Y with +Z up maps world (x,z,y) directly to (u,v,depth). */
+    void beginContacts(Vector3 position) {
+        underneath.viewportWidth=underneath.viewportHeight=CONTACT_WIDTH;
+        underneath.near=1;
+        underneath.far=1+CONTACT_HEIGHT;
+        underneath.position.set(position).sub(0,1+CONTACT_HEIGHT*.5f,0);
+        underneath.direction.set(Vector3.Y);
+        underneath.up.set(Vector3.Z);
+        underneath.update();
+        contacts.begin();
+        Gdx.gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
+        start(underneath,sun);
+    }
+
+    void endContacts() { contacts.end(); }
+
+    /** A single local plane resolves parallax close to the driver. Beyond its
+     * valid range or on a different grade the road falls back to the cube. */
+    boolean beginPuddles(List<Geometry> scene,PerspectiveCamera camera,VehicleState state,boolean atRest) {
+        if (weather.wet<=.12f || !plane.fit(state) || plane.height(camera.position)<=.08f) {
+            puddleImage=null;
+            return false;
+        }
+        if (puddles==null) {
+            puddles=new FrameBuffer(Pixmap.Format.RGBA8888,512,288,true) {
+                @Override protected void build() {
+                    textureAttachments.clear();
+                    super.build();
+                }
+            };
+        }
+        sincePuddle+=Gdx.graphics.getDeltaTime();
+        float interval=atRest?1f/30:1f/60;
+        if (puddleImage==puddles.getColorBufferTexture() && sincePuddle<interval) return false;
+        sincePuddle=Math.min(interval,Math.max(0,sincePuddle-interval));
+        reflected.position.set(camera.position);
+        reflected.direction.set(camera.direction);
+        reflected.up.set(camera.up);
+        plane.reflect(reflected.position,reflected.direction,reflected.up);
+        reflected.viewportWidth=camera.viewportWidth;
+        reflected.viewportHeight=camera.viewportHeight;
+        reflected.fieldOfView=camera.fieldOfView+3;
+        reflected.near=.12f;
+        reflected.far=112;
+        reflected.update();
+        puddles.begin();
+        beginProbe(scene,reflected);
+        return true;
+    }
+
+    void endPuddles(Sky sky,CityLight city) {
+        sky.draw(reflected,null,city,true);
+        puddles.end();
+        puddleImage=puddles.getColorBufferTexture();
+    }
+
     /** Refresh one face per tick, using a common origin for a full six-face sweep. */
     boolean beginReflection(List<Geometry> scene,Vector3 position,boolean atRest) {
         sinceFace+=Gdx.graphics.getDeltaTime();
@@ -166,9 +237,20 @@ final class DriveLighting implements Disposable {
         lens.update();
         reflections.begin();
         reflections.attach(side);
+        beginProbe(scene,lens);
+        return true;
+    }
+
+    private void beginProbe(List<Geometry> scene,PerspectiveCamera view) {
+        Gdx.gl.glDisable(GL20.GL_CULL_FACE);
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT|GL20.GL_DEPTH_BUFFER_BIT);
-        start(lens,probe);
-        probe.setUniformf("u_center",center);
+        start(view,probe);
+        probe.setUniformf("u_center",view.position);
+        if (view==reflected) {
+            Vector3 n=plane.normal;
+            probe.setUniformf("u_clipPlane",n.x,n.y,n.z,.035f-plane.height(view.position));
+        } else probe.setUniformf("u_clipPlane",0,0,0,-1);
+        probe.setUniformf("u_bodyTint",1,1,1,0);
         probe.setUniformf("u_haze",weather.haze);
         probe.setUniformf("u_storm",weather.storm);
         probe.setUniformi("u_weights",1);
@@ -178,7 +260,6 @@ final class DriveLighting implements Disposable {
         probe.setUniformi("u_ground3",5);
         scenery(scene);
         probe.setUniformi("u_ground",0);
-        return true;
     }
 
     void endReflection(Sky sky,CityLight city) {
@@ -203,6 +284,7 @@ final class DriveLighting implements Disposable {
                 boolean cutout=(part.flags&1)!=0;
                 if ((part.flags&2)!=0) continue;
                 program.setUniformi("u_cutout",cutout?1:0);
+                program.setUniformi("u_mode",cutout?FoliageWind.mode(part.name):0);
                 if (program==probe) {
                     probe.setUniformi("u_ground",part.terrain!=null?1:0);
                     if (part.terrain!=null) part.terrain.bind(probe);
@@ -212,16 +294,27 @@ final class DriveLighting implements Disposable {
             }
         }
         program.setUniformi("u_cutout",0);
+        program.setUniformi("u_mode",0);
     }
 
     boolean inView(float x,float y,float z) {
         return pass.frustum.sphereInFrustum(x,y,z,5);
     }
 
-    ShaderProgram casterShader() { return sun; }
+    ShaderProgram casterShader() { return program; }
+    boolean depthOnly() { return program==sun; }
+
+    void vehicleTint(Material material,float brake) {
+        if (program!=probe) return;
+        if (material==null) probe.setUniformf("u_bodyTint",1,1,1,brake);
+        else probe.setUniformf("u_bodyTint",material.base[0],material.base[1],material.base[2],brake);
+    }
 
     void vehiclePart(Geometry.Part part,Matrix4 pose) {
-        if (program==probe) part.texture.bind(0);
+        if (program==probe) {
+            part.texture.bind(0);
+            probe.setUniformi("u_mode",part.flags);
+        }
         program.setUniformMatrix("u_model",pose);
         part.mesh.render(program,GL20.GL_TRIANGLES);
     }
@@ -233,14 +326,30 @@ final class DriveLighting implements Disposable {
         shader.setUniformi("u_local",CUBE_UNIT);
         shader.setUniformi("u_pavement",13);
         shader.setUniformi("u_waterBreakup",14);
+        shader.setUniformi("u_contact",CONTACT_UNIT);
     }
 
-    void bind(ShaderProgram shader) {
-        shader.setUniformf("u_roadCapture",blend);
+    void bindSun(ShaderProgram shader) {
+        shader.setUniformi("u_landscape",STATIC_UNIT);
         shader.setUniformMatrix("u_fixedVP",fixed.combined);
-        shader.setUniformMatrix("u_movingVP",moving.combined);
         landscape.getColorBufferTexture().bind(STATIC_UNIT);
+    }
+
+    void bind(ShaderProgram shader,PerspectiveCamera camera,boolean rear) {
+        bindSun(shader);
+        shader.setUniformf("u_roadCapture",blend);
+        shader.setUniformMatrix("u_movingVP",moving.combined);
         cars.getColorBufferTexture().bind(MOVING_UNIT);
+        contacts.getColorBufferTexture().bind(CONTACT_UNIT);
+        shader.setUniformf("u_contactScale",1/CONTACT_WIDTH,1/CONTACT_HEIGHT);
+        if (puddleImage!=null && !rear) {
+            // The two-dimensional probe unit is shared with the indoor fixture atlas.
+            puddleImage.bind(PROBE_UNIT);
+            shader.setUniformi("u_probe",PROBE_UNIT);
+            shader.setUniformMatrix("u_puddleVP",reflected.combined);
+            Vector3 n=plane.normal;
+            shader.setUniformf("u_poolPlane",n.x,n.y,n.z,plane.height(camera.position));
+        } else shader.setUniformf("u_poolPlane",0,0,0,0);
         if (filled==6) {
             reflections.getColorBufferTexture().bind(CUBE_UNIT);
         }
@@ -273,16 +382,20 @@ final class DriveLighting implements Disposable {
     void invalidate() {
         previous.clear();
         landscape.dirty=reflections.dirty=true;
+        puddleImage=null;
     }
 
     @Override public void dispose() {
         landscape.dispose();
         cars.dispose();
+        contacts.dispose();
+        if (puddles!=null) puddles.dispose();
         reflections.dispose();
         road.dispose();
         sun.dispose();
         probe.dispose();
         rain.dispose();
+        shafts.dispose();
         previous.clear();
     }
 }

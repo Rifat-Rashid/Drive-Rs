@@ -59,7 +59,7 @@ final class DriveGame extends ApplicationAdapter {
     private Destination destination;
     private boolean scenePrepared;
     private Garage garage;
-    private ActiveWing aero;
+    private ActiveAero aero;
     private MainMenu home;
     private CircuitSession circuit;
     private CitySession city;
@@ -84,7 +84,7 @@ final class DriveGame extends ApplicationAdapter {
         this.testGarage=testGarage;
         this.weatherStart=weatherStart;
         this.run=run;
-        aeroTest="aero".equals(run);
+        aeroTest="aero".equals(run) || "huayra".equals(run);
         this.refresh=refresh;
     }
 
@@ -155,12 +155,17 @@ final class DriveGame extends ApplicationAdapter {
             activeCar=selected;
             atHome=destination==Destination.HOME;
         }
-        if (aeroTest) {
+        if ("grove".equals(run)) {
             for (int i=0;i<vehicles.size;i++)
-                if (ActiveWing.supports(vehicles.get(i).getString("id"))) selected=i;
-            if (!ActiveWing.supports(vehicles.get(selected).getString("id"))
+                if (HuayraAero.ID.equals(vehicles.get(i).getString("id"))) selected=i;
+        }
+        if (aeroTest) {
+            String id="huayra".equals(run) ? HuayraAero.ID : "VeyronSS";
+            for (int i=0;i<vehicles.size;i++)
+                if (id.equals(vehicles.get(i).getString("id"))) selected=i;
+            if (!id.equals(vehicles.get(selected).getString("id"))
                     || !Gdx.files.internal("local/straight.drz").exists()) {
-                throw new IllegalStateException("Aero test requires the Veyron and the debug straight");
+                throw new IllegalStateException("Aero test requires "+id+" and the debug straight");
             }
             renderer.testStraight();
             hud.metric=true;
@@ -234,7 +239,7 @@ final class DriveGame extends ApplicationAdapter {
         }
         if (vehicle.getInt("schemaVersion")!=1) throw new IllegalArgumentException("Vehicle data version");
         config = VehicleConfig.read(vehicle);
-        aero=ActiveWing.supports(vehicle.getString("id")) ? new ActiveWing() : null;
+        aero=ActiveAero.create(vehicle.getString("id"));
         showroomConfig=vehicle.has("wheelUpgrade")?VehicleConfig.read(parts.showroomVehicle()):null;
         driver = new SuperDriftController(HandlingConfig.read(vehicle),config);
         driver.setMode(mode);
@@ -286,7 +291,8 @@ final class DriveGame extends ApplicationAdapter {
             renderer.bind(scene);
             traffic.bind(scene);
             String origin = "road".equals(run) || "manual".equals(run) || "highway".equals(run) ? "spawn.json" : "roundabout.json";
-            spawn = "cones".equals(run) ? new float[]{-494.006f,25.462f,3342.466f,90}
+            spawn = "grove".equals(run) ? new float[]{-1923.75f,84.57f,-822.56f,70.1f}
+                    : "cones".equals(run) ? new float[]{-494.006f,25.462f,3342.466f,90}
                     : new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
         reset();
@@ -730,8 +736,17 @@ final class DriveGame extends ApplicationAdapter {
         }
         if (log!=null) log.record(step,steer,gas,brake,hand,state,command,driver);
         if (aeroTest && step%20==0 && step<4600) {
+            String position;
+            if (aero instanceof HuayraAero) {
+                HuayraAero flaps=(HuayraAero)aero;
+                position=" front="+flaps.degrees(0)+","+flaps.degrees(1)
+                        +" rear="+flaps.degrees(2)+","+flaps.degrees(3);
+            } else {
+                ActiveWing wing=(ActiveWing)aero;
+                position=" lift="+wing.rise()+" deg="+wing.wingDegrees();
+            }
             Gdx.app.log("WingTest","t="+step+" kmh="+driver.forwardSpeed()*3.6f
-                    +" lift="+aero.rise()+" deg="+aero.wingDegrees()+" Cd="+aero.cd()
+                    +position+" Cd="+aero.cd()
                     +" brake="+driver.brake()+" x="+state.x);
         }
         if (log!=null && step>=(aeroTest?4600:1500)) { log.dispose(); log=null; }

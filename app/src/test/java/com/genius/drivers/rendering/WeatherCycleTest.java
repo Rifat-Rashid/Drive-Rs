@@ -80,4 +80,23 @@ public final class WeatherCycleTest {
         clock.advance(5);
         assertTrue(DriveLighting.sunMoved(sun,clock.sun));
     }
+
+    @Test public void dippedLightsRampInForBothStormAndDusk() {
+        WeatherCycle clock=new WeatherCycle();
+        for (int second:new int[]{0,46,174,300}) {
+            clock.seek(second);
+            assertEquals(0,clock.headlights,0);
+        }
+        for (int second:new int[]{115,136,218,247}) {
+            clock.seek(second);
+            assertEquals(1,clock.headlights,0);
+        }
+        clock.seek(0);
+        for (int i=1;i<=WeatherCycle.PERIOD*30;i++) {
+            float previous=clock.headlights;
+            clock.seek(i/30.);
+            assertTrue(clock.headlights>=0 && clock.headlights<=1);
+            assertTrue(Math.abs(clock.headlights-previous)<.01f);
+        }
+    }
 }

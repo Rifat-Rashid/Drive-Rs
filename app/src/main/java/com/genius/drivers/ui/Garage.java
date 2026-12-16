@@ -8,6 +8,7 @@ import com.genius.drivers.vehicles.PaintShop;
 import com.genius.drivers.vehicles.UpgradeShop;
 import com.genius.drivers.audio.MenuMusic;
 import com.genius.drivers.simulation.ActiveWing;
+import com.genius.drivers.simulation.HuayraAero;
 import com.genius.drivers.progression.PlayerProgress;
 
 import java.util.Locale;
@@ -23,11 +24,12 @@ public final class Garage implements Disposable {
     private int category;
     private boolean engine,changed;
     private static final String[] WING_LABEL={"WING  AUTO","WING  UP","AIRBRAKE"};
+    private static final String[] FLAP_LABEL={"AERO  AUTO","FLAPS  UP","AIRBRAKE"};
     private int wingStage;
     public int wingStage() { return wingStage; }
 
     private boolean wingControl(String id) {
-        return ActiveWing.supports(id) && !upgrades && !paint.open && category==0 && !confirm
+        return (ActiveWing.supports(id) || HuayraAero.ID.equals(id)) && !upgrades && !paint.open && category==0 && !confirm
                 && visit.panel()==FirstVisit.Panel.NONE;
     }
     private final MenuCanvas ui=new MenuCanvas();
@@ -339,7 +341,8 @@ public final class Garage implements Disposable {
             if (wingControl(id)) {
                 ui.panel(636,h-112,356,96,.75f);
                 if (wingStage>0) ui.fill(636,h-21,356,5,1,.37f,.06f,1);
-                ui.text("label",WING_LABEL[wingStage],814,h-64,38,true,.96f);
+                String[] labels=HuayraAero.ID.equals(id) ? FLAP_LABEL : WING_LABEL;
+                ui.text("label",labels[wingStage],814,h-64,38,true,.96f);
             }
             if (visit.playVisible()) {
                 ui.panel(WIDTH-208,h-112,192,96,.72f);

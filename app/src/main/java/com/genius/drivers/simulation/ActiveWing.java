@@ -13,7 +13,7 @@ import com.genius.drivers.physics.VehicleState;
  * stroke are adapted from Bugatti's 2005 Veyron description. The pedal threshold,
  * normal stroke times, 270 mm travel and easing are game estimates.
  */
-public final class ActiveWing {
+public final class ActiveWing implements ActiveAero {
     private static final float DEPLOY = 180f / 3.6f;
     private static final float RETRACT = 140f / 3.6f;
     private static final float AIRBRAKE = 200f / 3.6f;
@@ -81,15 +81,6 @@ public final class ActiveWing {
         float load = forwardSpeed > 0
                 ? pressureArea * eased(liftStroke) * (.012f + .048f * eased(brakeStroke)) : 0;
 
-        // Rotate local (0, -load, -drag) and the rear load's pitch moment
-        // into the simulation frame. Whole-car drag acts through the COM.
-        float x = state.qx, y = state.qy, z = state.qz, w = state.qw;
-        command.forceX -= 2 * (x*y - w*z) * load + 2 * (x*z + w*y) * drag;
-        command.forceY -= (1 - 2 * (x*x + z*z)) * load + 2 * (y*z - w*x) * drag;
-        command.forceZ -= 2 * (y*z + w*x) * load + (1 - 2 * (x*x + y*y)) * drag;
-        float pitch = -REAR_ARM * load;
-        command.torqueX += (1 - 2 * (y*y + z*z)) * pitch;
-        command.torqueY += 2 * (x*y + w*z) * pitch;
-        command.torqueZ += 2 * (x*z - w*y) * pitch;
+        ActiveAero.apply(command, state, drag, load, -REAR_ARM * load, 0);
     }
 }

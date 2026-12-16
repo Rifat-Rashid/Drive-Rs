@@ -2,6 +2,8 @@
 precision highp float;
 in vec3 direction;
 uniform sampler2D u_cloud;
+uniform sampler2D u_grid;
+uniform vec2 u_shaftScale;
 uniform bool u_garage, u_city;
 uniform bool u_enhanced;
 uniform vec3 u_horizon, u_cloudTint, u_fog;
@@ -75,7 +77,12 @@ vec3 weatherSky(vec3 d) {
 void main() {
     vec3 d = normalize(direction);
     if (u_enhanced) {
-        result = vec4(weatherSky(d),1.);
+        vec3 sky=weatherSky(d);
+        if (u_shaftScale.x>0.) {
+            float beam=texture(u_grid,gl_FragCoord.xy*u_shaftScale).a;
+            sky+=max(vec3(0.),1.-sky)*u_scatter*(.38*beam);
+        }
+        result = vec4(sky,1.);
         return;
     }
     float altitude = max(0.,d.y);
