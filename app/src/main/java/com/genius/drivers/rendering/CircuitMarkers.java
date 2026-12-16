@@ -51,9 +51,12 @@ public final class CircuitMarkers implements Disposable {
     }
 
     static float[][] gateSites(CircuitRace race) {
-        float[][] sites=new float[4][6];
-        for (int i=0;i<sites.length;i++)
-            race.markerPose(i<2?0:race.markerCount()-1,(i&1)!=0,sites[i]);
+        int pairs=race.world?race.markerCount():2;
+        float[][] sites=new float[2*pairs][4];
+        for (int i=0;i<sites.length;i++) {
+            int marker=race.world?i/2:i<2?0:race.markerCount()-1;
+            race.markerPose(marker,(i&1)!=0,sites[i]);
+        }
         return sites;
     }
 
@@ -81,7 +84,7 @@ public final class CircuitMarkers implements Disposable {
         }
         arch=mesh(true,shape.length/STRIDE,triangles);
         arch.setVertices(shape);
-        int count=plumes.pool.length;
+        int count=Math.max(1,plumes.pool.length);
         vertices=new float[count*4*STRIDE];
         short[] indices=new short[count*6];
         for (int i=0,j=0;i<count;i++) {

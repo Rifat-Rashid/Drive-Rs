@@ -16,7 +16,7 @@ import java.util.*;
 final class CircuitScene implements Disposable {
     private static final String TEXTURES="local/circuits/images/";
     final List<Geometry> visible=new ArrayList<>();
-    final Map<String,Car> models=new HashMap<>();
+
     private final Map<String,Texture> images=new HashMap<>();
     private final List<VehiclePhysics.Road> colliders=new ArrayList<>();
     private final List<Integer> handles=new ArrayList<>();
@@ -117,15 +117,25 @@ final class CircuitScene implements Disposable {
 
     boolean belowMap(float y) { return y<lowest-65; }
 
-    boolean preload(RaceField field) {
-        for (RaceField.Actor actor:field.actors) {
-            String key=actor.vehicle.getString("id");
-            if (!models.containsKey(key)) {
-                models.put(key,new Car(actor,images));
-                return false;
+    static final class Competitors {
+        final Map<String,Car> models=new HashMap<>();
+        private final Map<String,Texture> images=new HashMap<>();
+        boolean preload(RaceField field) {
+            for (RaceField.Actor actor:field.actors) {
+                String key=actor.vehicle.getString("id");
+                if (!models.containsKey(key)) {
+                    models.put(key,new Car(actor,images));
+                    return false;
+                }
             }
+            return true;
         }
-        return true;
+        void clear() {
+            for (Car model:models.values()) model.mesh.dispose();
+            models.clear();
+            Geometry.releaseTextures(images);
+            images.clear();
+        }
     }
 
     @Override public void dispose() {
@@ -135,7 +145,6 @@ final class CircuitScene implements Disposable {
         for (int handle:handles) world.removeRoad(handle);
         for (VehiclePhysics.Road road:colliders) road.close();
         for (Geometry mesh:visible) mesh.dispose();
-        for (Car model:models.values()) model.mesh.dispose();
         Geometry.releaseTextures(images);
     }
 }

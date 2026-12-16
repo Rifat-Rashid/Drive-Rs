@@ -58,18 +58,52 @@ public final class CircuitHud implements Disposable {
         return Math.min(1,top/368);
     }
 
+    public enum Result { NONE, CONTINUE, RETRY }
+    public boolean canRetry;
+
+    public Result resultAction() {
+        if (!Gdx.input.justTouched()) return Result.NONE;
+        float k=1920f/Gdx.graphics.getWidth();
+        float x=Gdx.input.getX()*k,y=Gdx.input.getY()*k-height()/2;
+        if (y<152 || y>252) return Result.NONE;
+        if (x>=484 && x<938 && canRetry) return Result.RETRY;
+        if (x>=982 && x<1436) return Result.CONTINUE;
+        return Result.NONE;
+    }
+
+    static String worldTime(float elapsed) {
+        int ms=(int)(elapsed*1000);
+        return String.format(Locale.ROOT,"%02d:%02d:%03d",ms/60000,ms/1000%60,ms%1000);
+    }
+
     public void draw(CircuitRace race,int mode) {
         float h=height();
         ui.begin(1920,h);
         ui.text("title","PROGRESS",0,204,34,false,.84f);
-        ui.text("heading",(int)(100*race.progress())+"%",0,269,91,false,.94f);
+        ui.text("heading",race.progressPercent()+"%",0,269,91,false,.94f);
         float k=standingsScale(h);
         ui.right("title","POSITION",1904,118*k,34*k,.84f);
         ui.right("heading",race.position()+"/"+race.fieldSize(),1904,189*k,102*k,.94f);
-        ui.right("title","LAP",1904,268*k,34*k,.84f);
-        ui.right("heading",race.lap()+"/"+race.laps(),1904,333*k,91*k,.94f);
+        if (!race.world) {
+            ui.right("title","LAP",1904,268*k,34*k,.84f);
+            ui.right("heading",race.lap()+"/"+race.laps(),1904,333*k,91*k,.94f);
+        }
         if (!race.finished()) countdown(ui,h,race.countdown());
-        if (race.finished()) {
+        if (race.world && race.finished()) {
+            float y=h/2;
+            ui.panel(412,y-282,1096,564,.91f);
+            ui.text("title",race.name(),960,y-220,46,true,1);
+            ui.text("heading","FINISH! "+race.position()+"/"+race.fieldSize(),960,y-125,85,true,1);
+            ui.text("title","TIME: "+worldTime(race.elapsed()),960,y-30,46,true,1);
+            ui.text("title","CREDITS EARNED: "+race.credits(mode),960,y+38,42,true,.93f);
+            ui.text("title","XP GAINED: "+race.xp(),960,y+98,42,true,.93f);
+            if (canRetry) {
+                ui.fill(484,y+152,454,100,.04f,.48f,.7f,1);
+                ui.text("title","RESTART",711,y+202,41,true,1);
+            }
+            ui.fill(982,y+152,454,100,.02f,.62f,.27f,1);
+            ui.text("title","CONTINUE",1209,y+202,41,true,1);
+        } else if (race.finished()) {
             ui.panel(412,h/2-282,1096,564,.9f);
             ui.text("title",race.name(),960,h/2-190,56,true,1);
             ui.text("heading",race.position()+" / "+race.fieldSize(),960,h/2-68,108,true,1);

@@ -106,6 +106,11 @@ final class Geometry implements Disposable {
     }
 
     static Upload prepare(String base,ByteBuffer b,Set<String> loaded,TerrainMaterial terrain) {
+        return prepare(base,b,loaded,terrain,null);
+    }
+
+    static Upload prepare(String base,ByteBuffer b,Set<String> loaded,TerrainMaterial terrain,java.util.BitSet skip) {
+        int start=0;
         Upload upload = new Upload();
         try {
         int count = b.getInt();
@@ -144,6 +149,20 @@ final class Geometry implements Disposable {
             b.asShortBuffer().get(indices);
             b.position(b.position()+ni*2);
             for (short index : indices) if ((index & 65535)>=nv) throw new IllegalArgumentException("Bad index");
+            if (skip!=null) {
+                int end=start+ni/3;
+                int dst=0;
+                for (int face=skip.nextClearBit(start);face<end;face=skip.nextClearBit(face+1)) {
+                    int src=(face-start)*3;
+                    indices[dst++]=indices[src];
+                    indices[dst++]=indices[src+1];
+                    indices[dst++]=indices[src+2];
+                }
+                start=end;
+                if (dst==0) continue;
+                if (dst!=ni) indices=java.util.Arrays.copyOf(indices,dst);
+                ni=dst;
+            }
             if (name.equals("593d12a8d8d10c28d7ab.png")) faceTunnelInterior(vertices,indices);
             part.landIndices=part.flags==0 && size==0 && base.equals("local/chunks/")
                     ? CoastalWater.partition(vertices,indices) : ni;
@@ -153,6 +172,7 @@ final class Geometry implements Disposable {
             part.indices=indices;
             upload.parts.add(part);
         }
+        if (skip!=null && skip.length()>start) throw new IllegalArgumentException("Road display range");
         if (b.hasRemaining()) throw new IllegalArgumentException("Unexpected trailing geometry");
         upload.parts.sort(Comparator.comparingInt(p -> p.flags & 2));
         return upload;

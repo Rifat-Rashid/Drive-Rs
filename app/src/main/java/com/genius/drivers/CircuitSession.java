@@ -20,6 +20,8 @@ final class CircuitSession implements Disposable {
     private final String root,sceneName;
     private CourseLoading loader=new CourseLoading();
     final CircuitRace race;
+    final JsonValue course;
+    final int worldIndex;
     final CircuitHud hud=new CircuitHud();
     final float[] cameraPose=new float[6];
     private final int carClass;
@@ -34,6 +36,8 @@ final class CircuitSession implements Disposable {
     }
 
     CircuitSession(JsonValue selected,int carClass) {
+        course=null;
+        worldIndex=-1;
         sceneName=selected.getString("sceneName");
         root="local/circuits/"+selected.getString("title").toLowerCase(java.util.Locale.ROOT)+"/";
         JsonReader reader=new JsonReader();
@@ -43,7 +47,23 @@ final class CircuitSession implements Disposable {
         this.carClass=carClass;
     }
 
-    void start(DriveRenderer renderer,VehiclePhysics scene) { renderer.circuit(root,null,scene); }
+    CircuitSession(JsonValue selected,JsonValue poses,int index,int carClass) {
+        sceneName="MainSceneNewWorldRelease";
+        root=null;
+        course=selected;
+        worldIndex=index;
+        race=new CircuitRace(course,course.require("route"),poses);
+        this.carClass=carClass;
+    }
+
+    void start(DriveRenderer renderer,VehiclePhysics scene,float[] spawn) {
+        if (course==null) renderer.circuit(root,null,scene);
+        else {
+            race.grid(0,.5f,spawn);
+            renderer.worldRace(course,scene);
+            if (!renderer.stream(spawn[0],spawn[2])) throw new IllegalStateException("Race grid outside world");
+        }
+    }
     boolean loading() { return state==State.LOAD_TRACK || state==State.LOAD_CARS; }
     boolean selecting() { return state==State.MODE; }
     boolean racing() { return state==State.DRIVE; }
@@ -52,12 +72,15 @@ final class CircuitSession implements Disposable {
     /** Return true once, when the caller should place the player on the pavement. */
     boolean load(DriveRenderer renderer,VehiclePhysics scene,float[] spawn) {
         if (state==State.LOAD_TRACK) {
+            if (course!=null) renderer.stream(spawn[0],spawn[2]);
             boolean ready=renderer.loadTrack();
-            loader.draw("track",renderer.trackProgress(),sceneName);
+            if (course!=null) loader.drawScene(sceneName,renderer.trackProgress());
+            else loader.draw("track",renderer.trackProgress(),sceneName);
             if (!ready) return false;
             loader.dispose();
             loader=null;
-            field=new RaceField(race,scene,carClass);
+            field=course==null ? new RaceField(race,scene,carClass)
+                    : new RaceField(race,scene,carClass,new java.util.Random(),course);
             field.place(spawn);
             state=State.LOAD_CARS;
             return true;
@@ -71,6 +94,12 @@ final class CircuitSession implements Disposable {
         if (value<0 || value>2 || !selecting()) throw new IllegalArgumentException("Race mode");
         markers=new CircuitMarkers(race);
         mode=value;
+        state=State.INTRO;
+    }
+
+    void restart(float[] spawn) {
+        if (course==null || !finished()) throw new IllegalStateException("Not a world result");
+        field.restart(spawn);
         state=State.INTRO;
     }
 

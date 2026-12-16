@@ -15,7 +15,7 @@ import java.util.Map;
 /** Per-car performance parts. The preview can change the displayed stats without changing a drive. */
 public final class UpgradeShop {
     public static final int WHEELS = 15, UNDERGLOW = 18;
-    private static final int TURBO = 1, FLYWHEEL = 2, BRAKES = 11, SUSPENSION = 16, WEIGHT = 17;
+    private static final int TURBO = 1, FLYWHEEL = 2, EXHAUST = 6, BRAKES = 11, SUSPENSION = 16, WEIGHT = 17;
     private static final int DRIFT = 3;
     // Each successive engine item uses the horsepower and speed accumulated so far.
     private static final int[] ORDER = {BRAKES, SUSPENSION, WEIGHT, FLYWHEEL, 3, 4, 5, 6, 7, 8, 9, 10, TURBO};
@@ -235,6 +235,13 @@ public final class UpgradeShop {
     public float fittedWeight() { return installed.weight; }
     public String upgradedClass() { return displayed.performanceClass; }
 
+    /** Match opponents to fitted parts. The displayed horsepower is rounded for the garage only. */
+    public int raceClass(int stockClass) {
+        if (installed==null || installed.count==0) return stockClass;
+        float torque=stock.require("engine").getFloat("engineTorque")+installed.torque;
+        return installed.classIndex(installed.horsepower,torque,stock.getFloat("weight"));
+    }
+
     /** Only installed, purchased parts affect the independent physics and handling configuration. */
     public JsonValue apply() { return buildVehicle(true); }
 
@@ -253,6 +260,9 @@ public final class UpgradeShop {
         Build build = installed;
         if (build.count == 0) return vehicle;
         JsonValue upgrade = vehicle.require("upgrade");
+        put(upgrade, "fittedHorsepower", build.horsepower);
+        put(upgrade, "turboLevel", fitted.containsKey(TURBO) ? fitted.get(TURBO).level : 0);
+        put(upgrade, "exhaustLevel", fitted.containsKey(EXHAUST) ? fitted.get(EXHAUST).level : 0);
         put(upgrade, "totalHorsepower", build.hp);
         put(upgrade, "totalTorque", build.torque);
         put(upgrade, "totalMPH", build.mph);
@@ -384,12 +394,16 @@ public final class UpgradeShop {
         }
 
         private String grade(float totalTorque, float baseWeight) {
-            float ratio = (.667f * (float) Math.rint(horsepower) + .333f * totalTorque) / baseWeight
+            return CLASSES[classIndex((float)Math.rint(horsepower),totalTorque,baseWeight)];
+        }
+
+        private int classIndex(float power,float totalTorque,float baseWeight) {
+            float ratio = (.667f * power + .333f * totalTorque) / baseWeight
                     + spec.getFloat("performanceClassOffset");
             int index = ratio > .9f ? 0 : ratio > .45f ? 1 : ratio > .25f ? 2 :
                     ratio > .2f ? 3 : ratio > .14f ? 4 : 5;
             int original = spec.getInt("performanceClass");
-            return CLASSES[Math.max(original - 2, Math.min(original, index))];
+            return Math.max(original - 2, Math.min(original, index));
         }
     }
 }

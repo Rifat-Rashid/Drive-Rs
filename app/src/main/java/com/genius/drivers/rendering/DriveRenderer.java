@@ -88,7 +88,26 @@ public final class DriveRenderer implements Disposable {
     private CloseFoliage foliage;
     static final float WORLD_FAR=610f, DETAIL_SCALE=1.10f;
     private CircuitScene circuit;
+    private CourseProps barriers,items;
+
+    public void pickups(VehiclePhysics scene,com.genius.drivers.progression.PickupEvent event) {
+        barriers(scene,event.sourceId());
+        items=CourseProps.pickups(scene,event);
+    }
+
+    public void barriers(VehiclePhysics scene,int courseId) {
+        clearBarriers();
+        barriers=CourseProps.barriers(scene,courseId);
+    }
+
+    public void clearBarriers() {
+        if (items!=null) items.dispose();
+        items=null;
+        if (barriers!=null) barriers.dispose();
+        barriers=null;
+    }
     private RaceField field;
+    private final CircuitScene.Competitors competitors=new CircuitScene.Competitors();
     private final java.util.Set<String> wheelImages=new java.util.HashSet<>();
     private final WeatherCycle weather = new WeatherCycle();
     private final Sky sky = new Sky(weather);
@@ -175,8 +194,12 @@ public final class DriveRenderer implements Disposable {
         if (post!=null) post.invalidate();
         if (scene==null && lighting!=null) lighting.invalidate();
         if (world!=null) world.bind(scene);
-        if (scene==null && circuit!=null) {
+        if (scene==null) {
+            clearBarriers();
             field=null;
+            competitors.clear();
+        }
+        if (scene==null && circuit!=null) {
             circuit.dispose();
             circuit=null;
             camera.near=.16f;
@@ -222,10 +245,16 @@ public final class DriveRenderer implements Disposable {
         if (camera!=null) shader.setUniformMatrix("u_model",identity);
     }
 
-    public float trackProgress() { return circuit.progress(); }
-    public boolean loadTrack() { return circuit.load(); }
+    public void raceRoads(boolean enabled) { world.raceRoads(enabled); }
+
+    public void worldRace(com.badlogic.gdx.utils.JsonValue course,VehiclePhysics scene) {
+        world.stageRace(course,scene);
+        barriers(scene,course.getInt("sourceId"));
+    }
+    public float trackProgress() { return circuit==null ? world.raceProgress() : circuit.progress(); }
+    public boolean loadTrack() { return circuit==null ? world.loadRaceTile() : circuit.load(); }
     public boolean loadCompetitors(RaceField racers) {
-        if (!circuit.preload(racers)) return false;
+        if (!competitors.preload(racers)) return false;
         field=racers;
         return true;
     }
@@ -503,6 +532,9 @@ public final class DriveRenderer implements Disposable {
                 }
             }
             if (near) foliage.draw(camera,shader,world);
+            if (circuit==null && world!=null) world.objects.draw(camera,enhanced?1-.67f*weather.night:1);
+            if (barriers!=null) barriers.draw(camera,enhanced?1-.67f*weather.night:1);
+            if (items!=null) items.draw(camera,enhanced?1-.67f*weather.night:1);
         }
         if (lighting!=null && world!=null && circuit==null && testStraight==null) lighting.ocean.draw(camera,sky);
         if (showroom==null) sky.draw(camera,garage ? light : null,city,enhanced);
@@ -556,7 +588,7 @@ public final class DriveRenderer implements Disposable {
         if (field!=null) for (RaceField.Actor actor:field.actors) {
             VehicleState other=actor.state;
             if (!visible(other,camera)) continue;
-            CircuitScene.Car model=circuit.models.get(actor.vehicle.getString("id"));
+            CircuitScene.Car model=competitors.models.get(actor.vehicle.getString("id"));
             if (!auxiliary) paint(model.paint);
             else lighting.vehicleTint(model.paint,actor.driver.brake());
             vehicle(other,actor.config,actor.command,model.mesh,model.mounts,actor.driver.brake(),auxiliary);
@@ -644,6 +676,8 @@ public final class DriveRenderer implements Disposable {
         car.dispose();
         if (hangar!=null) hangar.dispose();
         for (Geometry geometry:models) if (geometry!=null) geometry.dispose();
+        clearBarriers();
+        competitors.clear();
         traffic.close();
         if (world!=null) world.dispose();
         if (circuit!=null) circuit.dispose();

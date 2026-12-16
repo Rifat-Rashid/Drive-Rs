@@ -10,6 +10,9 @@ import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.progression.DriftEvent;
+import com.genius.drivers.progression.PickupEvent;
+import com.genius.drivers.progression.WorldProgress;
+import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.progression.PlayerProgress;
 
 /** Single-quad moving map. Only the active route needs a dynamically generated texture. */
@@ -78,6 +81,38 @@ final class Minimap implements Disposable {
             kind=3;
         } else {
             float nearest=view.range*view.range;
+            for (PickupEvent item:player.pickups()) {
+                if (item.active()) {
+                    kind=3;
+                    dx=item.finishX()-state.x;
+                    dz=item.finishZ()-state.z;
+                    if (item.area()) {
+                        float best=Float.MAX_VALUE;
+                        for (int j=0;j<item.itemCount();j++) if (item.visible(j)) {
+                            float x=item.x(j)-state.x,z=item.z(j)-state.z;
+                            if (x*x+z*z<best) { best=x*x+z*z; dx=x; dz=z; }
+                        }
+                        if (best==Float.MAX_VALUE) kind=0;
+                    }
+                    shader.setUniformf("u_marker",view.right(dx,dz),view.ahead(dx,dz),kind);
+                    return;
+                }
+                float x=item.mapX()-state.x,z=item.mapZ()-state.z;
+                if (x*x+z*z<nearest && item.mapAvailable()) {
+                    nearest=x*x+z*z;
+                    dx=x; dz=z; kind=2;
+                }
+            }
+            WorldProgress world=player.world();
+            for (int i=0;i<world.size();i++) {
+                if (!world.isRace(i) || !world.unlocked(i)) continue;
+                JsonValue p=world.course(i).require("mapPosition");
+                float x=p.getFloat(0)-state.x,z=p.getFloat(2)-state.z;
+                if (x*x+z*z<nearest) {
+                    nearest=x*x+z*z;
+                    dx=x; dz=z; kind=1;
+                }
+            }
             for (int i=0;i<player.eventCount();i++) {
                 DriftEvent item=player.event(i);
                 float x=item.mapX()-state.x, z=item.mapZ()-state.z;

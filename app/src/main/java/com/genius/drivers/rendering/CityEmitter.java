@@ -163,17 +163,19 @@ final class CityEmitter {
         p.position.mulAdd(v,dt);
     }
 
-    void advance(VehicleState car,float dt) {
+    void advance(VehicleState car,float dt) { advance(car,dt,null); }
+
+    void advance(VehicleState car,float dt,Vector3 impact) {
         if (!placed || attached) {
             delta.set(origin);
             if (attached) {
                 orientation.set(car.qx,car.qy,car.qz,car.qw);
                 orientation.transform(origin.set(0,.25f,1));
             } else {
-                // Chassis impact reports have no obstacle position. Anchor to the car at failure.
                 origin.set(0,.1f,0);
             }
-            origin.add(car.x,car.y,car.z+local);
+            if (!attached && impact!=null) origin.add(impact).add(0,0,local);
+            else origin.add(car.x,car.y,car.z+local);
             delta.scl(-1).add(origin);
             placed=true;
         }

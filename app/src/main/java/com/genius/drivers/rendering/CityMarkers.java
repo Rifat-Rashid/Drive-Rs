@@ -83,10 +83,14 @@ public final class CityMarkers implements Disposable {
     }
 
     public CityMarkers(CityEvent course,VehiclePhysics scene) {
+        this(course,scene,null,null);
+    }
+
+    CityMarkers(CityEvent course,VehiclePhysics scene,float[] worldGoal,float[][] worldFlags) {
         this.course=course;
         JsonValue data=new JsonReader().parse(Gdx.files.internal(CityTexture.ROOT+"effects.json"));
         if (data.getInt("schemaVersion")!=1) throw new IllegalArgumentException("City markers version");
-        if (course.stunt()) {
+        if (course!=null && course.stunt()) {
             crash=new CityCrash(data);
             shared=null;
             mesh=null;
@@ -103,11 +107,16 @@ public final class CityMarkers implements Disposable {
         radius=shape.getFloat("size")*.5f;
         limit=2*radius/shape.getFloat("minHeight");
         lift=shape.getFloat("lift");
-        flags=scene.addFlags(sites(course));
+        flags=scene.addFlags(course==null?worldFlags:sites(course));
         emitters=new float[flags.count][8];
-        float[] goal=new float[6];
-        course.goalPose(goal);
-        shared=new CircuitMarkers(goal,emitters,shape);
+        if (course==null) {
+            // Only the city variant carries child smoke emitters.
+            shared=new CircuitMarkers(worldGoal,new float[0][],null);
+        } else {
+            float[] goal=new float[6];
+            course.goalPose(goal);
+            shared=new CircuitMarkers(goal,emitters,shape);
+        }
         shader=new ShaderProgram(VERTEX,FRAGMENT);
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
         flag=CityTexture.load(shape.getString("texture"));

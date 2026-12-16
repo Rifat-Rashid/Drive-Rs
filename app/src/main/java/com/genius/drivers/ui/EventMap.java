@@ -13,18 +13,73 @@ import com.genius.drivers.world.SpeedCameras;
 import com.genius.drivers.rendering.PackTexture;
 import com.genius.drivers.progression.DriftEvent;
 import com.genius.drivers.progression.PlayerProgress;
+import com.genius.drivers.progression.WorldProgress;
+import com.genius.drivers.progression.PickupEvent;
 
 /** World map, route preview, drive-up entry and current event display. */
 public final class EventMap extends InputAdapter implements Disposable {
-    public enum Action { NONE, MAP, TRAVEL, ENTER, DISMISS, CLOSE }
+    public enum Action { NONE, MAP, TRAVEL, TRAVEL_RACE, START_RACE, ENTER, DISMISS, CLOSE }
     private final ShapeRenderer ui = new ShapeRenderer();
     private final SpriteBatch batch = new SpriteBatch();
     private final BitmapFont font = new BitmapFont();
     private final Matrix4 projection = new Matrix4();
     private final PlayerProgress player;
     private DriftEvent event;
+    private PickupEvent special;
+
+    public PickupEvent activity() { return special; }
+    public boolean resultReady() { return event.finished() || special!=null && special.finished(); }
+    private boolean active() { return event.active() || special!=null && special.active(); }
+    private boolean nearby(VehicleState car) { return special==null?event.nearby(car):special.nearby(car); }
+    private PickupEvent pickup(int index) { return player.pickups()[index-player.eventCount()]; }
+    private float iconX(int i) { return i>=player.eventCount()?pickup(i).mapX():player.event(i).mapX(); }
+    private float iconZ(int i) { return i>=player.eventCount()?pickup(i).mapZ():player.event(i).mapZ(); }
     private static final String[] MEDALS = {"GOLD","SILVER","BRONZE","FINISHED"};
-    private static final int PITCH=93;
+    private static final int PITCH=65, PAGE=6;
+    private final WorldProgress world;
+    private final WorldMapCards cards;
+    private final MapViewport viewport=new MapViewport();
+    private int mapPointer=-1,downX,downY;
+    private boolean dragged,iconReleased;
+
+    /** The full map and the three closer views share one focus in normalized map space. */
+    static final class MapViewport {
+        private static final float[] SCALES={0,.4f,.6f,.75f};
+        int zoom;
+        float u=.5f,v=.5f;
+        float width(float overview) { return zoom==0?overview:14280*SCALES[zoom]; }
+        void focus(float x,float y) { u=MathUtils.clamp(x,0,1); v=MathUtils.clamp(y,0,1); }
+        void move(float dx,float dy) {
+            if (zoom>0) focus(u-dx/width(0),v-2*dy/width(0));
+        }
+        void change(int step) { zoom=MathUtils.clamp(zoom+step,0,SCALES.length-1); }
+    }
+
+    @Override public boolean touchDragged(int x,int y,int pointer) {
+        if (!open || pointer!=mapPointer) return false;
+        if (Math.abs(x-downX)+Math.abs(y-downY)>10 || dragged) {
+            float k=720f/Gdx.graphics.getHeight();
+            viewport.move((x-downX)*k,(y-downY)*k);
+            downX=x; downY=y;
+            dragged=true;
+        }
+        return true;
+    }
+
+    @Override public boolean touchUp(int x,int y,int pointer,int button) {
+        if (pointer!=mapPointer) return false;
+        iconReleased=open && !dragged;
+        tapX=x; tapY=y;
+        mapPointer=-1;
+        return true;
+    }
+    private final IntArray entries=new IntArray();
+    private boolean races;
+    private int page,selectedRace=-1,nearRace=-1,carClass;
+    private final Vector3 projected=new Vector3();
+    private final Vector2 arrived=new Vector2();
+    private boolean teleported;
+    private PerspectiveCamera cameraView;
     private final Minimap minimap = new Minimap();
     private final Color cyan = Color.valueOf("7de8ff");
     private final Color gold = Color.valueOf("ffc54e");
@@ -39,12 +94,21 @@ public final class EventMap extends InputAdapter implements Disposable {
     @Override public boolean touchDown(int x,int y,int pointer,int button) {
         tapX=x;
         tapY=y;
+        iconReleased=false;
+        if (open && x*720f/Gdx.graphics.getHeight()<width-320) {
+            mapPointer=pointer;
+            downX=x; downY=y;
+            dragged=false;
+            return true;
+        }
         return false;
     }
 
     public EventMap(PlayerProgress player,SpeedCameras cameras) {
         this.cameras=cameras;
         this.player=player;
+        world=player.world();
+        cards=new WorldMapCards(player);
         event=player.event();
         font.getRegion().getTexture().setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
     }
@@ -73,10 +137,14 @@ public final class EventMap extends InputAdapter implements Disposable {
 
     private void layout(boolean showMinimap,boolean mirror) {
         width=720f*Gdx.graphics.getWidth()/Gdx.graphics.getHeight();
-        mapWidth=Math.min(width-340,1248);
+        mapWidth=viewport.width(Math.min(width-340,1248));
         mapHeight=mapWidth*.5f;
         left=(width-320-mapWidth)*.5f;
         bottom=360-mapHeight/2;
+        if (viewport.zoom>0) {
+            left=MathUtils.clamp((width-320)/2-viewport.u*mapWidth,width-320-mapWidth,0);
+            bottom=MathUtils.clamp(360-(1-viewport.v)*mapHeight,720-mapHeight,0);
+        }
         banner.set(width,mirror,!showMinimap && mapAvailable());
     }
 
@@ -86,54 +154,308 @@ public final class EventMap extends InputAdapter implements Disposable {
         return ticks/6000+":"+(s<10?"0":"")+s+"."+(fraction<10?"0":"")+fraction;
     }
 
-    private void select(int i) {
-        if (player.selectEvent(i)) event=player.event();
+    public int raceSelection() { return selectedRace; }
+    public void arrive(int index,VehicleState state) {
+        selectedRace=nearRace=index;
+        teleported=index>=0;
+        arrived.set(state.x,state.z);
     }
 
-    private boolean mapAvailable() { return !event.active() && !player.lowFuel(); }
+    private void select(int index) {
+        if (races) selectedRace=index;
+        else if (index>=player.eventCount()) special=pickup(index);
+        else if (player.selectEvent(index)) { special=null; event=player.event(); }
+    }
+
+    private void list(boolean showRaces) {
+        entries.clear();
+        races=showRaces;
+        if (races) {
+            for (int i=0;i<world.size();i++) if (world.isRace(i) && world.unlocked(i)) entries.add(i);
+        } else {
+            for (int i=0;i<player.eventCount();i++) if (player.eventUnlocked(i)) entries.add(i);
+            for (int i=0;i<player.pickups().length;i++) entries.add(player.eventCount()+i);
+        }
+        page=0;
+        for (int i=0;i<entries.size;i++) if (selected(entries.get(i))) { page=i/PAGE;return; }
+        if (entries.size!=0) select(entries.first());
+    }
+
+    private boolean selected(int index) {
+        if (races) return selectedRace==index;
+        return index>=player.eventCount()?pickup(index)==special:special==null && player.event(index)==event;
+    }
+
+    private boolean travelAvailable() {
+        return entries.size!=0 && (races ? world.unlocked(selectedRace) :
+                special!=null?special.mapAvailable():event.mapAvailable());
+    }
+
+    private int source(int i) {
+        if (races) return world.course(i).getInt("sourceId");
+        return i>=player.eventCount()?pickup(i).sourceId():player.event(i).sourceId();
+    }
+
+    private void focusSelected() {
+        if (entries.size==0) return;
+        for (int i=0;i<entries.size;i++) {
+            int id=entries.get(i);
+            if (selected(id)) {
+                viewport.focus(cards.u(source(id)),cards.v(source(id)));
+                return;
+            }
+        }
+    }
+
+    private int nearestIcon(float px,float py) {
+        float r=Math.max(24,mapWidth*128/14280);
+        float best=r*r;
+        int selected=-1;
+        for (int j=0;j<entries.size;j++) {
+            int i=entries.get(j);
+            JsonValue p=races?world.course(i).require("mapPosition"):null;
+            float d=cards.available()?Vector2.dst2(px,py,left+mapWidth*cards.u(source(i)),
+                    bottom+mapHeight*(1-cards.v(source(i)))):Vector2.dst2(px,py,x(races?p.getFloat(0):iconX(i)),
+                    y(races?p.getFloat(2):iconZ(i)));
+            if (d<best) { best=d;selected=j; }
+        }
+        return selected;
+    }
+
+    static boolean canEnter(float squared,float mph,float range,boolean active) {
+        return active?squared<=range*range:(squared<range*range && mph<range);
+    }
+
+    private void proximity(VehicleState state,float mph) {
+        if (teleported && arrived.dst2(state.x,state.z)>16) teleported=false;
+        if (teleported) return;
+        int best=-1;
+        float distance=Float.MAX_VALUE;
+        for (int i=0;i<world.size();i++) {
+            if (!world.isRace(i) || !world.unlocked(i)) continue;
+            JsonValue row=world.course(i),p=row.require("mapPosition");
+            float d=cameraView.position.dst2(p.getFloat(0),p.getFloat(1),-p.getFloat(2));
+            if (d<distance && canEnter(d,mph,row.getFloat("buttonRange"),nearRace==i)) {
+                best=i;
+                distance=d;
+            }
+        }
+        nearRace=best;
+        if (best>=0) selectedRace=best;
+    }
+
+    private static final String[] CLASSES={"S2","S1","A","B","C","D"};
+    private String gate(int index) {
+        if (!world.accepts(index,carClass))
+            return "CLASS "+CLASSES[world.course(index).getInt("performanceClass")]+" REQUIRED";
+        return world.eligible(index,carClass)?"START RACE!":"NO TICKETS";
+    }
+
+    private void routes(VehicleState state) {
+        ui.setColor(cyan);
+        if (races && entries.size!=0) {
+            JsonValue row=world.course(selectedRace),pt=row.require("route").get(row.getInt("startPoint"));
+            for (int i=row.getInt("startPoint");i<row.getInt("finPoint");i++,pt=pt.next) {
+                ui.rectLine(x(pt.getFloat(0)),y(pt.getFloat(2)),x(pt.next.getFloat(0)),y(pt.next.getFloat(2)),4);
+            }
+        } else if (!races && special!=null) {
+            if (!special.area()) {
+                ui.circle(x(special.finishX()),y(special.finishZ()),6,12);
+            }
+        } else if (!races) {
+            for (int i=event.startIndex();i<event.finishIndex();i++)
+                ui.rectLine(x(event.x(i)),y(event.z(i)),x(event.x(i+1)),y(event.z(i+1)),4);
+        }
+        ui.setColor(Color.WHITE);
+        ui.circle(x(state.x),y(state.z),8,24);
+        ui.setColor(.022f,.043f,.062f,1);
+        ui.rect(width-320,0,320,720);
+        if (cards.available()) {
+            panel(18,636,64,66);
+            panel(18,558,64,66);
+            if (viewport.zoom>0) panel(18,480,64,66);
+        }
+        for (int j=0;j<entries.size;j++) {
+            int i=entries.get(j);
+            boolean chosen=selected(i);
+            JsonValue pos=races ? world.course(i).require("mapPosition") : null;
+            float mx=x(races?pos.getFloat(0):iconX(i));
+            float my=y(races?pos.getFloat(2):iconZ(i));
+            if (!cards.available()) {
+                ui.setColor(panel);
+                ui.circle(mx,my,chosen?18:13,24);
+                ui.setColor(chosen?gold:cyan);
+                ui.circle(mx,my,chosen?13:9,24);
+            }
+            if (j/PAGE!=page) continue;
+            float middle=548-(j%PAGE)*PITCH;
+            ui.setColor(chosen?.085f:.046f,chosen?.18f:.09f,chosen?.22f:.12f,1);
+            ui.rect(width-302,middle-28,284,56);
+            if (chosen) { ui.setColor(gold); ui.rect(width-302,middle-28,4,56); }
+        }
+        ui.setColor(cyan);
+        ui.rect(width-(races?302:160),587,142,4);
+        ui.setColor(travelAvailable()?cyan:Color.GRAY);
+        ui.rect(width-302,30,284,69);
+    }
+
+    private void names(float cx) {
+        label("CLOSE    X",cx,696,17,Color.WHITE);
+        label("RACES",cx-71,633,16,races?cyan:Color.WHITE);
+        label("EVENTS",cx+71,633,16,races?Color.WHITE:cyan);
+        if (cards.available()) {
+            label("+",50,684,30,Color.WHITE);
+            label("-",50,606,30,Color.WHITE);
+            if (viewport.zoom>0) label("ALL",50,521,14,cyan);
+        } else for (int i=0;i<(races?world.size():player.eventCount());i++) {
+            if (races?world.unlocked(i):player.eventUnlocked(i)) continue;
+            JsonValue pos=races?world.course(i).require("mapPosition"):null;
+            float mx=x(races?pos.getFloat(0):iconX(i));
+            float my=y(races?pos.getFloat(2):iconZ(i));
+            label("?",mx+1,my+6,14,panel);
+            label("?",mx,my+7,14,cyan);
+        }
+        for (int j=page*PAGE;j<entries.size && j<(page+1)*PAGE;j++) {
+            int i=entries.get(j);
+            String title, detail;
+            if (races) {
+                JsonValue r=world.course(i);
+                title=r.getString("name");
+                detail=(r.getBoolean("allClassesUnlocked")?"ALL CLASSES":"CLASS "+CLASSES[r.getInt("performanceClass")])
+                        +"    "+Math.round(r.getFloat("totalMetres"))+" m";
+                if (world.completed(i)) detail+="    #"+world.bestPlace(i);
+            } else if (i>=player.eventCount()) {
+                PickupEvent item=pickup(i);
+                title=item.name();
+                detail=item.bomb()?"AVOID BOMBS":"COLLECT    "+item.itemCount()+" ITEMS";
+            } else {
+                DriftEvent item=player.event(i);
+                title=item.name();
+                detail=(item.timed()?"TIME TRIAL":"DRIFT")+"    "+Math.round(item.metres())+" m";
+            }
+            int middle=548-(j%PAGE)*PITCH;
+            label(title,cx,middle+18,Math.min(14,273f/(title.length()*.96f)),selected(i)?gold:Color.WHITE);
+            label(detail,cx,middle-4,12,cyan);
+        }
+        if (entries.size>PAGE) {
+            label("<",cx-105,179,21,cyan);
+            label((page+1)+" / "+((entries.size+PAGE-1)/PAGE),cx,175,14,Color.WHITE);
+            label(">",cx+105,179,21,cyan);
+        }
+        if (entries.size==0) return;
+        String best=races?(world.plays(selectedRace)>0?time(world.bestTime(selectedRace)):"--"):
+                special!=null?(special.record()==0?"--":special.bomb()?time(special.record()):Integer.toString((int)special.record())):
+                event.playCount()==0?"--":event.timed()?time(event.record()):Integer.toString((int)event.record());
+        label("BEST    "+best,cx,137,15,gold);
+        label(travelAvailable()?"FAST TRAVEL":(int)event.cooldownSeconds()+" s",cx,74,18,panel);
+        if (!races && special==null && event.timed() && entries.size<=3) {
+            for (int i=0;i<3;i++) label(MEDALS[i]+"    "+event.targetSeconds(i)+" s",cx,329-i*37,15,i==0?gold:Color.WHITE);
+        }
+    }
+
+    private void landmarks() {
+        if (cameraView==null || active() || player.lowFuel()) return;
+        for (int i=0;i<world.size();i++) {
+            if (!world.isRace(i) || !world.unlocked(i) || i==nearRace) continue;
+            JsonValue row=world.course(i),p=row.require("mapPosition"),offset=row.require("promptOffset");
+            projected.set(p.getFloat(0),p.getFloat(1),-p.getFloat(2));
+            float d=cameraView.position.dst(projected);
+            if (d>row.getFloat("loadRange")) continue;
+            projected.add(offset.getFloat(0),offset.getFloat(1),-offset.getFloat(2));
+            if (!cameraView.frustum.pointInFrustum(projected)) continue;
+            cameraView.project(projected,0,0,width,720);
+            if (projected.y>594 || projected.y<134) continue;
+            label("RACE",projected.x+1,projected.y-1,15,panel);
+            label("RACE",projected.x,projected.y,15,cyan);
+            label(Math.round(d)+" m",projected.x,projected.y-22,13,Color.WHITE);
+        }
+    }
+
+    private boolean mapAvailable() { return !active() && !resultReady() && !player.lowFuel(); }
 
     static boolean mapHit(boolean showMinimap,MinimapProjection dial,float px,float py,float width) {
         return showMinimap ? dial.hit(px,py,width) : px>width-151 && py>644;
     }
 
-    public Action input(VehicleState state, boolean showMinimap, boolean mirror) {
+    public Action input(VehicleState state, boolean showMinimap, boolean mirror,
+                        PerspectiveCamera eye,float mph,int performanceClass) {
+        cameraView=eye;
+        carClass=performanceClass;
         if (Gdx.input.isKeyJustPressed(com.badlogic.gdx.Input.Keys.BACK)) {
-            if (open) { open=false; return Action.CLOSE; }
-            if (event.finished()) return Action.DISMISS;
+            if (open) { open=false; iconReleased=false; mapPointer=-1; return Action.CLOSE; }
+            if (resultReady()) return Action.DISMISS;
         }
-        if (!open && !event.active() && !event.finished() && !event.nearby(state)) {
-            for (int i=0;i<player.eventCount();i++) {
-                if (player.event(i).nearby(state)) { select(i); break; }
+        if (!open && mapAvailable()) {
+            proximity(state,mph);
+            if (!nearby(state)) {
+                for (PickupEvent item:player.pickups()) if (item.nearby(state)) { special=item; break; }
+                if (!nearby(state)) for (int i=0;i<player.eventCount();i++) {
+                    if (player.eventUnlocked(i) && player.event(i).nearby(state)) { select(i); break; }
+                }
             }
         }
-        if (!Gdx.input.justTouched()) return Action.NONE;
+        if (!iconReleased && !Gdx.input.justTouched()) return Action.NONE;
+        if (open && mapPointer>=0) return Action.NONE;
+        iconReleased=false;
         layout(showMinimap,mirror);
         float px=tapX*width/Gdx.graphics.getWidth();
         float py=720-tapY*720f/Gdx.graphics.getHeight();
         if (open) {
-            if (px>width-300 && py>592) { open=false; return Action.CLOSE; }
-            boolean button=px>=width-302 && px<width-18 && py>44 && py<120;
-            for (int i=0;i<player.eventCount();i++) {
-                DriftEvent course=player.event(i);
-                boolean icon=Vector2.dst2(px,py,x(course.mapX()),y(course.mapZ()))<35*35;
-                boolean card=px>width-302 && px<width-18 && Math.abs(py-(562-i*PITCH))<42;
-                if (card || icon) { select(i); return Action.NONE; }
+            if (cards.available() && px<92 && py>=480 && (py>=558 || viewport.zoom>0)) {
+                if (py>=632) viewport.change(1);
+                else if (py>=558) viewport.change(-1);
+                else viewport.zoom=0;
+                return Action.NONE;
             }
-            if (button && event.mapAvailable()) {
+            if (px>width-320 && py>=652) { open=false; return Action.CLOSE; }
+            if (px>width-320 && py>=586) {
+                list(px<width-160);
+                if (cards.available()) focusSelected();
+                return Action.NONE;
+            }
+            if (px>=width-302 && px<width-18 && py>30 && py<99 && travelAvailable()) {
                 open=false;
-                return Action.TRAVEL;
+                teleported=false;
+                return races?Action.TRAVEL_RACE:Action.TRAVEL;
+            }
+            if (px>width-320 && py>=145 && py<190) {
+                page=MathUtils.clamp(page+(px<width-160?-1:1),0,Math.max(0,(entries.size-1)/PAGE));
+                if (entries.size!=0) select(entries.get(page*PAGE));
+                if (cards.available()) focusSelected();
+                return Action.NONE;
+            }
+            int index=-1;
+            if (px<width-320) index=nearestIcon(px,py);
+            else if (py>=190 && py<580) index=page*PAGE+(int)((580-py)/PITCH);
+            if (index>=0 && index<entries.size) {
+                page=index/PAGE;
+                select(entries.get(index));
+                if (cards.available()) {
+                    if (viewport.zoom==0) viewport.change(1);
+                    focusSelected();
+                }
             }
             return Action.NONE;
         }
-        if (event.finished()) {
+        if (resultReady()) {
             if (Math.abs(px-width*.5)<150 && py>180 && py<250) return Action.DISMISS;
             return Action.NONE;
         }
         if (mapAvailable() && mapHit(showMinimap,minimap.view,px,py,width)) {
             open=true;
+            mapPointer=-1;
+            viewport.zoom=0;
+            viewport.focus(u(state.x),v(state.z));
+            world.mapOpened();
+            list(world.size()!=0 && !nearby(state));
             return Action.MAP;
         }
-        if (event.startable(state) && banner.hit(px,py))
+        if (nearRace>=0 && !active() && banner.hit(px,py)) {
+            if (!world.eligible(nearRace,carClass)) return Action.NONE;
+            selectedRace=nearRace;
+            return Action.START_RACE;
+        }
+        if (banner.hit(px,py) && (special==null?event.startable(state):special.nearby(state)))
             return Action.ENTER;
         return Action.NONE;
     }
@@ -191,7 +513,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         projection.setToOrtho2D(0,0,width,720);
         batch.setProjectionMatrix(projection);
         ui.setProjectionMatrix(projection);
-        if (showMinimap && !open && !event.finished() && !player.lowFuel())
+        if (showMinimap && !open && !resultReady() && !player.lowFuel())
             minimap.draw(batch,state,player,width);
         if (open) {
             if (map==null) {
@@ -205,73 +527,60 @@ public final class EventMap extends InputAdapter implements Disposable {
             batch.end();
         }
         float center=width*.5f, sidebar=width-160;
-        boolean near=event.nearby(state);
+        boolean near=nearRace>=0 || nearby(state);
         Gdx.gl.glEnable(GL20.GL_BLEND);
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
         ui.begin(ShapeRenderer.ShapeType.Filled);
         if (open) {
-            panel(width-320,0,320,720);
-            ui.setColor(cyan);
-            for (int i=event.startIndex();i<event.finishIndex();i++)
-                ui.rectLine(x(event.x(i)),y(event.z(i)),x(event.x(i+1)),y(event.z(i+1)),4);
-            for (int i=0;i<player.eventCount();i++) {
-                DriftEvent item=player.event(i);
-                boolean selected=item==event;
-                float mx=x(item.mapX()),my=y(item.mapZ()),middle=562-i*PITCH;
-                ui.setColor(panel);
-                ui.circle(mx,my,selected?19:14,24);
-                ui.setColor(selected?gold:Color.WHITE);
-                ui.circle(mx,my,selected?13:9,24);
-                ui.setColor(selected?.085f:.046f,selected?.18f:.09f,selected?.22f:.12f,1);
-                ui.rect(width-302,middle-41,284,82);
-                if (selected) { ui.setColor(gold); ui.rect(width-302,middle-41,4,82); }
-            }
-            ui.setColor(Color.WHITE);
-            ui.circle(x(state.x),y(state.z),8,24);
-            ui.setColor(event.mapAvailable()?cyan:Color.GRAY);
-            ui.rect(width-302,44,284,76);
-        } else if (event.finished()) {
+            routes(state);
+        } else if (resultReady()) {
             panel(center-315,145,630,430);
             ui.setColor(cyan);
             ui.rect(center-150,180,300,70);
         } else {
             if (!showMinimap && mapAvailable()) panel(width-151,653,151,67);
-            if (near || event.active()) panel(banner.x,banner.top-banner.h,banner.w,banner.h);
+            if (near || active()) panel(banner.x,banner.top-banner.h,banner.w,banner.h);
         }
         ui.end();
         batch.begin();
         if (open) {
-            label("CLOSE   X",sidebar,670,19,Color.WHITE);
-            for (int i=0;i<player.eventCount();i++) {
-                DriftEvent item=player.event(i);
-                int middle=562-i*PITCH;
-                label(item.name(),sidebar,middle+23,14,item==event?gold:Color.WHITE);
-                label((item.timed()?"TIME TRIAL":"DRIFT")+"    "+Math.round(item.metres())+" m",
-                        sidebar,middle-8,13,cyan);
+            if (cards.available()) {
+                int selectedId=entries.size==0?-1:races?source(selectedRace):
+                        special!=null?special.sourceId():event.sourceId();
+                batch.flush();
+                Gdx.gl.glEnable(GL20.GL_SCISSOR_TEST);
+                Gdx.gl.glScissor(0,0,Math.round(Gdx.graphics.getBackBufferWidth()*(width-320)/width),
+                        Gdx.graphics.getBackBufferHeight());
+                cards.draw(batch,font,races,left,bottom,mapWidth,selectedId,viewport.zoom>0);
+                batch.flush();
+                Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
             }
-            label("BEST    "+(event.playCount()==0?"--":event.timed()?time(event.record()):Integer.toString((int)event.record())),
-                    sidebar,304,16,Color.WHITE);
-            if (event.timed()) {
-                for (int i=0;i<3;i++) label(MEDALS[i]+"    "+event.targetSeconds(i)+" s",sidebar,252-i*37,15,i==0?gold:Color.WHITE);
-            } else {
-                label("TICKETS   "+player.tickets(),sidebar,246,17,Color.WHITE);
-                label(event.eligibleCar()?"1 TICKET":"DRIFT CAR REQUIRED",sidebar,190,14,gold);
-            }
-            label(event.mapAvailable()?"FAST TRAVEL":(int)event.cooldownSeconds()+" s",
-                    sidebar,93,18,panel);
-        } else if (event.finished()) {
-            label(event.name(),center,525,25,cyan);
-            label(event.timed() ? time(event.elapsed()) : "DRIFT SCORE   "+(int)event.score(),center,456,30,Color.WHITE);
-            label(MEDALS[event.medal()],center,405,16,cyan);
-            label("+"+event.creditsWon()+" CR      +"+event.xpWon()+" XP",center,366,23,gold);
+            names(sidebar);
+        } else if (resultReady()) {
+            String score=special!=null?
+                    (special.bomb()?time(special.elapsed()):"COLLECTED   "+special.collected()):
+                    (event.timed()?time(event.elapsed()):"DRIFT SCORE   "+(int)event.score());
+            int medal=special!=null?special.medal():event.medal();
+            int credits=special!=null?special.creditsWon():event.creditsWon();
+            int xp=special!=null?special.xpWon():event.xpWon();
+            label(special!=null?special.name():event.name(),center,525,25,cyan);
+            label(score,center,456,30,Color.WHITE);
+            label(special!=null && special.failed()?"FAILED":MEDALS[medal],center,405,16,cyan);
+            label("+"+credits+" CR      +"+xp+" XP",center,366,23,gold);
             label("CONTINUE",center,228,20,panel);
         } else {
+            landmarks();
             if (!showMinimap && mapAvailable()) label("MAP",width-75,698,19,cyan);
-            if (near || event.active()) {
+            if (near || active()) {
                 float mid=banner.x+banner.w/2;
-                label(event.name(),mid,banner.top-banner.h*.19f,mirror?18:20,Color.WHITE);
+                boolean race=nearRace>=0 && !active();
+                label(race?world.course(nearRace).getString("name"):special!=null?special.name():event.name(),mid,banner.top-banner.h*.19f,mirror?18:20,Color.WHITE);
                 String line;
-                if (event.active()) {
+                if (race) line=gate(nearRace);
+                else if (special!=null) {
+                    if (!special.active()) line=special.bomb()?"START BOMB ZONE":"START COLLECT";
+                    else line=(special.bomb()?"AVOID BOMBS":special.collected()+" / "+special.itemCount())+"    "+time(special.remaining());
+                } else if (event.active()) {
                     if (event.recoverySeconds()>0) line="RETURN TO COURSE   "+(int)Math.ceil(event.recoverySeconds());
                     else if (event.timed()) line="LAP "+event.lap()+"/"+event.laps()+"      "+time(event.elapsed());
                     else line="SCORE   "+(int)event.score();
@@ -286,6 +595,7 @@ public final class EventMap extends InputAdapter implements Disposable {
 
     @Override public void dispose() {
         minimap.dispose();
+        cards.dispose();
         if (map!=null) map.dispose();
         if (camera!=null) camera.dispose();
         if (star!=null) star.dispose();

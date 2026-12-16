@@ -25,7 +25,13 @@ final class WorldStream implements Disposable {
     private final List<Tile> active=new ArrayList<>();
     private Future<Data> request;
     private Tile pending;
+    // The graphics window follows the player. Distant competitors still need the entire road.
+    private final Set<Tile> corridor=new LinkedHashSet<>();
+    private final ArrayDeque<Tile> waiting=new ArrayDeque<>();
+    private final ArrayList<Integer> raceMeshes=new ArrayList<>();
     private VehiclePhysics physics;
+    final RoadObjects objects=new RoadObjects();
+    private boolean raceRoads;
     private final TrafficSystem traffic;
     final List<Geometry> visible=new ArrayList<>();
     private int current=Integer.MIN_VALUE;
@@ -43,6 +49,16 @@ final class WorldStream implements Disposable {
         Geometry geometry, overlay;
         TerrainMaterial material;
         boolean structures, collidable, simulated;
+        final RoadObjects.Mask mask;
+
+        float[] pavement() {
+            float[] data=Geometry.collision(stem+".col.drz");
+            return mask==null?data:mask.pavement(data,raceRoads);
+        }
+
+        BitSet hidden() {
+            return mask==null?null:raceRoads?mask.racingFaces:mask.faces;
+        }
         Data data;
         int ground, pavement, scenery;
 
@@ -51,6 +67,7 @@ final class WorldStream implements Disposable {
             this.z=z;
             this.road=road;
             stem=BASE+x+"_"+z;
+            mask=objects.mask(x,z);
             sites=coneSpec==null ? null : coneSpec.require("groups").get(x+"_"+z);
         }
 
@@ -61,7 +78,7 @@ final class WorldStream implements Disposable {
         }
 
         void attach(VehiclePhysics world) {
-            if (world==null) return;
+            if (world==null || corridor.contains(this)) return;
             ground=world.addRoad(data.terrain,9);
             if (data.road!=null) pavement=world.addRoad(data.road,15);
             if (data.solids!=null) scenery=world.addRoad(data.solids,0);
@@ -132,11 +149,11 @@ final class WorldStream implements Disposable {
         Data(Tile tile,Set<String> cached) {
             try {
                 float[] grid=Geometry.collision(tile.stem+".ter.drz");
-                float[] pavement=tile.road?Geometry.collision(tile.stem+".col.drz"):null;
+                float[] pavement=tile.road?tile.pavement():null;
                 lowest=lowestSurface(grid,pavement);
                 terrain=VehiclePhysics.cookRoad(grid);
                 if (pavement!=null) road=VehiclePhysics.cookRoad(pavement);
-                render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached,tile.material);
+                render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached,tile.material,tile.hidden());
                 if (tile.material!=null) tile.material.prepare(render,cached);
                 if (tile.structures) {
                     String path=STRUCTURES+tile.x+"_"+tile.z;
@@ -214,10 +231,64 @@ final class WorldStream implements Disposable {
         return false;
     }
 
+    void stageRace(JsonValue course,VehiclePhysics scene) {
+        if (physics!=null || !corridor.isEmpty()) throw new IllegalStateException("Race requires a new scene");
+        raceRoads(true);
+        JsonValue prev=null;
+        float margin=Math.max(50,course.getFloat("maxSplineDist")+20);
+        for (JsonValue p:course.require("route")) {
+            float x=p.getFloat(0), z=p.getFloat(2);
+            float x0=prev==null ? x : prev.getFloat(0), z0=prev==null ? z : prev.getFloat(2);
+            for (int i=cell(Math.min(x,x0)-margin);i<=cell(Math.max(x,x0)+margin);i++)
+                for (int j=cell(Math.min(z,z0)-margin);j<=cell(Math.max(z,z0)+margin);j++) {
+                    Tile tile=catalog.get(id(i,j));
+                    if (tile!=null) corridor.add(tile);
+                }
+            prev=p;
+        }
+        if (corridor.isEmpty()) throw new IllegalArgumentException("Course outside world");
+        waiting.addAll(corridor);
+        bind(scene);
+    }
+
+    boolean hasPendingRaceTiles() { return !waiting.isEmpty(); }
+
+    boolean loadRaceTile() {
+        Tile t=waiting.poll();
+        if (t!=null) {
+            // A PhysX actor retains its mesh even if the render tile gets evicted.
+            if (t.data!=null) {
+                raceMeshes.add(physics.addRoad(t.data.terrain,9));
+                if (t.data.road!=null) raceMeshes.add(physics.addRoad(t.data.road,15));
+                if (t.data.solids!=null) raceMeshes.add(physics.addRoad(t.data.solids,0));
+            } else {
+                raceMeshes.add(physics.addRoad(Geometry.collision(t.stem+".ter.drz"),9));
+                if (t.road) {
+                    float[] pavement=t.pavement();
+                    if (pavement!=null) raceMeshes.add(physics.addRoad(pavement,15));
+                }
+                if (t.collidable) raceMeshes.add(physics.addRoad(Geometry.collision(STRUCTURES+t.x+"_"+t.z+".col.drz"),0));
+            }
+        }
+        return !hasPendingRaceTiles() && progress()>=1;
+    }
+
+    float raceProgress() { return (progress()+corridor.size()-waiting.size())/(1+corridor.size()); }
+
+    private void clearRace() {
+        for (int handle:raceMeshes) physics.removeRoad(handle);
+        raceMeshes.clear();
+        corridor.clear();
+        waiting.clear();
+    }
+
     void bind(VehiclePhysics scene) {
         if (physics==scene) return;
+        if (physics!=null) clearRace();
         for (Tile t : active) t.detach(physics);
         physics=scene;
+        objects.bind(scene);
+        if (scene==null) raceRoads(false);
         for (Tile t : active) if (t.simulated) t.attach(scene);
         for (Tile t : active) t.refreshProps();
     }
@@ -255,6 +326,34 @@ final class WorldStream implements Disposable {
         finally { request=null; }
     }
 
+    private void evict(int index) {
+        Tile t=active.remove(index);
+        visible.remove(t.geometry);
+        if (t.overlay!=null) {
+            visible.remove(t.overlay);
+            t.overlay.dispose();
+            t.overlay=null;
+        }
+        t.geometry.dispose();
+        t.geometry=null;
+        t.data.close();
+        t.data=null;
+    }
+
+    void raceRoads(boolean enabled) {
+        if (raceRoads==enabled) return;
+        // A pending decode owns the old choice of triangle ranges until it returns.
+        if (request!=null) finish().close();
+        for (int i=active.size()-1;i>=0;i--) {
+            Tile tile=active.get(i);
+            if (tile.mask==null || !tile.mask.switches) continue;
+            tile.simulate(false);
+            evict(i);
+        }
+        raceRoads=enabled;
+        current=Integer.MIN_VALUE;
+    }
+
     private void select(int x,int z,float px,float pz) {
         current=id(x,z);
         desired.clear();
@@ -278,17 +377,7 @@ final class WorldStream implements Disposable {
             Tile t=active.get(i);
             t.simulate(near(t.x-x,t.z-z));
             if (desired.contains(t)) continue;
-            active.remove(i);
-            visible.remove(t.geometry);
-            if (t.overlay!=null) {
-                visible.remove(t.overlay);
-                t.overlay.dispose();
-                t.overlay=null;
-            }
-            t.geometry.dispose();
-            t.geometry=null;
-            t.data.close();
-            t.data=null;
+            evict(i);
         }
         for (Tile t : active) t.refreshProps();
         Set<Texture> used=new HashSet<>();
@@ -343,6 +432,8 @@ final class WorldStream implements Disposable {
     }
 
     @Override public void dispose() {
+        clearRace();
+        objects.dispose();
         worker.shutdown();
         if (request!=null) finish().close();
         for (Tile tile:active) {

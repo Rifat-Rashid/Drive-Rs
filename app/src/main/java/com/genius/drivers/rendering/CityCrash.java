@@ -182,7 +182,9 @@ final class CityCrash implements Disposable {
         }
     }
 
-    void draw(PerspectiveCamera camera,VehicleState car,float dt) {
+    void draw(PerspectiveCamera camera,VehicleState car,float dt) { draw(camera,car,dt,null); }
+
+    void draw(PerspectiveCamera camera,VehicleState car,float dt,Vector3 impact) {
         float span=2*(float)Math.tan(camera.fieldOfView*.5f*MathUtils.degreesToRadians);
         right.set(camera.direction).crs(camera.up).nor();
         GL20 gl=Gdx.gl;
@@ -193,7 +195,7 @@ final class CityCrash implements Disposable {
         shader.setUniformi("u_tex",0);
         shader.setUniformi("u_glow",1);
         for (CityEmitter e:emitters) {
-            e.advance(car,dt);
+            e.advance(car,dt,impact);
             if (e.count==0) continue;
             Material mat=materials.get(e.material);
             build(camera,e,mat,span);

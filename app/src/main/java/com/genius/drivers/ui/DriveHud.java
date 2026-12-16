@@ -80,6 +80,10 @@ public final class DriveHud implements Disposable {
     }
 
     public void draw(DriveView view, SuperDriftController driver,boolean raceScreen) {
+        draw(view,driver,raceScreen,true);
+    }
+
+    public void draw(DriveView view, SuperDriftController driver,boolean raceScreen,boolean pedals) {
         Gdx.gl.glEnable(GL20.GL_BLEND);
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
         beginCanvas(Canvas.TOOLBAR);
@@ -92,6 +96,11 @@ public final class DriveHud implements Disposable {
         icon(Control.RESET,"reset",false);
         icon(Control.SETTINGS,"settings",false);
         batch.end();
+        if (pedals) drawPedals(view);
+        drawInstruments(driver,raceScreen);
+    }
+
+    private void drawPedals(DriveView view) {
         canvas(Canvas.PEDALS);
         batch.setProjectionMatrix(projection);
         batch.begin();
@@ -104,6 +113,9 @@ public final class DriveHud implements Disposable {
         icon(Control.HANDBRAKE,"hand",view.handbrake>0);
         batch.setColor(Color.WHITE);
         batch.end();
+    }
+
+    private void drawInstruments(SuperDriftController driver,boolean raceScreen) {
         Gdx.gl.glEnable(GL20.GL_BLEND);
         beginCanvas(Canvas.INSTRUMENTS);
         float dialX = width - 72, dialY = Math.max(65, height/2 - 252);

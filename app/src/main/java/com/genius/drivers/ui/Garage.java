@@ -93,7 +93,10 @@ public final class Garage implements Disposable {
     }
 
     public int performanceClass(String id) {
-        String name=stats.get(index(id)).getString("performanceClass");
+        return classIndex(stats.get(index(id)).getString("performanceClass"));
+    }
+
+    public static int classIndex(String name) {
         switch (name) {
             case "S2": return 0;
             case "S1": return 1;
