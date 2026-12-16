@@ -8,6 +8,7 @@ import com.genius.drivers.rendering.DriveRenderer;
 import com.genius.drivers.simulation.*;
 import com.genius.drivers.world.DriveView;
 import com.genius.drivers.ui.DriveHud;
+import com.genius.drivers.ui.MainMenu;
 import com.genius.drivers.ui.Garage;
 import com.genius.drivers.ui.EventMap;
 import com.genius.drivers.progression.DriftEvent;
@@ -36,6 +37,9 @@ final class DriveGame extends ApplicationAdapter {
     private PhysicsBench bench;
     private EngineAudio audio;
     private Garage garage;
+    private MainMenu home;
+    private boolean atHome;
+    private int activeCar;
     private PaintShop paint;
     private EventMap map;
     private DriftEvent event;
@@ -85,6 +89,13 @@ final class DriveGame extends ApplicationAdapter {
         event = progress.event();
         map = new EventMap(progress);
         choosing = run==null;
+        if (choosing) {
+            home=new MainMenu(progress,save);
+            activeCar=selected;
+            atHome=true;
+            home.enter();
+            Gdx.input.setCatchKey(Input.Keys.BACK,true);
+        }
         loadVehicle(selected);
         if (run!=null) log = new RunLog(config.count);
     }
@@ -160,6 +171,24 @@ final class DriveGame extends ApplicationAdapter {
         paused = false;
     }
 
+    private void returnHome() {
+        audio.pause();
+        event.abort();
+        progress.save();
+        if (!choosing) changeScene(true);
+        if (activeCar!=selected) loadVehicle(activeCar);
+        atHome=true;
+        home.enter();
+    }
+
+    private void drive() {
+        activeCar=selected;
+        save.putString("car",vehicles.get(selected).getString("id")).putInteger("mode",mode.ordinal()).flush();
+        atHome=false;
+        changeScene(false);
+        if (!progress.lowFuel()) audio.resume();
+    }
+
     @Override public void resize(int w,int h) {
         if (bench!=null) { bench.resize(w,h); return; }
         renderer.resize(w,h);
@@ -170,9 +199,26 @@ final class DriveGame extends ApplicationAdapter {
         float delta = Math.min(.1f,Gdx.graphics.getDeltaTime());
         if (!flat && !renderer.stream(scene.state().x,scene.state().z)) reset();
         view.sample();
+        boolean back=run==null && Gdx.input.isKeyJustPressed(Input.Keys.BACK);
+        if (atHome) {
+            if (back) home.back();
+            switch (home.input(delta)) {
+                case WORLD: drive(); return;
+                case GARAGE: atHome=false; return;
+                case COURSE: home.message("COURSE DATA UNAVAILABLE"); break;
+                default: break;
+            }
+            if (home.showsCar()) {
+                home.camera(renderer.camera,scene.state(),length,delta);
+                renderer.drawHome(scene.state(),command,vehicles.get(selected).getString("id"));
+            }
+            home.draw();
+            return;
+        }
         if (choosing) {
             String id=vehicles.get(selected).getString("id");
-            switch (garage.input(id)) {
+            switch (back ? garage.back() : garage.input(id)) {
+                case HOME: returnHome(); return;
                 case NEXT: loadVehicle(selected+1); break;
                 case PREVIOUS: loadVehicle(selected-1); break;
                 case MODE:
@@ -182,12 +228,12 @@ final class DriveGame extends ApplicationAdapter {
                 case BUY:
                     progress.buyCar(id);
                     break;
-                case DRIVE:
+                case SELECT:
                     if (!progress.owns(id)) break;
-                    save.putString("car",vehicles.get(selected).getString("id")).putInteger("mode",mode.ordinal()).flush();
-                    changeScene(false);
-                    if (!progress.lowFuel()) audio.resume();
-                    break;
+                    activeCar=selected;
+                    save.putString("car",id).putInteger("mode",mode.ordinal()).flush();
+                    returnHome();
+                    return;
                 default: break;
             }
             if (choosing) {
@@ -196,6 +242,10 @@ final class DriveGame extends ApplicationAdapter {
                 garage.draw(vehicles.get(selected),mode);
                 return;
             }
+        }
+        if (back && !map.visible() && !event.finished()) {
+            if (paused) { paused=false; audio.resume(); }
+            else { returnHome(); return; }
         }
         if ((!paused || map.visible() || event.finished()) && !flat) {
             EventMap.Action action=map.input(scene.state());
@@ -231,10 +281,7 @@ final class DriveGame extends ApplicationAdapter {
             }
         }
         if (run==null && !paused && tapped(DriveView.Control.HOME)) {
-            audio.pause();
-            event.abort();
-            progress.save();
-            changeScene(true);
+            returnHome();
             return;
         }
         if (progress.lowFuel()) {
@@ -332,6 +379,7 @@ final class DriveGame extends ApplicationAdapter {
         map.dispose();
         hud.dispose();
         garage.dispose();
+        if (home!=null) home.dispose();
         audio.dispose();
         effects.dispose();
         renderer.dispose();

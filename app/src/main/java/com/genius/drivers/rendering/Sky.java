@@ -17,7 +17,7 @@ final class Sky implements Disposable {
         clouds.setWrap(Texture.TextureWrap.Repeat,Texture.TextureWrap.Repeat);
         clouds.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
     }
-    void draw(Camera camera) {
+    void draw(Camera camera,MenuLight light) {
         // Draw only the pixels that the opaque scene left at the clear depth.
         Gdx.gl.glDepthFunc(GL20.GL_LEQUAL);
         Gdx.gl.glDepthMask(false);
@@ -27,6 +27,12 @@ final class Sky implements Disposable {
         shader.setUniformMatrix("u_inverse",camera.invProjectionView);
         shader.setUniformf("u_eye",camera.position);
         shader.setUniformi("u_cloud",0);
+        shader.setUniformi("u_garage",light!=null?1:0);
+        if (light!=null) {
+            shader.setUniform3fv("u_sun",light.sun,0,3);
+            shader.setUniform3fv("u_direction",light.direction,0,3);
+            shader.setUniformf("u_power",light.power);
+        }
         clouds.bind(0);
         screen.render(shader,GL20.GL_TRIANGLES);
         Gdx.gl.glDepthMask(true);

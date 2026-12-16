@@ -63,6 +63,10 @@ public final class EventMap implements Disposable {
     }
 
     public Action input(VehicleState state) {
+        if (Gdx.input.isKeyJustPressed(com.badlogic.gdx.Input.Keys.BACK)) {
+            if (open) { open=false; return Action.CLOSE; }
+            if (event.finished()) return Action.DISMISS;
+        }
         if (!open && !event.active() && !event.finished() && !event.nearby(state)) {
             for (int i=0;i<player.eventCount();i++) {
                 if (player.event(i).nearby(state)) { select(i); break; }

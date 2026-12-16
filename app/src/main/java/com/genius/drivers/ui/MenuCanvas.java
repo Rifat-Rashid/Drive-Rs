@@ -1,0 +1,170 @@
+package com.genius.drivers.ui;
+
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.graphics.Pixmap;
+import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.NinePatch;
+import com.badlogic.gdx.graphics.g2d.SpriteBatch;
+import com.badlogic.gdx.graphics.g2d.TextureRegion;
+import com.badlogic.gdx.graphics.glutils.PixmapTextureData;
+import com.badlogic.gdx.graphics.glutils.ShaderProgram;
+import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.utils.Disposable;
+import com.badlogic.gdx.utils.JsonReader;
+import com.badlogic.gdx.utils.JsonValue;
+import java.util.HashMap;
+
+/** Top-left menu coordinates. Layout and hit testing use the same authored width. */
+final class MenuCanvas implements Disposable {
+    private static final String ART="local/menu/";
+    private static final String FONTS="local/type/";
+    private final SpriteBatch batch = new SpriteBatch();
+    private final Matrix4 projection = new Matrix4();
+    private final ShaderProgram sdf = new ShaderProgram(Gdx.files.internal("shaders/type.vert"),
+                                                        Gdx.files.internal("shaders/type.frag"));
+    private final ShaderProgram card = new ShaderProgram(Gdx.files.internal("shaders/type.vert"),
+                                                        Gdx.files.internal("shaders/card.frag"));
+    private final HashMap<String,Texture> art=new HashMap<>();
+    private final HashMap<String,Face> faces=new HashMap<>();
+    private final JsonValue metrics=new JsonReader().parse(Gdx.files.internal(FONTS+"metrics.json"));
+    private final Pixmap mask = new Pixmap(76,76,Pixmap.Format.RGBA8888);
+    private final Texture rounded;
+    private final TextureRegion pixel;
+    private final NinePatch panel;
+    private float height;
+    float opacity=1;
+
+    private static final class Glyph {
+        final TextureRegion image;
+        final float bearing, ascent, advance;
+
+        Glyph(Texture atlas,float[] row,int pad) {
+            int x=(int)row[1], y=(int)row[2], w=(int)row[3], h=(int)row[4];
+            image=y<0 || w==0 || row[0]==32 ? null :
+                    new TextureRegion(atlas,x-pad,atlas.getHeight()-y-h-pad,w+2*pad,h+2*pad);
+            bearing=row[5]-pad;
+            ascent=row[6]+pad;
+            advance=row[7];
+        }
+    }
+
+    private static final class Face {
+        final Texture atlas;
+        final Glyph[] glyphs=new Glyph[256];
+        final float size,cap;
+
+        Face(String name,JsonValue data) {
+            atlas=load(FONTS+name+".png");
+            size=data.getFloat("size");
+            cap=data.getFloat("cap");
+            for(JsonValue item:data.require("glyphs")) {
+                float[] row=item.asFloatArray();
+                glyphs[(int)row[0]]=new Glyph(atlas,row,Math.min(4,data.getInt("pad")));
+            }
+        }
+
+        Glyph get(char ch) { return ch<glyphs.length && glyphs[ch]!=null ? glyphs[ch] : glyphs['?']; }
+    }
+
+    MenuCanvas() {
+        if (!card.isCompiled()) throw new IllegalStateException(card.getLog());
+        if (!sdf.isCompiled()) throw new IllegalStateException(sdf.getLog());
+        mask.setColor(Color.WHITE);
+        mask.fillCircle(38,38,37);
+        rounded=new Texture(new PixmapTextureData(mask,Pixmap.Format.RGBA8888,false,false,true));
+        rounded.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
+        panel=new NinePatch(rounded,37,37,37,37);
+        pixel=new TextureRegion(rounded,37,37,1,1);
+    }
+
+    private static Texture load(String path) {
+        Texture t=new Texture(Gdx.files.internal(path));
+        t.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
+        return t;
+    }
+
+    void begin(float w,float h) {
+        height=h;
+        opacity=1;
+        batch.setProjectionMatrix(projection.setToOrtho2D(0,0,w,h));
+        batch.begin();
+    }
+
+    void end() {
+        batch.setShader(null);
+        batch.end();
+    }
+
+    void image(String name,float x,float y,float w,float h,float tint,float alpha) {
+        batch.setShader(null);
+        batch.setColor(tint,tint,tint,opacity*alpha);
+        batch.draw(art.computeIfAbsent(name,k->load(ART+k+".png")),x,height-y-h,w,h);
+    }
+
+    void photo(String name,float x,float y,float w,float h,float tint,float top,float shade,float bottom) {
+        batch.setShader(card);
+        batch.flush();
+        card.setUniformf("u_strips",top/h,shade,1-bottom/h,.25f);
+        batch.setColor(tint,tint,tint,1);
+        batch.draw(art.computeIfAbsent(name,k->load(ART+k+".png")),x,height-y-h,w,h);
+    }
+
+    void fill(float x,float y,float w,float h,float r,float g,float b,float a) {
+        batch.setShader(null);
+        batch.setColor(r,g,b,a*opacity);
+        batch.draw(pixel,x,height-y-h,w,h);
+    }
+
+    void shade(float x,float y,float w,float h,float a) { fill(x,y,w,h,0,0,0,a); }
+
+    void panel(float x,float y,float w,float h,float a) {
+        batch.setShader(null);
+        batch.setColor(0,0,0,a*opacity);
+        panel.draw(batch,x,height-y-h,w,h);
+    }
+
+    void text(String face,String value,float x,float centerY,float size,boolean centered,float alpha) {
+        text(face,value,x,centerY,size,centered,alpha,1,1,1);
+    }
+
+    void text(String name,String value,float x,float centerY,float size,boolean centered,
+              float alpha,float r,float g,float b) {
+        text(name,value,x,centerY,size,centered,alpha,r,g,b,1);
+    }
+
+    void text(String name,String value,float x,float centerY,float size,boolean centered,
+              float alpha,float r,float g,float b,float stretch) {
+        Face face=faces.computeIfAbsent(name,k->new Face(k,metrics.require(k)));
+        float scale=size/face.size, sx=scale*stretch;
+        if (centered) {
+            float length=0;
+            for(int i=0;i<value.length();i++) length+=face.get(value.charAt(i)).advance;
+            x-=length*sx*.5f;
+        }
+        batch.setShader(sdf);
+        batch.flush();
+        boolean bold="heading".equals(name) || "italic".equals(name) || "wide".equals(name);
+        sdf.setUniformf("u_weight",bold?.09375f:.025f);
+        batch.setColor(r,g,b,alpha*opacity);
+        float baseline=height-centerY-face.cap*scale*.5f;
+        for(int i=0;i<value.length();i++) {
+            Glyph c=face.get(value.charAt(i));
+            if (c.image!=null) {
+                float h=c.image.getRegionHeight()*scale;
+                batch.draw(c.image,x+c.bearing*sx,baseline+c.ascent*scale-h,c.image.getRegionWidth()*sx,h);
+            }
+            x+=c.advance*sx;
+        }
+    }
+
+    @Override public void dispose() {
+        batch.dispose();
+        card.dispose();
+        sdf.dispose();
+        rounded.dispose();
+        mask.dispose();
+        for(Texture t:art.values()) t.dispose();
+        for(Face f:faces.values()) f.atlas.dispose();
+    }
+}

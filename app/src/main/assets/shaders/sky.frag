@@ -2,6 +2,9 @@
 precision highp float;
 in vec3 direction;
 uniform sampler2D u_cloud;
+uniform bool u_garage;
+uniform vec3 u_sun, u_direction;
+uniform float u_power;
 out vec4 result;
 void main() {
     vec3 d = normalize(direction);
@@ -12,5 +15,13 @@ void main() {
     float amount = smoothstep(1.-.412909-.1145,1.-.412909+.1145,field)*.819967;
     sky = mix(sky, vec3(.843137,.866667,.905882),amount);
     sky = mix(vec3(.77,.84,.89),sky,smoothstep(-.055,.13,d.y));
+    if (u_garage) {
+        // Horizon and upper sky sampled at the hangar entrance.
+        sky = mix(vec3(.82,.78,.76),vec3(.81,.86,.88),smoothstep(0.,.14,d.y));
+        sky = mix(sky,vec3(.52,.66,.72),smoothstep(.14,.47,d.y));
+        sky = mix(sky,vec3(.86,.87,.89),amount);
+        sky *= min(1.,u_power);
+        sky += u_sun*u_power*pow(max(0.,dot(d,u_direction)),96.);
+    }
     result = vec4(sky,1.);
 }

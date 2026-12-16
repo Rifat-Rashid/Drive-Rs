@@ -4,13 +4,15 @@ in vec2 tex;
 in vec3 normal;
 in vec3 ray;
 in vec4 tint;
-uniform sampler2D u_tex;
+uniform sampler2D u_tex, u_floor;
 uniform highp samplerCube u_environment;
 uniform vec3 u_eye;
 uniform vec2 u_origin;
 uniform vec4 u_scale;
 uniform sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
 uniform bool u_garage;
+uniform vec3 u_roof, u_wall, u_floorLight;
+uniform float u_ambient, u_reflect;
 uniform int u_mode;
 uniform int u_paint;
 uniform vec3 u_base;
@@ -53,17 +55,32 @@ void main() {
     vec4 albedo = ground ? sampleColor : sampleColor * tint;
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
     vec3 n = normalize(normal);
+    bool floorSurface = (u_mode & 64)!=0;
+    vec4 wet;
+    if (floorSurface) {
+        wet = texture(u_floor,tex);
+        vec2 xy = wet.rg*2.-1.;
+        vec3 dpdx = -dFdx(ray), dpdy = -dFdy(ray);
+        vec2 dtx = dFdx(tex), dty = dFdy(tex);
+        vec3 axisX = cross(dpdy,n), axisY = cross(n,dpdx);
+        vec3 tangent = normalize(axisX*dtx.x+axisY*dty.x);
+        vec3 bitangent = normalize(axisX*dtx.y+axisY*dty.y);
+        n = normalize(n*sqrt(max(0.,1.-dot(xy,xy))) + tangent*xy.x + bitangent*xy.y);
+    }
     vec3 v = normalize(ray);
     vec3 sun = normalize(vec3(0.,.9135,-.4067));
     float direct = max(0.,dot(n,sun));
-    vec3 skyLight = u_garage ? vec3(.707547) : vec3(.212,.227,.259);
-    vec3 ambient = mix(vec3(.114,.125,.133),n.y>0. ? skyLight : vec3(.047,.043,.035),abs(n.y));
-    vec3 light = ambient * (u_garage ? 1. : .77)
-        + (u_garage ? vec3(1.,.95686,.83922) : vec3(.764706)) * 1.23 * direct;
+    vec3 ambient = mix(vec3(.114,.125,.133),n.y>0. ? vec3(.212,.227,.259) : vec3(.047,.043,.035),abs(n.y));
+    vec3 light = ambient * .77 + vec3(.764706) * 1.23 * direct;
+    if (u_garage) {
+        // Inside the hangar, the roof occludes the directional light.
+        vec3 irradiance = mix(u_wall, n.y>0. ? u_roof : u_floorLight, abs(n.y));
+        light = linearRGB(irradiance) * u_ambient;
+    }
     vec3 lit = displayRGB(linearRGB(albedo.rgb) * light);
     vec3 diffuse = linearRGB(albedo.rgb);
     bool painted = (u_mode & 4)!=0 && u_paint!=0;
-    float gloss = 1.;
+    float gloss = floorSurface ? wet.a : 1.;
     if (painted) {
         vec3 base = linearRGB(sampleColor.rgb) * linearRGB(u_base);
         gloss = u_finish.x;
@@ -76,21 +93,21 @@ void main() {
         lit = displayRGB(base * light);
     }
     float alpha = 1.;
-    if ((u_mode & 6) != 0) {
+    if ((u_mode & 6) != 0 || floorSurface) {
         float edge = pow(1.-clamp(dot(n,v),0.,1.),4.);
         float roughness = 1.-gloss;
         float lod = roughness * (1.7-.7*roughness)*6.;
-        vec3 env = textureLod(u_environment,reflect(-v,n),lod).rgb * (u_garage ? 1. : .787);
+        vec3 env = textureLod(u_environment,reflect(-v,n),lod).rgb * (u_garage ? u_reflect : .787);
         if ((u_mode & 2) != 0) {
             lit = mix(vec3(.04,.065,.08),displayRGB(env),.28+.47*edge);
-            alpha = (u_mode & 16)!=0 && u_garage ? .27843 : .78;
+            alpha = u_garage ? ((u_mode & 16)!=0 ? .27843 : tint.a) : .78;
         } else {
-            float metal = painted ? u_finish.z : 0.;
+            float metal = painted ? u_finish.z : floorSurface ? wet.b : 0.;
             float k = .96 * (1.-metal);
             vec3 f0 = mix(vec3(.04),diffuse,metal);
             float grazing = clamp(1.+gloss-k,0.,1.);
             vec3 indirect = env * mix(f0,vec3(grazing),edge);
-            float glint = pow(max(0.,dot(n,normalize(v+sun))),96.);
+            float glint = u_garage ? 0. : pow(max(0.,dot(n,normalize(v+sun))),96.);
             lit = displayRGB(diffuse * light * k + indirect + f0 * glint);
         }
     }

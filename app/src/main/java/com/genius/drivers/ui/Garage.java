@@ -12,7 +12,7 @@ import com.genius.drivers.progression.PlayerProgress;
 import com.genius.drivers.simulation.SuperDriftController.Mode;
 
 public final class Garage implements Disposable {
-    public enum Action { NONE, PREVIOUS, NEXT, MODE, DRIVE, BUY }
+    public enum Action { NONE, PREVIOUS, NEXT, MODE, SELECT, BUY, HOME }
     private final ShapeRenderer ui = new ShapeRenderer();
     private final SpriteBatch batch = new SpriteBatch();
     private final BitmapFont font = new BitmapFont();
@@ -31,6 +31,13 @@ public final class Garage implements Disposable {
         this.player=player;
         this.paint=paint;
         font.getRegion().getTexture().setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+    }
+
+    public Action back() {
+        if (confirm) confirm=false;
+        else if (paint.open) paint.close();
+        else return Action.HOME;
+        return Action.NONE;
     }
 
     public Action input(String id) {
@@ -54,6 +61,7 @@ public final class Garage implements Disposable {
             }
             return Action.NONE;
         }
+        if (y<.16f && x<.18f) return Action.HOME;
         if (y>.84f && Math.abs(x-.5f)<.09f) {
             if (paint.editable() && player.owns(id)) paint.open=true;
             return Action.NONE;
@@ -61,7 +69,7 @@ public final class Garage implements Disposable {
         if (y<.23f && Math.abs(x-.31f)<.064f) return Action.PREVIOUS;
         if (y<.23f && Math.abs(x-.69f)<.064f) return Action.NEXT;
         if (y>.84f && x*width>=width-245) {
-            if (player.owns(id)) return Action.DRIVE;
+            if (player.owns(id)) return Action.SELECT;
             confirm=player.canBuy(id);
             return Action.NONE;
         }
@@ -145,7 +153,7 @@ public final class Garage implements Disposable {
         ui.end();
         batch.setProjectionMatrix(projection);
         batch.begin();
-        label("GARAGE",38,677,21,white,Align.left);
+        label(paint.open?"GARAGE":"<   HOME",38,677,21,white,Align.left);
         label(car.getString("name").toUpperCase(java.util.Locale.ROOT),width/2,694,28,white,Align.center);
         label(owned?"OWNED":price,width/2,646,15,cyan,Align.center);
         if (confirm) {
@@ -178,7 +186,7 @@ public final class Garage implements Disposable {
         label(new String[]{"FWD","RWD","AWD"}[car.get("controller").getInt("driveTrain")],width-24,407,17,white,Align.right);
         label("PHYSICS MODE",38,90,15,cyan,Align.left);
         label(new String[]{"SIMCADE","SIM","PRO SIM"}[mode.ordinal()]+"   >",38,56,23,white,Align.left);
-        if (owned) label("DRIVE",width-212,72,24,white,Align.left);
+        if (owned) label("SELECT",width-225,72,21,white,Align.left);
         else label(canBuy?"BUY":"LOCKED",width-140,71,20,white,Align.center);
         batch.end();
     }
