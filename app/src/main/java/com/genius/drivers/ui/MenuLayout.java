@@ -5,7 +5,7 @@ final class MenuLayout {
     static final int WIDTH=2400, CARD_STEP=204, CARD_HEIGHT=192, START=96;
     static final int PANEL_X=733, PANEL_WIDTH=1600, PANEL_HEIGHT=970;
     static final int ITEM_WIDTH=320, ITEM_HEIGHT=256, ITEM_STEP_X=352, ITEM_STEP_Y=288;
-    static final int CLOSE=-2, DAILY=6, NONE=-1;
+    static final int CLOSE=-2, DAILY=6, OPTIONS=7, NONE=-1;
 
     private MenuLayout() {}
 
@@ -17,6 +17,7 @@ final class MenuLayout {
 
     static int hit(float x,float y,float height,float scroll,int items) {
         if (x<0 || y<0 || x>=WIDTH || y>=height) return NONE;
+        if (items==0 && x>=1624 && x<1948 && y<106) return OPTIONS;
         if (items>0) {
             float px=x-PANEL_X, py=y-panelY(height);
             if (px>=1488 && px<1584 && py>=16 && py<112) return CLOSE;

@@ -21,27 +21,28 @@ public final class MainActivity extends AndroidApplication {
         configuration.r = configuration.g = configuration.b = configuration.a = 8;
         boolean debug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         String test = debug ? getIntent().getStringExtra("run") : null;
-        initialize(new DriveGame(test), configuration);
-        if (debug) requestTestRate(getIntent().getIntExtra("refresh",0));
+        FrameRate refresh=new FrameRate(supportsHighRate(),this::requestRate);
+        initialize(new DriveGame(test,refresh), configuration);
     }
 
-    /** Opt in for frame timing runs. Leave the system policy and physical resolution intact. */
     @SuppressWarnings("deprecation")
-    private void requestTestRate(int ceiling) {
-        if (ceiling<=0) return;
+    private boolean supportsHighRate() {
         Display display=getWindowManager().getDefaultDisplay();
         Display.Mode current=display.getMode();
-        float best=0;
         for (Display.Mode candidate:display.getSupportedModes()) {
-            if (candidate.getPhysicalWidth()!=current.getPhysicalWidth()
-                    || candidate.getPhysicalHeight()!=current.getPhysicalHeight()) continue;
-            float hz=candidate.getRefreshRate();
-            if (hz<=ceiling+.01f && hz>best) best=hz;
+            if (candidate.getPhysicalWidth()==current.getPhysicalWidth()
+                    && candidate.getPhysicalHeight()==current.getPhysicalHeight()
+                    && candidate.getRefreshRate()>=119.5f) return true;
         }
-        if (best>0) {
+        return false;
+    }
+
+    private void requestRate(int fps) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
             WindowManager.LayoutParams params=getWindow().getAttributes();
-            params.preferredRefreshRate=best;
+            params.preferredRefreshRate=fps;
             getWindow().setAttributes(params);
-        }
+        });
     }
 }

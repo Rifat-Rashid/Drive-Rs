@@ -77,64 +77,42 @@ public final class DriveHud implements Disposable {
                 && Math.abs(y - h/2 + REFUEL_OFFSET * scale) < REFUEL_HEIGHT * scale/2;
     }
 
-    public void draw(DriveView view, SuperDriftController driver, boolean paused) {
+    public void draw(DriveView view, SuperDriftController driver) {
         Gdx.gl.glEnable(GL20.GL_BLEND);
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
-        if (!paused) {
-            beginCanvas(Canvas.TOOLBAR);
-            strip(0,52,291,60,PANEL);
-            shapes.end();
-            batch.setProjectionMatrix(projection);
-            batch.begin();
-            icon(Control.PAUSE,"pause",false);
-            icon(Control.HOME,"home",false);
-            icon(Control.RESET,"reset",false);
-            icon(Control.SETTINGS,"settings",false);
-            batch.end();
-            canvas(Canvas.PEDALS);
-            batch.setProjectionMatrix(projection);
-            batch.begin();
-            if (!view.tilt) {
-                icon(Control.LEFT,"turn",view.steer<0);
-                icon(Control.RIGHT,"turn",view.steer>0);
-            }
-            icon(Control.THROTTLE,"gas",view.throttle>0);
-            icon(Control.BRAKE,"brake",view.brake>0);
-            icon(Control.HANDBRAKE,"hand",view.handbrake>0);
-            batch.setColor(Color.WHITE);
-            batch.end();
-        }
-        Gdx.gl.glEnable(GL20.GL_BLEND);
-        beginCanvas(Canvas.INSTRUMENTS);
-        float dialX = width - 72, dialY = Math.max(65, height/2 - 252);
-        if (paused) {
-            shapes.setColor(.02f, .035f, .05f, .65f);
-            shapes.rect(0, 0, width, height);
-            shapes.setColor(PANEL);
-            shapes.rect(width/2-264,height/2-148,528,304);
-            shapes.setColor(.1f,.26f,.33f,1);
-            shapes.rect(width/2-230,height/2+5,460,55);
-            shapes.rect(width/2-230,height/2-60,460,55);
-        } else {
-            shapes.setColor(.02f,.04f,.06f,.34f);
-            shapes.circle(dialX,dialY,64,64);
-            if (progress != null) drawProgressPanels();
-        }
+        beginCanvas(Canvas.TOOLBAR);
+        strip(0,52,291,60,PANEL);
         shapes.end();
         batch.setProjectionMatrix(projection);
         batch.begin();
-        if (paused) {
-            text("PAUSED",width/2,height/2+105,27,WHITE);
-            text("STEERING",width/2-121,height/2+32,16,SILVER);
-            text(view.tilt?"TILT":"ARROWS",width/2+130,height/2+32,18,view.hasTilt()?CYAN:WHITE);
-            text("SPEED",width/2-121,height/2-32,16,SILVER);
-            text(metric?"KM/H":"MPH",width/2+130,height/2-32,18,CYAN);
-            batch.draw(icons.get("play"),width/2-82,height/2-116,22,24);
-            text("RESUME",width/2+20,height/2-105,19,WHITE);
-        } else {
-            readout(dialX, dialY, driver);
-            if (progress != null) drawProgressText(driver);
+        icon(Control.PAUSE,"pause",false);
+        icon(Control.HOME,"home",false);
+        icon(Control.RESET,"reset",false);
+        icon(Control.SETTINGS,"settings",false);
+        batch.end();
+        canvas(Canvas.PEDALS);
+        batch.setProjectionMatrix(projection);
+        batch.begin();
+        if (!view.tilt) {
+            icon(Control.LEFT,"turn",view.steer<0);
+            icon(Control.RIGHT,"turn",view.steer>0);
         }
+        icon(Control.THROTTLE,"gas",view.throttle>0);
+        icon(Control.BRAKE,"brake",view.brake>0);
+        icon(Control.HANDBRAKE,"hand",view.handbrake>0);
+        batch.setColor(Color.WHITE);
+        batch.end();
+        Gdx.gl.glEnable(GL20.GL_BLEND);
+        beginCanvas(Canvas.INSTRUMENTS);
+        float dialX = width - 72, dialY = Math.max(65, height/2 - 252);
+        shapes.setColor(.02f,.04f,.06f,.34f);
+        shapes.circle(dialX,dialY,64,64);
+        if (progress != null) drawProgressPanels();
+        shapes.end();
+        batch.setProjectionMatrix(projection);
+        batch.begin();
+        readout(dialX, dialY, driver);
+        if (progress != null) drawProgressText(driver);
         batch.end();
     }
 
@@ -202,15 +180,6 @@ public final class DriveHud implements Disposable {
         } else if (driver.driftScore() >= 100) {
             text(label("DRIFT ").append((int) driver.driftScore()), width/2, height - 120, 25, GEAR);
         }
-    }
-
-    public boolean settingTapped(DriveView view) {
-        float w=Gdx.graphics.getWidth(), h=Gdx.graphics.getHeight(), scale=Canvas.INSTRUMENTS.scale(w,h);
-        float x=(Gdx.input.getX()-w/2)/scale, y=(Gdx.input.getY()-h/2)/scale;
-        if (Math.abs(x)>230 || Math.abs(y)>60 || Math.abs(y)<5) return false;
-        if (y>0) metric=!metric;
-        else if (view.hasTilt()) view.tilt=!view.tilt;
-        return true;
     }
 
     private void canvas(Canvas canvas) {

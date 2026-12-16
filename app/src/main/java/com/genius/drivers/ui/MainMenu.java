@@ -13,7 +13,7 @@ import com.genius.drivers.progression.PlayerProgress;
 
 /** Hangar, scene selector and the offline portions of the account panels. */
 public final class MainMenu implements Disposable {
-    public enum Action { NONE, WORLD, GARAGE, COURSE }
+    public enum Action { NONE, WORLD, GARAGE, COURSE, OPTIONS }
     private enum Page { HOME, TRACKS, EVENTS, STORE, CREDITS, DAILY }
     private final MenuCanvas ui=new MenuCanvas();
     private final HomeCamera orbit=new HomeCamera();
@@ -130,6 +130,7 @@ public final class MainMenu implements Disposable {
             case 3: open(Page.STORE); break;
             case 4: return Action.GARAGE;
             case 5: open(Page.CREDITS); break;
+            case MenuLayout.OPTIONS: return Action.OPTIONS;
             case MenuLayout.DAILY: rewards.refresh(); open(Page.DAILY); break;
             default: break;
         }
@@ -181,6 +182,10 @@ public final class MainMenu implements Disposable {
         ui.text("title","CR: "+player.credits(),535,59,36,false,.86f);
         ui.text("title",Integer.toString(player.tickets()),965,59,36,false,.86f);
         ui.text("title",Integer.toString(player.gold()),1105,59,36,false,.86f);
+        if (page==Page.HOME) {
+            ui.fill(1640,34,292,50,.025f,.37f,.48f,.93f);
+            ui.text("title","OPTIONS",1786,59,34,true,.98f);
+        }
         level(2011,57);
     }
 

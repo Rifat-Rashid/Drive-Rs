@@ -8,6 +8,7 @@ import com.genius.drivers.rendering.DriveRenderer;
 import com.genius.drivers.simulation.*;
 import com.genius.drivers.world.DriveView;
 import com.genius.drivers.ui.DriveHud;
+import com.genius.drivers.ui.OptionsMenu;
 import com.genius.drivers.ui.MainMenu;
 import com.genius.drivers.ui.Garage;
 import com.genius.drivers.ui.EventMap;
@@ -30,6 +31,9 @@ final class DriveGame extends ApplicationAdapter {
     private VehicleConfig config;
     private DriveRenderer renderer;
     private DriveHud hud;
+    private final FrameRate refresh;
+    private OptionsMenu options;
+    private boolean homeOptions;
     private SurfaceSystem effects;
     private RunLog log;
     private float[] spawn;
@@ -58,7 +62,10 @@ final class DriveGame extends ApplicationAdapter {
     private TrafficSystem traffic;
     private boolean trafficEnabled;
 
-    DriveGame(String run) { this.run=run; }
+    DriveGame(String run,FrameRate refresh) {
+        this.run=run;
+        this.refresh=refresh;
+    }
 
     @Override public void create() {
         if (!Gdx.graphics.isGL30Available()) throw new IllegalStateException("OpenGL ES 3.0 is required");
@@ -89,6 +96,8 @@ final class DriveGame extends ApplicationAdapter {
         hud.setProgress(progress);
         view.tilt=view.hasTilt() && run==null && save.getBoolean("tilt",false);
         hud.metric=run==null && save.getBoolean("metric",false);
+        refresh.select(run==null ? save.getInteger("fps",60) : 60);
+        options=new OptionsMenu(refresh,view,hud,run==null?save:null);
         paint = new PaintShop(save,progress);
         if (run==null) {
             music=new MenuMusic(save);
@@ -247,18 +256,24 @@ final class DriveGame extends ApplicationAdapter {
         view.sample();
         boolean back=run==null && Gdx.input.isKeyJustPressed(Input.Keys.BACK);
         if (atHome) {
-            if (back) home.back();
-            switch (home.input(delta)) {
-                case WORLD: drive(); return;
-                case GARAGE: music.enter(true); garage.enter(); atHome=false; return;
-                case COURSE: selectCourse(); return;
-                default: break;
+            if (homeOptions) {
+                if (back || options.closeRequested()) homeOptions=false;
+            } else {
+                if (back) home.back();
+                switch (home.input(delta)) {
+                    case OPTIONS: homeOptions=true; break;
+                    case WORLD: drive(); return;
+                    case GARAGE: music.enter(true); garage.enter(); atHome=false; return;
+                    case COURSE: selectCourse(); return;
+                    default: break;
+                }
             }
             if (home.showsCar()) {
                 home.camera(renderer.camera,scene.state(),length,delta);
                 renderer.drawHome(scene.state(),command,vehicles.get(selected).getString("id"));
             }
             home.draw();
+            if (homeOptions) options.draw(false);
             return;
         }
         if (choosing) {
@@ -373,16 +388,12 @@ final class DriveGame extends ApplicationAdapter {
             } else {
                 renderer.draw(scene.state(),command,driver.brake(),trafficEnabled);
                 effects.draw(renderer.camera);
-                hud.draw(view,driver,false);
+                hud.draw(view,driver);
                 return;
             }
         }
         if (paused) {
-            if (Gdx.input.justTouched()) {
-                if (hud.settingTapped(view)) {
-                    if (run==null) save.putBoolean("tilt",view.tilt).putBoolean("metric",hud.metric).flush();
-                } else { paused=false; audio.resume(); }
-            }
+            if (options.closeRequested()) { paused=false; audio.resume(); }
         } else if (view.pausePressed || tapped(DriveView.Control.SETTINGS)) { paused=true; audio.pause(); }
         else if (view.resetPressed) {
             if (circuit!=null) recoverCircuit(false);
@@ -408,7 +419,8 @@ final class DriveGame extends ApplicationAdapter {
         renderer.draw(scene.state(), command, driver.brake(),trafficEnabled);
         if (circuit!=null) circuit.drawMarkers(renderer.camera,paused?0:delta);
         effects.draw(renderer.camera);
-        hud.draw(view,driver,paused);
+        if (paused) options.draw(true);
+        else hud.draw(view,driver);
         if (circuit!=null && !paused) circuit.hud.draw(circuit.race,circuit.mode);
         else if (!flat && !paused) map.draw(scene.state());
         if (log!=null) log.frame(step);
@@ -491,6 +503,7 @@ final class DriveGame extends ApplicationAdapter {
         if (log!=null) log.dispose();
         progress.save();
         map.dispose();
+        options.dispose();
         hud.dispose();
         if (garage!=null) garage.dispose();
         if (music!=null) music.dispose();
