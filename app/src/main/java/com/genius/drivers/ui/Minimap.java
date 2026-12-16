@@ -14,7 +14,7 @@ import com.genius.drivers.progression.PlayerProgress;
 
 /** Single-quad moving map. Only the active route needs a dynamically generated texture. */
 final class Minimap implements Disposable {
-    private final MinimapProjection view=new MinimapProjection();
+    final MinimapProjection view=new MinimapProjection();
     private Texture roads, route;
     private ShaderProgram shader;
     private DriftEvent course;

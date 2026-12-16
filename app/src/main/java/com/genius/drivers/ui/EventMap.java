@@ -1,6 +1,7 @@
 package com.genius.drivers.ui;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.InputAdapter;
 import com.badlogic.gdx.graphics.*;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
@@ -13,7 +14,7 @@ import com.genius.drivers.progression.DriftEvent;
 import com.genius.drivers.progression.PlayerProgress;
 
 /** World map, route preview, drive-up entry and current event display. */
-public final class EventMap implements Disposable {
+public final class EventMap extends InputAdapter implements Disposable {
     public enum Action { NONE, MAP, TRAVEL, ENTER, DISMISS, CLOSE }
     private final ShapeRenderer ui = new ShapeRenderer();
     private final SpriteBatch batch = new SpriteBatch();
@@ -30,6 +31,14 @@ public final class EventMap implements Disposable {
     private Texture map;
     private float width, left, mapWidth, mapHeight, bottom;
     private boolean open;
+    private int tapX,tapY;
+
+    // Pointer zero may already be holding a pedal when a second finger taps the map.
+    @Override public boolean touchDown(int x,int y,int pointer,int button) {
+        tapX=x;
+        tapY=y;
+        return false;
+    }
 
     public EventMap(PlayerProgress player) {
         this.player=player;
@@ -62,7 +71,13 @@ public final class EventMap implements Disposable {
         if (player.selectEvent(i)) event=player.event();
     }
 
-    public Action input(VehicleState state) {
+    private boolean mapAvailable() { return !event.active() && !player.lowFuel(); }
+
+    static boolean mapHit(boolean showMinimap,MinimapProjection dial,float px,float py,float width) {
+        return showMinimap ? dial.hit(px,py,width) : px>width-151 && py>644;
+    }
+
+    public Action input(VehicleState state, boolean showMinimap) {
         if (Gdx.input.isKeyJustPressed(com.badlogic.gdx.Input.Keys.BACK)) {
             if (open) { open=false; return Action.CLOSE; }
             if (event.finished()) return Action.DISMISS;
@@ -74,8 +89,8 @@ public final class EventMap implements Disposable {
         }
         if (!Gdx.input.justTouched()) return Action.NONE;
         layout();
-        float px=Gdx.input.getX()*width/Gdx.graphics.getWidth();
-        float py=720-Gdx.input.getY()*720f/Gdx.graphics.getHeight();
+        float px=tapX*width/Gdx.graphics.getWidth();
+        float py=720-tapY*720f/Gdx.graphics.getHeight();
         if (open) {
             if (px>width-300 && py>592) { open=false; return Action.CLOSE; }
             boolean button=px>=width-302 && px<width-18 && py>44 && py<120;
@@ -95,7 +110,7 @@ public final class EventMap implements Disposable {
             if (Math.abs(px-width*.5)<150 && py>180 && py<250) return Action.DISMISS;
             return Action.NONE;
         }
-        if (!event.active() && px>width-151 && py>644 && !player.lowFuel()) {
+        if (mapAvailable() && mapHit(showMinimap,minimap.view,px,py,width)) {
             open=true;
             return Action.MAP;
         }
@@ -164,7 +179,7 @@ public final class EventMap implements Disposable {
             ui.setColor(cyan);
             ui.rect(center-150,180,300,70);
         } else {
-            if (!event.active() && !player.lowFuel()) panel(width-151,653,151,67);
+            if (!showMinimap && mapAvailable()) panel(width-151,653,151,67);
             if (near || event.active()) panel(center-230,605,460,115);
         }
         ui.end();
@@ -195,7 +210,7 @@ public final class EventMap implements Disposable {
             label("+"+event.creditsWon()+" CR      +"+event.xpWon()+" XP",center,366,23,gold);
             label("CONTINUE",center,228,20,panel);
         } else {
-            if (!event.active() && !player.lowFuel()) label("MAP",width-75,698,19,cyan);
+            if (!showMinimap && mapAvailable()) label("MAP",width-75,698,19,cyan);
             if (near || event.active()) {
                 label(event.name(),center,698,20,Color.WHITE);
                 String line;

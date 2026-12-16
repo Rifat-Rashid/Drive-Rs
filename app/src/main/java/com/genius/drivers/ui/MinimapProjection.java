@@ -13,7 +13,7 @@ final class MinimapProjection {
     static float u(float worldX) { return (worldX+4736)/WIDTH; }
     static float v(float worldZ) { return (4160-worldZ)/HEIGHT; }
 
-    void update(float width,VehicleState state) {
+    private void layout(float width) {
         // Make room below the steering cluster even on extra-wide phones.
         DriveView.Control key=DriveView.Control.RIGHT;
         float pedals=key.canvas().scale(width,720);
@@ -21,6 +21,17 @@ final class MinimapProjection {
         scale=Math.max(0,Math.min(Math.min(1,width/1120),gap/(2*EXTENT+10)));
         x=(EXTENT+10)*scale;
         y=(EXTENT+5)*scale;
+    }
+
+    /** Hit the circular dial including its rim and north tab, never its square corners. */
+    boolean hit(float px,float py,float width) {
+        layout(width);
+        float dx=px-x,dy=py-y,r=(RADIUS+11)*scale;
+        return r>0 && dx*dx+dy*dy<=r*r;
+    }
+
+    void update(float width,VehicleState state) {
+        layout(width);
         // The original overhead camera looks down at a horizontal plane at Y=5.
         range=Math.max(300,(state.y+720-5)*.57735027f);
         float dx=2*(state.qx*state.qz+state.qw*state.qy);

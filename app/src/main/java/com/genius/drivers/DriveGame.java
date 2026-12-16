@@ -94,7 +94,6 @@ final class DriveGame extends ApplicationAdapter {
         }
         traffic = run==null ? new TrafficSystem() : new TrafficSystem(Integer.MAX_VALUE, new java.util.Random(176));
         renderer = new DriveRenderer(traffic);
-        Gdx.input.setInputProcessor(view);
         hud = new DriveHud();
         hud.setProgress(progress);
         view.tilt=view.hasTilt() && run==null && save.getBoolean("tilt",false);
@@ -111,6 +110,7 @@ final class DriveGame extends ApplicationAdapter {
         }
         event = progress.event();
         map = new EventMap(progress);
+        Gdx.input.setInputProcessor(new InputMultiplexer(map,view));
         choosing = run==null;
         if (choosing) {
             home=new MainMenu(progress,save);
@@ -429,7 +429,7 @@ final class DriveGame extends ApplicationAdapter {
             else { returnHome(); return; }
         }
         if (city==null && circuit==null && (!paused || map.visible() || event.finished()) && !flat) {
-            EventMap.Action action=map.input(scene.state());
+            EventMap.Action action=map.input(scene.state(),options.minimapEnabled());
             event=progress.event();
             switch (action) {
                 case MAP: audio.pause(); break;
