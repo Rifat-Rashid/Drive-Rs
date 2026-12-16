@@ -4,7 +4,7 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 
-/** Day cycle and lighting of the home hangar. Colors are in the source gradient's RGB space. */
+/** Day cycle and scene lighting. Colors are in the source gradient's RGB space. */
 public final class MenuLight {
     public final float[] sky = new float[3], equator = new float[3], ground = new float[3];
     public final float[] sun = new float[3], direction = new float[3];
@@ -79,7 +79,7 @@ public final class MenuLight {
         direction[2] = (float)(axisCos*forward-axisSin*x);
     }
 
-    private void color(float[] keys, float[] target, float scale) {
+    void color(float[] keys, float[] target, float scale) {
         float t = time*65535f;
         int b = 4;
         while (b+4<keys.length && keys[b]<t) b += 4;

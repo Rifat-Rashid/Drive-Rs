@@ -81,11 +81,15 @@ public final class DriveView extends InputAdapter {
     private float distance, height, extraDistance, rotationRate;
 
     public DriveView() {
-        setVehicleSize(4.018649f, 1.275121f);
+        setVehicleSize(4.018649f, 1.592938f);
     }
 
-    /** Local bounds of the vehicle with its wheels installed, in metres. */
     public void setVehicleSize(float length, float bodyHeight) {
+        setVehicleSize(length,bodyHeight,0,0);
+    }
+
+    /** Combined renderer bounds at identity rotation, in metres. */
+    public void setVehicleSize(float length,float bodyHeight,float overrideDistance,float overrideHeight) {
         float back = 4.5f, up = 1.5f;
         if (bodyHeight > 2.4f || length > 6) {
             back = length * 1.5f;
@@ -99,6 +103,10 @@ public final class DriveView extends InputAdapter {
         } else if (bodyHeight >= 1.8f) {
             back = length * 1.33f;
             up = bodyHeight * 1.33f;
+        }
+        if (overrideDistance>1) {
+            back=overrideDistance;
+            if (overrideHeight>.1f) up=overrideHeight;
         }
         distance = (back - .2f) * .847f;
         height = up * .691f;

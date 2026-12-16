@@ -408,6 +408,65 @@ static void testWallEntries(Values config) {
     }
 }
 
+static void testFlags(const Values& config) {
+    // This chassis has a layer-12 child shape. The front of the Z-axis
+    // trigger reaches a flag before the solid chassis does.
+    constexpr float body[] = {1, 12, 0, 0, 0, 1.6f, .7f, 3.8f};
+    constexpr float trigger[] = {0, 0, 0, 1, 6};
+    constexpr float sites[] = {0, 0, 0, 0, 40, 1, 20, 90};
+    Vehicle car(config.data(), config.size(), body, 8);
+    const auto input = coast(config);
+    Values state(stateCapacity(car.wheels()));
+    auto step = [&](int ticks, float mph) {
+        for (int i = 0; i < ticks; ++i) {
+            car.setCommand(input.data());
+            car.advance(mph);
+        }
+        car.snapshot(state.data());
+        return car.flagPoses(16);
+    };
+    auto ray = [&] { return car.linecastDistance(0, 3, -5, 0, 3, 5, 1u << 19); };
+    car.reset(0, 3, -2.5f, 0);
+    check(std::isnan(ray()), "Unexpected flag outside event");
+    car.addFlags(sites, 8, trigger, 5, 10);
+    const auto* poses = car.flagPoses(16);
+    check(poses[7] == 1 && poses[8] == 40 && poses[9] == 1 && poses[10] == 20 &&
+          std::fabs(poses[12] - .70710678f) < .00001f && poses[15] == 1, "Flag placement");
+    check(std::fabs(ray() - (5 + .0058292765f - .125f)) < .001f, "Flag geometry");
+    check(step(3, 15)[1] == 0 && step(3, 16)[1] == 0, "Flag triggered at threshold or on stay");
+    check(state[impactOffset(car.wheels())] == 0, "Flag sensor caused a solid impact");
+    car.reset(10, 3, -2.5f, 0);
+    step(1, 0);
+    car.reset(0, 3, -2.5f, 0);
+    step(1, 15.01f);
+    car.reset(10, 3, -2.5f, 0);
+    poses = step(10, 0);
+    check(poses[1] < -.04f && poses[9] == 1, "Flag trigger did not release one body");
+    // Re-enter the capsule while the flag is already falling. Keep the
+    // velocity and restart the expiry interval at the second enter.
+    car.reset(0, 3, -2.5f, 0);
+    float y = poses[1];
+    check(step(1, 16)[1] < y - .009f, "Second trigger reset momentum");
+    car.reset(10, 3, -2.5f, 0);
+    check(step(1279, 0)[7] == 1, "Flag expired early");
+    poses = step(1, 0);
+    check(poses[7] == 0 && poses[15] == 1, "Flag expiry changed marker indices");
+    car.clearFlags();
+
+    for (int layer : {0, 10}) {
+        car.reset(0, 3, -1.95f, 0);
+        car.addFlags(sites, 8, trigger, 5, layer);
+        step(1, 0);
+        unsigned offset = impactOffset(car.wheels());
+        check(state[offset] > 0 && state[offset + ImpactHeader] == 19, "Missing solid flag impact");
+        car.reset(10, 3, -2.5f, 0);
+        check((step(10, 0)[1] < -.04f) == (layer == 10), "Wrong body layer for solid flag hit");
+        car.clearFlags();
+        check(std::isnan(ray()), "Flag remained after cleanup");
+    }
+    std::puts("flags=2 threshold=15 reentryExpiryTicks=1280 bodyLayers=0,10");
+}
+
 static void testSharedScene(const Values& config, const Values& geometry) {
     constexpr float road[] = {-50,0,-50, -50,0,50, 50,0,50, 50,0,50, 50,0,-50, -50,0,-50};
     RoadMesh tile(road, 18);
@@ -498,6 +557,7 @@ int main(int argc, char**) {
         testStreaming(config, shapes);
         testMomentum(config, shapes);
         testWallEntries(config);
+        testFlags(config);
         testSharedScene(config, shapes);
         testSceneQueries(config);
         testStartingGrid(config, shapes);

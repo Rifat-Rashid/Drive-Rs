@@ -14,7 +14,7 @@ import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 
-/** Parked occupants and lighting for the home screen. All resources belong to the GL thread. */
+/** Player occupants and headlight volumes. All resources belong to the GL thread. */
 public final class Showcase implements Disposable {
     private static final String BASE = "local/showcase/";
     private final JsonValue cars = new JsonReader().parse(Gdx.files.internal(BASE+"showcase.json"));
@@ -83,7 +83,7 @@ public final class Showcase implements Disposable {
 
     /** Render after the vehicle with depth testing still enabled. */
     public void drawLights(PerspectiveCamera camera, Matrix4 carPose, int hour) {
-        if (beams==null || (hour>=8 && hour<=18)) return;
+        if (beams==null || beams.length==0 || (hour>=8 && hour<=18)) return;
         if (light==null) {
             light = program("beam");
             noise = new Texture(Gdx.files.internal(BASE+"noise.png"));

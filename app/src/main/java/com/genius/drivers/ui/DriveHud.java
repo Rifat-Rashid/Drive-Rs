@@ -77,7 +77,7 @@ public final class DriveHud implements Disposable {
                 && Math.abs(y - h/2 + REFUEL_OFFSET * scale) < REFUEL_HEIGHT * scale/2;
     }
 
-    public void draw(DriveView view, SuperDriftController driver) {
+    public void draw(DriveView view, SuperDriftController driver,boolean raceScreen) {
         Gdx.gl.glEnable(GL20.GL_BLEND);
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
         beginCanvas(Canvas.TOOLBAR);
@@ -107,12 +107,12 @@ public final class DriveHud implements Disposable {
         float dialX = width - 72, dialY = Math.max(65, height/2 - 252);
         shapes.setColor(.02f,.04f,.06f,.34f);
         shapes.circle(dialX,dialY,64,64);
-        if (progress != null) drawProgressPanels();
+        if (progress != null) drawProgressPanels(raceScreen);
         shapes.end();
         batch.setProjectionMatrix(projection);
         batch.begin();
         readout(dialX, dialY, driver);
-        if (progress != null) drawProgressText(driver);
+        if (progress != null) drawProgressText(driver,raceScreen);
         batch.end();
     }
 
@@ -122,13 +122,13 @@ public final class DriveHud implements Disposable {
         shapes.rect(solid, height-top-size, fade, size, color, Color.CLEAR, Color.CLEAR, color);
     }
 
-    private void drawProgressPanels() {
+    private void drawProgressPanels(boolean raceScreen) {
         float scale = height / Canvas.HEIGHT;
         strip(71 * scale, 28 * scale, 254 * scale, 85 * scale, PANEL);
         strip(99 * scale, 14 * scale, 238 * scale, 80 * scale, PANEL);
         shapes.setColor(CYAN);
         shapes.rect(0, height - 113*scale, 238*scale*progress.levelProgress(), 14*scale);
-        if (progress.inRace()) return;
+        if (raceScreen) return;
         strip(123, 26, 126, 42, PINK);
         strip(153, 26, 81, 72, PANEL);
         strip(180, 26, 81, 72, PANEL);
@@ -154,13 +154,13 @@ public final class DriveHud implements Disposable {
         return label.append(prefix);
     }
 
-    private void drawProgressText(SuperDriftController driver) {
+    private void drawProgressText(SuperDriftController driver,boolean raceScreen) {
         float scale = height / Canvas.HEIGHT;
         text(label("LV: ").append(progress.level()).append(" XP: ").append(progress.xp()),
                 2, height - 85*scale, 21*scale, WHITE, Align.left);
         text(label("").append(progress.xp()).append(" / ").append(progress.nextLevelXp()),
                 2, height - 106*scale, 11*scale, WHITE, Align.left);
-        if (progress.inRace()) return;
+        if (raceScreen) return;
         text(label("CR ").append(progress.credits()), 4, height - 136, 20, WHITE, Align.left);
         text(label("").append(progress.gold()), 70, height - 166, 19, WHITE, Align.left);
         text("ONE", 27, height - 194, 9, INK);

@@ -10,7 +10,10 @@ uniform vec3 u_eye;
 uniform vec2 u_origin;
 uniform vec4 u_scale;
 uniform sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
-uniform bool u_garage, u_room;
+uniform bool u_garage, u_room, u_city;
+uniform vec3 u_citySun, u_cityDir, u_cityFog;
+uniform vec2 u_cityRange;
+uniform float u_cityPower;
 uniform sampler2D u_grid, u_probe;
 uniform vec4 u_gridSpec;
 uniform vec3 u_roomSun, u_roomTint, u_spot, u_spotDir;
@@ -217,11 +220,14 @@ void main() {
         lit = room.rgb;
         alpha = room.a;
     } else {
-        vec3 sun = normalize(vec3(0.,.9135,-.4067));
+        vec3 sun = u_city ? u_cityDir : normalize(vec3(0.,.9135,-.4067));
         float direct = max(0.,dot(n,sun));
         vec3 ambient = mix(vec3(.114,.125,.133),n.y>0. ? vec3(.212,.227,.259) : vec3(.047,.043,.035),abs(n.y));
         vec3 light = ambient * .77 + vec3(.764706) * 1.23 * direct;
-        if (u_garage) {
+        if (u_city) {
+            vec3 irradiance = mix(u_wall, n.y>0. ? u_roof : u_floorLight, abs(n.y));
+            light = linearRGB(irradiance) * u_ambient + linearRGB(u_citySun*u_cityPower)*direct;
+        } else if (u_garage) {
             // Inside the hangar, the roof occludes the directional light.
             vec3 irradiance = mix(u_wall, n.y>0. ? u_roof : u_floorLight, abs(n.y));
             light = linearRGB(irradiance) * u_ambient;
@@ -231,7 +237,7 @@ void main() {
             float edge = pow(1.-clamp(dot(n,v),0.,1.),4.);
             float roughness = 1.-gloss;
             float lod = roughness * (1.7-.7*roughness)*6.;
-            vec3 env = textureLod(u_environment,reflect(-v,n),lod).rgb * (u_garage ? u_reflect : .787);
+            vec3 env = textureLod(u_environment,reflect(-v,n),lod).rgb * ((u_garage || u_city) ? u_reflect : .787);
             if ((u_mode & 2) != 0) {
                 lit = mix(vec3(.04,.065,.08),displayRGB(env),.28+.47*edge);
                 alpha = u_garage ? ((u_mode & 16)!=0 ? .27843 : tint.a) : .78;
@@ -257,6 +263,11 @@ void main() {
     if (u_room) {
         float fog = clamp((length(ray)-u_roomFog.x)/(u_roomFog.y-u_roomFog.x),0.,1.);
         result = vec4(lit*(1.-fog),alpha);
+        return;
+    }
+    if (u_city) {
+        float fog = clamp((length(ray)-u_cityRange.x)/(u_cityRange.y-u_cityRange.x),0.,1.);
+        result = vec4(mix(lit,u_cityFog,fog),alpha);
         return;
     }
     float haze = u_garage ? clamp((length(ray)-96.)/288.,0.,1.) : smoothstep(76.,575.,length(ray));

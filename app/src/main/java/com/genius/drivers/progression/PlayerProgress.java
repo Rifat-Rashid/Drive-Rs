@@ -54,6 +54,8 @@ public final class PlayerProgress {
     private final DriftEvent[] courses;
     private DriftEvent event;
     private CircuitRace circuit;
+    private CityEvent city;
+    private String cityCar;
     private int credits, gold, xp, level, tickets;
     private float x, y, z;
     private float totalMiles, driveMiles, bestDrift, noticeSeconds;
@@ -135,7 +137,7 @@ public final class PlayerProgress {
 
     /** Re-anchor on reposition. Garage previews cannot drive or enter an event. */
     public boolean beginDrive(String id, VehicleState state) {
-        driving = owns(id);
+        driving = city==null ? owns(id) : id.equals(cityCar);
         drifting = false;
         notice = null;
         driveMiles = 0;
@@ -158,7 +160,7 @@ public final class PlayerProgress {
     public void step(VehicleState state, SuperDriftController driver) {
         if (!driving) return;
         travel(state);
-        if (event != null) event.step(state, driver.driftIncrement(), SuperDriftController.FIXED_SECONDS);
+        if (city==null && event != null) event.step(state, driver.driftIncrement(), SuperDriftController.FIXED_SECONDS);
         if (drifting && !driver.drifting()) {
             finishDrift(driver.lastDriftScore(), driver.mph());
         }
@@ -276,13 +278,65 @@ public final class PlayerProgress {
 
     public boolean enterRace(CircuitRace race) {
         refreshTickets();
-        if (race==null || circuit!=null || race.active() || race.finished() ||
+        if (race==null || inRace() || race.active() || race.finished() ||
                 level<race.levelRequired() || (tickets<=0 && gold<=0)) return false;
         circuit=race;
         return true;
     }
 
-    public boolean inRace() { return circuit!=null; }
+    /** Only this attempt may use the assigned loaner. The garage and saved selection are untouched. */
+    public boolean enterCity(CityEvent course,String selected) {
+        refreshTickets();
+        if (course==null || inRace() || course.active() || course.finished()
+                || !owns(selected) || level<course.levelRequired()) return false;
+        if (tickets<course.tickets() && (course.goldFallback()<=0 || gold<course.goldFallback())) return false;
+        String id=course.stunt() ? course.carOverride() : selected;
+        if (!cars.containsKey(id)) return false;
+        cityCar=id;
+        city=course;
+        return true;
+    }
+
+    public void leaveCity() {
+        if (city==null) return;
+        city=null;
+        cityCar=null;
+        driving=false;
+    }
+
+    public float cityScore(CityEvent course) {
+        return preferences==null ? 0 : preferences.getFloat("city."+course.eventName()+".score",0);
+    }
+
+    public boolean finishCity(CityEvent course,int mode) {
+        if (course==null || course!=city || !course.finished() || mode<0 || mode>2) return false;
+        refreshTickets();
+        if (tickets>=course.tickets()) tickets-=course.tickets();
+        else if (course.goldFallback()>0 && gold>=course.goldFallback()) gold-=course.goldFallback();
+        else throw new IllegalStateException("Missing event entry");
+        credits+=course.credits(mode);
+        xp+=course.xp();
+        level=levelFor(xp,thresholds);
+        String key="city."+course.eventName()+".";
+        if (preferences!=null)
+            preferences.putInteger(key+"plays",preferences.getInteger(key+"plays",0)+1);
+        if (!course.failed() && preferences!=null) {
+            int medal=Math.max(course.medal(),preferences.getInteger(key+"medal",0));
+            preferences.putInteger(key+"medal",medal);
+            if (course.stunt()) {
+                float time=preferences.getFloat(key+"time",Float.POSITIVE_INFINITY);
+                preferences.putFloat(key+"time",Math.min(time,course.elapsed()));
+            } else {
+                float score=preferences.getFloat(key+"score",0);
+                preferences.putFloat(key+"score",Math.max(score,course.score()));
+            }
+        }
+        leaveCity();
+        save();
+        return true;
+    }
+
+    public boolean inRace() { return circuit!=null || city!=null; }
 
     public void leaveRace() { circuit=null; }
 
@@ -330,7 +384,7 @@ public final class PlayerProgress {
     public float gaugeFraction() { return gallons / tankSize; }
     public float fuelSeconds() { return fuelSeconds; }
     public boolean lowFuel() {
-        return circuit==null && fuelSeconds <= 1 && (event == null || (!event.active() && !event.finished()));
+        return !inRace() && fuelSeconds <= 1 && (event == null || (!event.active() && !event.finished()));
     }
     public int refuelCost() { return refuelCost; }
 }

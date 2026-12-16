@@ -1,6 +1,7 @@
 package com.genius.drivers.rendering;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.Cubemap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonReader;
@@ -19,10 +20,16 @@ final class CircuitScene implements Disposable {
     private final Map<String,Texture> images=new HashMap<>();
     private final List<VehiclePhysics.Road> colliders=new ArrayList<>();
     private final List<Integer> handles=new ArrayList<>();
-    private final JsonValue catalog;
+    private static final String CITY="local/circuits/city/";
+    final CityLight daylight;
+    final Cubemap reflection;
+    VehiclePhysics.Cones cones;
+    Geometry cone;
     private final VehiclePhysics world;
-    private final String root;
-    private JsonValue next;
+    private String root;
+    private final String eventName;
+    private JsonValue next,layout;
+    private int total,loaded;
     private float lowest=Float.POSITIVE_INFINITY;
 
     static final class Car {
@@ -39,16 +46,38 @@ final class CircuitScene implements Disposable {
         }
     }
 
-    CircuitScene(String root,VehiclePhysics world) {
-        this.root=root;
+    CircuitScene(String track,String eventName,VehiclePhysics world) {
         this.world=world;
-        catalog=new JsonReader().parse(Gdx.files.internal(root+"index.json"));
-        next=catalog.child;
+        this.eventName=eventName;
+        daylight=eventName==null ? null : new CityLight(new JsonReader().parse(Gdx.files.internal(CITY+"light.json")));
+        reflection=eventName==null ? null : ReflectionMap.open(CITY+"light.cube");
+        root=eventName==null ? track : CITY+"common/";
+        next=index(root);
+        if (eventName!=null) layout=index(CITY+eventName+"/");
+    }
+
+    private JsonValue index(String path) {
+        JsonValue cells=new JsonReader().parse(Gdx.files.internal(path+"index.json"));
+        if (cells.size==0) throw new IllegalArgumentException("Empty course");
+        total+=cells.size;
+        return cells.child;
+    }
+
+    float progress() { return (float)loaded/total; }
+
+    void resetProps() {
+        if (eventName==null) return;
+        if (cones!=null) cones.close();
+        cones=world.addCones(new JsonReader().parse(Gdx.files.internal(CITY+"cones.json")),eventName);
+        if (cones!=null && cone==null) {
+            Geometry.Upload upload=Geometry.prepare(TEXTURES,Geometry.read(CITY+"cone.drs.drz",0x31535244),null);
+            cone=new Geometry(TEXTURES,upload,images);
+        }
     }
 
     private void attach(String filename,int layer) {
         float[] positions=Geometry.collision(filename);
-        if (layer==9 || layer==15)
+        if (eventName!=null || layer==9 || layer==15)
             for (int i=1;i<positions.length;i+=3) lowest=Math.min(lowest,positions[i]);
         VehiclePhysics.Road surface=VehiclePhysics.cookRoad(positions);
         colliders.add(surface);
@@ -61,7 +90,7 @@ final class CircuitScene implements Disposable {
         String cell=root+next.getInt(0)+"_"+next.getInt(1);
         if (next.size<5 || next.getInt(4)!=0) {
             String terrain=cell+".ter.drz";
-            if (!Gdx.files.internal(terrain).exists())
+            if (eventName==null && !Gdx.files.internal(terrain).exists())
                 terrain="local/circuits/shared/"+terrain.substring(root.length());
             attach(terrain,9);
         }
@@ -72,9 +101,17 @@ final class CircuitScene implements Disposable {
             attach(cell+".l"+layer+".drz",layer);
             mask&=mask-1;
         }
-        Geometry.Upload mesh=Geometry.prepare(TEXTURES,Geometry.read(cell+".drs.drz",0x31535244),null);
-        visible.add(new Geometry(TEXTURES,mesh,images));
+        if (next.size<6 || next.getInt(5)!=0) {
+            Geometry.Upload mesh=Geometry.prepare(TEXTURES,Geometry.read(cell+".drs.drz",0x31535244),null);
+            visible.add(new Geometry(TEXTURES,mesh,images));
+        }
+        loaded++;
         next=next.next;
+        if (next==null && layout!=null) {
+            root=CITY+eventName+"/";
+            next=layout;
+            layout=null;
+        } else if (next==null) resetProps();
         return next==null;
     }
 
@@ -92,6 +129,9 @@ final class CircuitScene implements Disposable {
     }
 
     @Override public void dispose() {
+        if (cones!=null) cones.close();
+        if (cone!=null) cone.dispose();
+        if (reflection!=null) reflection.dispose();
         for (int handle:handles) world.removeRoad(handle);
         for (VehiclePhysics.Road road:colliders) road.close();
         for (Geometry mesh:visible) mesh.dispose();

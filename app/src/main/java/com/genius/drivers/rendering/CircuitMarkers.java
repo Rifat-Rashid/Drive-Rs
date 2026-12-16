@@ -8,6 +8,7 @@ import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.VertexAttribute;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.math.MathUtils;
+import com.badlogic.gdx.math.Quaternion;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonReader;
@@ -16,7 +17,7 @@ import com.genius.drivers.progression.CircuitRace;
 
 import java.util.Random;
 
-/** Opaque finish arch and the two endpoint pairs of animated smoke emitters. */
+/** Opaque finish arch and the smoke emitters shared by circuit gates and city drift flags. */
 public final class CircuitMarkers implements Disposable {
     private static final String VERTEX =
             "#version 300 es\n" +
@@ -40,16 +41,33 @@ public final class CircuitMarkers implements Disposable {
     private int cursor;
 
     public CircuitMarkers(CircuitRace race) {
+        this(goalPose(race),gateSites(race),null);
+    }
+
+    static float[] goalPose(CircuitRace race) {
+        float[] pose=new float[6];
+        race.goalPose(pose);
+        return pose;
+    }
+
+    static float[][] gateSites(CircuitRace race) {
+        float[][] sites=new float[4][6];
+        for (int i=0;i<sites.length;i++)
+            race.markerPose(i<2?0:race.markerCount()-1,(i&1)!=0,sites[i]);
+        return sites;
+    }
+
+    CircuitMarkers(float[] pose,float[][] sites,JsonValue flag) {
         JsonValue settings=new JsonReader().parse(Gdx.files.internal("local/circuits/markers.json"));
         if (settings.getInt("schemaVersion")!=1) throw new IllegalArgumentException("Marker data version");
         JsonValue goal=settings.require("goal"), data=settings.require("smoke");
-        plumes=new Plumes(race,data,new Random());
+        plumes=new Plumes(sites,data,flag,flag==null ? new Random() : new com.badlogic.gdx.math.RandomXS128());
         shader=new ShaderProgram(VERTEX,FRAGMENT);
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
         texture=new Texture(Gdx.files.internal("local/"+data.getString("texture")),true);
         texture.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
         limit=goal.getFloat("lodSize")/goal.getFloat("minHeight");
-        float[] shape=archVertices(race,goal,center);
+        float[] shape=archVertices(pose,goal,center);
         float radius=0;
         for (int i=0;i<shape.length;i+=STRIDE)
             radius=Math.max(radius,center.dst2(shape[i],shape[i+1],shape[i+2]));
@@ -94,9 +112,7 @@ public final class CircuitMarkers implements Disposable {
     }
 
     /** Bake the same diffuse sun and ambient terms as the world pass, plus the arch emission. */
-    static float[] archVertices(CircuitRace race,JsonValue goal,Vector3 center) {
-        float[] pose=new float[6];
-        race.goalPose(pose);
+    static float[] archVertices(float[] pose,JsonValue goal,Vector3 center) {
         Vector3 origin=Coordinates.vector(new Vector3(),pose[0],pose[1],pose[2]);
         Vector3 forward=Coordinates.vector(new Vector3(),pose[3],pose[4],pose[5]);
         Vector3 across=new Vector3(forward).crs(Vector3.Y).nor();
@@ -126,15 +142,18 @@ public final class CircuitMarkers implements Disposable {
 
     static final class Particle {
         final Vector3 position=new Vector3(), velocity=new Vector3();
+        float[] site;
         float age, life, diameter, angle, spin;
     }
 
-    /** Simulation stays in forward-positive world space. One shared emission clock per quartet. */
+    /** Simulation stays in forward-positive world space. One emission clock per course. */
     static final class Plumes {
         final Particle[] pool;
         final float[] color, tint;
         final float maxScreenSize;
-        final float[][] sites=new float[4][6];
+        final float[][] sites;
+        private final boolean flags;
+        private final Quaternion orientation=new Quaternion();
         private final Random random;
         private final float rate, scale, radius, slope, gravity, limit, dampen, sizeScale;
         private final float[] life, speed, diameter, angle, spin, velocity, acceleration, curve, alpha;
@@ -142,12 +161,12 @@ public final class CircuitMarkers implements Disposable {
         private float clock;
         int live;
 
-        Plumes(CircuitRace race,JsonValue data,Random random) {
+        Plumes(float[][] sites,JsonValue data,JsonValue flag,Random random) {
             this.random=random;
-            for (int i=0;i<sites.length;i++) {
-                race.markerPose(i<2?0:race.markerCount()-1,(i&1)!=0,sites[i]);
-            }
-            rate=data.getFloat("rate");
+            this.sites=sites;
+            flags=flag!=null;
+            JsonValue emission=flags ? flag : data;
+            rate=emission.getFloat("rate");
             scale=data.getFloat("timeScale");
             maxScreenSize=data.getFloat("maxScreenSize");
             radius=data.getFloat("radius");
@@ -167,7 +186,8 @@ public final class CircuitMarkers implements Disposable {
             alpha=data.require("alpha").asFloatArray();
             curve=data.require("curve").asFloatArray();
             sizeScale=data.getFloat("sizeScale");
-            int capacity=Math.min(data.getInt("capacity"),1+(int)Math.ceil(rate*Math.max(life[0],life[1])));
+            int capacity=Math.min(emission.getInt("capacity"),1+(int)Math.ceil(rate*Math.max(life[0],life[1])));
+            if (capacity*sites.length>16383) throw new IllegalArgumentException("Smoke index limit");
             pool=new Particle[sites.length*capacity];
             for (int i=0;i<pool.length;i++) pool[i]=new Particle();
         }
@@ -178,16 +198,24 @@ public final class CircuitMarkers implements Disposable {
 
         private void emit(float[] site,float age) {
             Particle p=pool[live++];
+            p.site=site;
             p.age=0;
             p.life=sample(life,0);
             p.diameter=sample(diameter,0);
             p.angle=sample(angle,0);
             p.spin=sample(spin,0);
-            float yaw=site[3]*MathUtils.degreesToRadians;
             float theta=random.nextFloat()*MathUtils.PI2, r=(float)Math.sqrt(random.nextFloat());
-            axis.set(MathUtils.sin(yaw),0,MathUtils.cos(yaw));
-            lateral.set(axis.z,0,-axis.x).scl(r*MathUtils.cos(theta));
-            lateral.y=r*MathUtils.sin(theta);
+            if (flags) {
+                // Only new particles follow the rotated nozzle. Velocity and forces are world-space.
+                orientation.set(site[3],site[4],site[5],site[6]);
+                orientation.transform(axis.set(0,1,0));
+                orientation.transform(lateral.set(r*MathUtils.cos(theta),0,r*MathUtils.sin(theta)));
+            } else {
+                float yaw=site[3]*MathUtils.degreesToRadians;
+                axis.set(MathUtils.sin(yaw),0,MathUtils.cos(yaw));
+                lateral.set(axis.z,0,-axis.x).scl(r*MathUtils.cos(theta));
+                lateral.y=r*MathUtils.sin(theta);
+            }
             p.position.set(site[0],site[1],site[2]).mulAdd(lateral,radius);
             p.velocity.set(axis).mulAdd(lateral,slope).nor().scl(sample(speed,0));
             p.velocity.add(sample(velocity,0),sample(velocity,2),sample(velocity,4));
@@ -209,7 +237,7 @@ public final class CircuitMarkers implements Disposable {
             float dt=delta*scale;
             for (int i=live-1;i>=0;i--) {
                 Particle p=pool[i];
-                if (p.age+dt<p.life) {
+                if (p.age+dt<p.life && (!flags || p.site[7]>0)) {
                     move(p,dt);
                 } else {
                     pool[i]=pool[--live];
@@ -219,7 +247,7 @@ public final class CircuitMarkers implements Disposable {
             clock+=dt*rate;
             while (clock>=1) {
                 clock-=1;
-                for (float[] site:sites) if (live<pool.length) emit(site,clock/rate);
+                for (float[] site:sites) if (live<pool.length && (!flags || site[7]>0)) emit(site,clock/rate);
             }
         }
 
@@ -297,7 +325,8 @@ public final class CircuitMarkers implements Disposable {
         if (cursor>0) {
             gl.glEnable(GL20.GL_BLEND);
             gl.glDepthMask(false);
-            gl.glBlendFuncSeparate(GL20.GL_ONE,GL20.GL_ONE_MINUS_SRC_ALPHA,GL20.GL_ZERO,GL20.GL_ONE);
+            // Premultiplied soft additive. The destination weight is per channel.
+            gl.glBlendFuncSeparate(GL20.GL_ONE,GL20.GL_ONE_MINUS_SRC_COLOR,GL20.GL_ZERO,GL20.GL_ONE);
             shader.setUniformi("u_smoke",1);
             smoke.setVertices(vertices,0,cursor);
             smoke.render(shader,GL20.GL_TRIANGLES,0,cursor/(STRIDE*4)*6);

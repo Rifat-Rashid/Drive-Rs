@@ -19,18 +19,7 @@ public final class CircuitHud implements Disposable {
 
     private float height() { return Gdx.graphics.getHeight()*1920f/Gdx.graphics.getWidth(); }
 
-    public void loading() {
-        float width=Gdx.graphics.getWidth(),height=Gdx.graphics.getHeight();
-        float scale=(float)Math.sqrt(width/1280*height/720);
-        float x=width/(2*scale),y=height/(2*scale);
-        ui.begin(x*2,y*2);
-        ui.shade(0,0,2*x,2*y,1);
-        ui.race("logo",x-419,y-110,838,210,.88f);
-        ui.text("title","THE ULTIMATE DRIVING SIMULATOR",x,y+122,30,true,.9f);
-        ui.race("line",x-489,y-181,118,400,1,.1651f,.8201f,1);
-        ui.race("line",x+371,y-181,118,400,1,.7294f,.9412f,1);
-        ui.end();
-    }
+    public boolean loading() { return ui.courseLogo(); }
 
     static int choice(float x,float y,float height) {
         float relative=x-102;
@@ -79,15 +68,7 @@ public final class CircuitHud implements Disposable {
         ui.right("heading",race.position()+"/"+race.fieldSize(),1904,189*k,102*k,.94f);
         ui.right("title","LAP",1904,268*k,34*k,.84f);
         ui.right("heading",race.lap()+"/"+race.laps(),1904,333*k,91*k,.94f);
-        int count=race.countdown();
-        if (count>=0 && !race.finished()) {
-            ui.shade(578,h/2-182,640,364,.67f);
-            if (count>0) ui.text("heading",Integer.toString(count),960,h/2,378,true,1);
-            else {
-                ui.text("heading","GO",851,h/2,378,true,1);
-                ui.text("heading","!",1118,h/2,378,true,1,0,.84f,1);
-            }
-        }
+        if (!race.finished()) countdown(ui,h,race.countdown());
         if (race.finished()) {
             ui.panel(412,h/2-282,1096,564,.9f);
             ui.text("title",race.name(),960,h/2-190,56,true,1);
@@ -97,6 +78,16 @@ public final class CircuitHud implements Disposable {
             ui.text("title","RETURN TO MENU",960,h/2+206,42,true,1,0,.85f,1);
         }
         ui.end();
+    }
+
+    static void countdown(MenuCanvas ui,float h,int count) {
+        if (count<0) return;
+        ui.shade(578,h/2-182,640,364,.67f);
+        if (count>0) ui.text("heading",Integer.toString(count),960,h/2,378,true,1);
+        else {
+            ui.text("heading","GO",851,h/2,378,true,1);
+            ui.text("heading","!",1118,h/2,378,true,1,0,.84f,1);
+        }
     }
 
     @Override public void dispose() { ui.dispose(); }

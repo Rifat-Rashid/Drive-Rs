@@ -17,7 +17,7 @@ public final class DriveRenderer implements Disposable {
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
     private VehicleConfig vehicle;
     private Geometry car, hangar;
-    private Showcase showcase;
+    private final Showcase showcase=new Showcase();
     private Showroom showroom;
     private Texture floor;
     private String floorAlbedo;
@@ -50,7 +50,8 @@ public final class DriveRenderer implements Disposable {
         camera.far = 610;
     }
 
-    public void setVehicle(VehicleConfig config, String base, String file) {
+    public void setVehicle(VehicleConfig config, String base, String file, String id) {
+        showcase.select(id);
         if (car!=null) car.dispose();
         vehicle = config;
         car = new Geometry(base,file);
@@ -81,16 +82,44 @@ public final class DriveRenderer implements Disposable {
             field=null;
             circuit.dispose();
             circuit=null;
+            camera.near=.16f;
+            camera.far=610;
             world=new WorldStream(traffic);
         }
     }
 
-    public void circuit(String root,VehiclePhysics scene) {
+    public void circuit(String root,String eventName,VehiclePhysics scene) {
         if (world!=null) world.dispose();
         world=null;
-        circuit=new CircuitScene(root,scene);
+        circuit=new CircuitScene(root,eventName,scene);
+        if (circuit.daylight!=null) {
+            camera.near=circuit.daylight.near;
+            camera.far=circuit.daylight.far;
+        }
     }
 
+    public void resetProps() { circuit.resetProps(); }
+
+    public void interpolateProps(float elapsed) {
+        if (circuit!=null && circuit.cones!=null)
+            circuit.cones.interpolate(MathUtils.clamp(elapsed/VehiclePhysics.STEP,0,1));
+    }
+
+    private void drawProps() {
+        float[] poses=circuit.cones.poses;
+        for (int i=0;i<poses.length;i+=8) {
+            Coordinates.vector(position,poses[i],poses[i+1],poses[i+2]);
+            float scale=poses[i+7];
+            if (!camera.frustum.sphereInFrustum(position,2*scale)) continue;
+            Coordinates.rotation(rotation,poses[i+3],poses[i+4],poses[i+5],poses[i+6]);
+            transform.set(position,rotation).scale(scale,scale,scale);
+            shader.setUniformMatrix("u_model",transform);
+            for (Geometry.Part part:circuit.cone.parts) render(part,part.flags|16);
+        }
+        shader.setUniformMatrix("u_model",identity);
+    }
+
+    public float trackProgress() { return circuit.progress(); }
     public boolean loadTrack() { return circuit.load(); }
     public boolean loadCompetitors(RaceField racers) {
         if (!circuit.preload(racers)) return false;
@@ -110,7 +139,7 @@ public final class DriveRenderer implements Disposable {
         camera.update();
     }
 
-    public void drawHome(VehicleState s,DriveCommand input,String id) {
+    public void drawHome(VehicleState s,DriveCommand input) {
         if (showroom!=null) {
             showroom.dispose();
             showroom=null;
@@ -118,7 +147,6 @@ public final class DriveRenderer implements Disposable {
             camera.far=610;
             camera.update();
         }
-        if (showcase==null) showcase=new Showcase();
         if (light==null) light=new MenuLight();
         long minute=System.currentTimeMillis()/60000;
         if (lastMinute!=minute) {
@@ -126,18 +154,15 @@ public final class DriveRenderer implements Disposable {
             java.util.Calendar now=java.util.Calendar.getInstance();
             light.setTime(now.get(java.util.Calendar.HOUR_OF_DAY),now.get(java.util.Calendar.MINUTE));
         }
-        showcase.select(id);
         home=true;
         drawGarage(s,input);
         home=false;
     }
 
-    public void drawShowroom(VehicleState s,DriveCommand input,String id,float yaw,float pitch) {
+    public void drawShowroom(VehicleState s,DriveCommand input,float yaw,float pitch) {
         if (showroom==null) showroom=new Showroom();
         if (hangar!=null) { hangar.dispose(); hangar=null; }
         if (floor!=null) { floor.dispose(); floor=null; }
-        if (showcase==null) showcase=new Showcase();
-        showcase.select(id);
         showroom.position(camera,yaw,pitch);
         draw(s,input,0,false,true);
         showroom.capture();
@@ -158,7 +183,6 @@ public final class DriveRenderer implements Disposable {
     public void draw(VehicleState s,DriveCommand input,float braking,boolean showTraffic) {
         if (hangar!=null) { hangar.dispose(); hangar=null; }
         if (floor!=null) { floor.dispose(); floor=null; }
-        if (showcase!=null) { showcase.dispose(); showcase=null; }
         draw(s,input,braking,showTraffic,false);
     }
 
@@ -184,20 +208,24 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformf("u_brake",braking);
         shader.setUniformi("u_garage",garage?1:0);
         shader.setUniformi("u_room",showroom!=null?1:0);
+        CityLight city=circuit==null ? null : circuit.daylight;
+        shader.setUniformi("u_city",city==null?0:1);
         if (showroom!=null) showroom.bind(shader);
-        else if (garage) {
-            if (light==null) light=new MenuLight();
-            shader.setUniform3fv("u_roof",light.sky,0,3);
-            shader.setUniform3fv("u_wall",light.equator,0,3);
-            shader.setUniform3fv("u_floorLight",light.ground,0,3);
-            shader.setUniformf("u_ambient",light.ambient);
-            shader.setUniformf("u_reflect",light.reflection);
+        else if (garage || city!=null) {
+            if (garage && light==null) light=new MenuLight();
+            MenuLight source=garage?light:city.light;
+            shader.setUniform3fv("u_roof",source.sky,0,3);
+            shader.setUniform3fv("u_wall",source.equator,0,3);
+            shader.setUniform3fv("u_floorLight",source.ground,0,3);
+            shader.setUniformf("u_ambient",source.ambient);
+            shader.setUniformf("u_reflect",source.reflection);
+            if (city!=null) city.bind(shader);
         }
         shader.setUniformi("u_environment",6);
         shader.setUniformi("u_floor",7);
         shader.setUniformi("u_grid",8);
         if (garage && floor!=null) floor.bind(7);
-        (garage ? indoors : outdoors).bind(6);
+        (garage ? indoors : city!=null ? circuit.reflection : outdoors).bind(6);
         gl.glActiveTexture(GL20.GL_TEXTURE0);
         shader.setUniformi("u_tex",0);
         shader.setUniformi("u_weights",1);
@@ -238,7 +266,8 @@ public final class DriveRenderer implements Disposable {
                 }
             }
         }
-        if (showroom==null) sky.draw(camera,garage ? light : null);
+        if (circuit!=null && circuit.cones!=null) drawProps();
+        if (showroom==null) sky.draw(camera,garage ? light : null,city);
         shader.bind();
         if (showTraffic) for (TrafficSystem.Car actor:traffic.cars) {
             if (!actor.active) continue;
@@ -261,6 +290,7 @@ public final class DriveRenderer implements Disposable {
         paint(paint);
         vehicle(s,vehicle,input,car,mounts,braking);
         if (home) showcase.drawLights(camera,carPose,light.hour);
+        else if (city!=null) showcase.drawLights(camera,carPose,city.light.hour);
         gl.glDisable(GL20.GL_CULL_FACE);
         gl.glDisable(GL20.GL_DEPTH_TEST);
     }
@@ -281,7 +311,7 @@ public final class DriveRenderer implements Disposable {
         Coordinates.vector(position,s.x,s.y,s.z);
         Coordinates.rotation(rotation,s.qx,s.qy,s.qz,s.qw);
         carPose.set(position,rotation);
-        if ((home || showroom!=null) && car==this.car) showcase.drawDriver(shader,carPose);
+        if (car==this.car) showcase.drawDriver(shader,carPose);
         for (Geometry.Part part : car.parts) {
             transform.set(carPose);
             if (part.mount!=0) {
@@ -310,7 +340,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     @Override public void dispose() {
-        if (showcase!=null) showcase.dispose();
+        showcase.dispose();
         if (showroom!=null) showroom.dispose();
         if (floor!=null) floor.dispose();
         indoors.dispose();

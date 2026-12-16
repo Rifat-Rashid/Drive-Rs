@@ -55,7 +55,7 @@ final class MenuCanvas implements Disposable {
         final float size,cap;
 
         Face(String name,JsonValue data) {
-            atlas=load(FONTS+name+".png");
+            atlas=load((name.contains("/")?"":FONTS)+name+".png");
             size=data.getFloat("size");
             cap=data.getFloat("cap");
             for(JsonValue item:data.require("glyphs")) {
@@ -76,6 +76,25 @@ final class MenuCanvas implements Disposable {
         rounded.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
         panel=new NinePatch(rounded,37,37,37,37);
         pixel=new TextureRegion(rounded,37,37,1,1);
+    }
+
+    private long logoStart;
+
+    /** The course waits for vehicle setup and the logo close callback. */
+    boolean courseLogo() {
+        long now=System.nanoTime();
+        if (logoStart==0) logoStart=now;
+        float width=Gdx.graphics.getWidth(),height=Gdx.graphics.getHeight();
+        float scale=(float)Math.sqrt(width/1280*height/720);
+        float x=width/(2*scale),y=height/(2*scale);
+        begin(x*2,y*2);
+        shade(0,0,2*x,2*y,1);
+        race("logo",x-419,y-110,838,210,.88f);
+        text("title","THE ULTIMATE DRIVING SIMULATOR",x,y+122,30,true,.9f);
+        race("line",x-489,y-181,118,400,1,.1651f,.8201f,1);
+        race("line",x+371,y-181,118,400,1,.7294f,.9412f,1);
+        end();
+        return now-logoStart>=850_000_000L;
     }
 
     private static Texture load(String path) {
@@ -179,10 +198,18 @@ final class MenuCanvas implements Disposable {
         panel.draw(batch,x,height-y-h,w,h);
     }
 
+    void face(String name,String path) {
+        faces.computeIfAbsent(name,k->new Face(path,new JsonReader().parse(Gdx.files.internal(path+".json"))));
+    }
+
     void right(String name,String value,float right,float y,float size,float alpha) {
+        right(name,value,right,y,size,alpha,1,1,1);
+    }
+
+    void right(String name,String value,float right,float y,float size,float alpha,float r,float g,float b) {
         Face f=faces.computeIfAbsent(name,k->new Face(k,metrics.require(k)));
         for (int i=0;i<value.length();i++) right-=f.get(value.charAt(i)).advance*size/f.size;
-        text(name,value,right,y,size,false,alpha);
+        text(name,value,right,y,size,false,alpha,r,g,b);
     }
 
     void text(String face,String value,float x,float centerY,float size,boolean centered,float alpha) {

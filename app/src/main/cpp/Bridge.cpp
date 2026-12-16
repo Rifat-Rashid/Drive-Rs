@@ -122,6 +122,57 @@ Java_com_genius_drivers_physics_VehiclePhysics_detachMesh(JNIEnv* env, jclass, j
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_attachCones(JNIEnv* env, jclass, jlong scene,
+                                                           jfloatArray xyz, jfloatArray transforms,
+                                                           jint layer, jfloat mass, jfloat drag, jfloat spinDrag) {
+    checked(env, [&] {
+        const auto vertices = floats(env, xyz);
+        const auto poses = floats(env, transforms);
+        get(scene).addCones(vertices.data(), vertices.size(), poses.data(), poses.size(),
+                            layer, mass, drag, spinDrag);
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_readCones(JNIEnv* env, jclass, jlong scene, jfloatArray out) {
+    checked(env, [&] {
+        if (!out) throw std::invalid_argument("Missing prop buffer");
+        const auto count = env->GetArrayLength(out);
+        env->SetFloatArrayRegion(out, 0, count, get(scene).conePoses(count));
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_detachCones(JNIEnv* env, jclass, jlong scene) {
+    checked(env, [&] { get(scene).clearCones(); });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_attachFlags(JNIEnv* env, jclass, jlong scene,
+                                                           jfloatArray sites, jfloatArray trigger,
+                                                           jint bodyLayer) {
+    checked(env, [&] {
+        const auto markers = floats(env, sites);
+        const auto capsule = floats(env, trigger);
+        get(scene).addFlags(markers.data(), markers.size(), capsule.data(), capsule.size(), bodyLayer);
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_readFlags(JNIEnv* env, jclass, jlong scene, jfloatArray out) {
+    checked(env, [&] {
+        if (!out) throw std::invalid_argument("Missing flag buffer");
+        const auto count = env->GetArrayLength(out);
+        env->SetFloatArrayRegion(out, 0, count, get(scene).flagPoses(count));
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_detachFlags(JNIEnv* env, jclass, jlong scene) {
+    checked(env, [&] { get(scene).clearFlags(); });
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_resetBody(JNIEnv* env, jclass, jlong scene, jfloat x,
                                                          jfloat y, jfloat z, jfloat heading,
                                                          jfloatArray state) {
@@ -154,7 +205,7 @@ Java_com_genius_drivers_physics_VehiclePhysics_querySegment(JNIEnv* env, jclass,
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_simulate(JNIEnv* env, jclass, jlong scene,
-                                                        jobjectArray inputs, jobjectArray states) {
+                                                        jobjectArray inputs, jobjectArray states, jfloat playerMph) {
     checked(env, [&] {
         auto& owner = get(scene);
         const jsize count = packetCount(env, owner, inputs);
@@ -168,7 +219,7 @@ Java_com_genius_drivers_physics_VehiclePhysics_simulate(JNIEnv* env, jclass, jlo
             env->DeleteLocalRef(input);
             car.setCommand(command.data());
         }
-        owner.advance();
+        owner.advance(playerMph);
         writeFleet(env, owner, states);
     });
 }

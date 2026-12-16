@@ -8,6 +8,7 @@ import com.genius.drivers.rendering.DriveRenderer;
 import com.genius.drivers.simulation.*;
 import com.genius.drivers.world.DriveView;
 import com.genius.drivers.ui.DriveHud;
+import com.genius.drivers.ui.CityHud;
 import com.genius.drivers.ui.OptionsMenu;
 import com.genius.drivers.ui.MainMenu;
 import com.genius.drivers.ui.Garage;
@@ -45,6 +46,7 @@ final class DriveGame extends ApplicationAdapter {
     private Garage garage;
     private MainMenu home;
     private CircuitSession circuit;
+    private CitySession city;
     private MenuMusic music;
     private boolean atHome;
     private int activeCar;
@@ -52,7 +54,7 @@ final class DriveGame extends ApplicationAdapter {
     private UpgradeShop parts;
     private EventMap map;
     private DriftEvent event;
-    private JsonValue vehicles;
+    private JsonValue vehicles,cameraBounds;
     private int selected;
     private SuperDriftController.Mode mode;
     private boolean choosing;
@@ -76,6 +78,7 @@ final class DriveGame extends ApplicationAdapter {
         }
         JsonReader reader = new JsonReader();
         vehicles = reader.parse(Gdx.files.internal("local/garage.json"));
+        cameraBounds=reader.parse(Gdx.files.internal("local/camera.json"));
         if (Gdx.files.internal("local/dealer/cars.json").exists()) {
             JsonValue dealer = reader.parse(Gdx.files.internal("local/dealer/cars.json"));
             while (dealer.size>0) vehicles.addChild(dealer.remove(0));
@@ -129,7 +132,8 @@ final class DriveGame extends ApplicationAdapter {
         }
         selected=(index+vehicles.size)%vehicles.size;
         JsonValue vehicle = vehicles.get(selected);
-        if (parts!=null) {
+        boolean loaner=city!=null && city.course.stunt();
+        if (parts!=null && !loaner) {
             parts.select(vehicle);
             vehicle=parts.apply();
         }
@@ -142,11 +146,14 @@ final class DriveGame extends ApplicationAdapter {
         audio = new EngineAudio(vehicle.getString("id"));
         float[] size=vehicle.require("size").asFloatArray();
         length=size[2];
-        view.setVehicleSize(length,size[1]);
+        JsonValue chase=cameraBounds.require(vehicle.getString("id"));
+        float[] bounds=chase.require("bounds").asFloatArray();
+        view.setVehicleSize(bounds[2],bounds[1],chase.getFloat("distance",0),chase.getFloat("height",0));
         boolean offer=vehicle.has("currency");
         paint.select(vehicle.getString("id"),offer,vehicle.get("paint"),vehicle.getBoolean("paintAvailable",!offer));
-        renderer.setPaint(paint.available()?paint.material:null);
-        renderer.setVehicle(config,offer?"local/dealer/":GEOMETRY,vehicle.getString("mesh"));
+        renderer.setPaint(loaner && paint.available() ? PaintShop.factory(vehicle.get("paint"))
+                : paint.available()?paint.material:null);
+        renderer.setVehicle(config,offer?"local/dealer/":GEOMETRY,vehicle.getString("mesh"),vehicle.getString("id"));
         startScene();
         Gdx.app.log("Drive","Ready "+vehicle.getString("name")+" wheels="+config.count+" mass="+config.mass);
     }
@@ -155,6 +162,14 @@ final class DriveGame extends ApplicationAdapter {
         scene = new VehiclePhysics(config);
         flat = choosing || "flat".equals(run) || "turn".equals(run) || "drift".equals(run);
         trafficEnabled = !flat && !"road".equals(run) && !"manual".equals(run);
+        if (city!=null) {
+            trafficEnabled=false;
+            spawn=new float[4];
+            city.configure(scene);
+            renderer.circuit(null,city.course.eventName(),scene);
+            paused=false;
+            return;
+        }
         if (circuit!=null) {
             trafficEnabled=false;
             spawn=new float[4];
@@ -210,10 +225,18 @@ final class DriveGame extends ApplicationAdapter {
             progress.leaveRace();
             driver.setMode(mode);
         }
+        boolean fromCity=city!=null;
+        if (fromCity) {
+            city.dispose();
+            city=null;
+            progress.leaveCity();
+        }
         progress.save();
-        if (!choosing) changeScene(true);
         boolean reload=garage.takeChanges();
-        if (activeCar!=selected || reload) loadVehicle(activeCar);
+        if (fromCity || activeCar!=selected || reload) {
+            choosing=true;
+            loadVehicle(activeCar);
+        } else if (!choosing) changeScene(true);
         boolean returning=atHome;
         atHome=true;
         home.enter();
@@ -222,6 +245,18 @@ final class DriveGame extends ApplicationAdapter {
 
     private void selectCourse() {
         JsonValue item=home.selected();
+        if ("CityEvents01".equals(item.getString("sceneName"))) {
+            CitySession next=new CitySession(item,vehicles,activeCar);
+            if (!next.enter(progress)) {
+                next.dispose();
+                return;
+            }
+            city=next;
+            music.stop();
+            atHome=choosing=false;
+            loadVehicle(city.car);
+            return;
+        }
         if (!CircuitSession.available(item)) {
             home.message("COURSE DATA UNAVAILABLE");
             return;
@@ -233,6 +268,35 @@ final class DriveGame extends ApplicationAdapter {
         }
         circuit=next;
         drive();
+    }
+
+    private void positionCity(boolean recover) {
+        city.position(scene,spawn,recover);
+        reset();
+        if (!recover) audio.resume();
+    }
+
+    private boolean cityTransition(boolean back,float delta) {
+        if (city.loading) {
+            if (back) returnHome();
+            else if (city.load(renderer,scene)) {
+                positionCity(false);
+                Gdx.app.log("City","Ready "+city.course.eventName()+" at "+spawn[0]+","+spawn[1]+","+spawn[2]);
+            }
+            return true;
+        }
+        if (!city.course.finished()) return false;
+        CityHud.Action action=back?CityHud.Action.CONTINUE:city.hud.resultAction();
+        if (action==CityHud.Action.CONTINUE) { returnHome(); return true; }
+        if (action==CityHud.Action.RETRY && city.retry(progress,renderer,scene)) {
+            positionCity(false);
+            return true;
+        }
+        renderer.draw(scene.state(),command,driver.brake(),false);
+        city.markers.draw(renderer.camera,scene.state(),delta,1);
+        hud.draw(view,driver,true);
+        city.hud.draw(city.course,progress,mode.ordinal());
+        return true;
     }
 
     private void drive() {
@@ -270,7 +334,7 @@ final class DriveGame extends ApplicationAdapter {
             }
             if (home.showsCar()) {
                 home.camera(renderer.camera,scene.state(),length,delta);
-                renderer.drawHome(scene.state(),command,vehicles.get(selected).getString("id"));
+                renderer.drawHome(scene.state(),command);
             }
             home.draw();
             if (homeOptions) options.draw(false);
@@ -295,11 +359,12 @@ final class DriveGame extends ApplicationAdapter {
             }
             if (choosing) {
                 String current=vehicles.get(selected).getString("id");
-                renderer.drawShowroom(scene.state(),command,current,garage.yaw(),garage.pitch());
+                renderer.drawShowroom(scene.state(),command,garage.yaw(),garage.pitch());
                 garage.draw(current);
                 return;
             }
         }
+        if (city!=null && cityTransition(back,delta)) return;
         if (circuit!=null) {
             if (back && (!paused || circuit.selecting() || circuit.loading())) { returnHome(); return; }
             if (circuit.loading()) {
@@ -344,7 +409,7 @@ final class DriveGame extends ApplicationAdapter {
             if (paused) { paused=false; audio.resume(); }
             else { returnHome(); return; }
         }
-        if (circuit==null && (!paused || map.visible() || event.finished()) && !flat) {
+        if (city==null && circuit==null && (!paused || map.visible() || event.finished()) && !flat) {
             EventMap.Action action=map.input(scene.state());
             event=progress.event();
             switch (action) {
@@ -388,7 +453,7 @@ final class DriveGame extends ApplicationAdapter {
             } else {
                 renderer.draw(scene.state(),command,driver.brake(),trafficEnabled);
                 effects.draw(renderer.camera);
-                hud.draw(view,driver);
+                hud.draw(view,driver,false);
                 return;
             }
         }
@@ -396,15 +461,19 @@ final class DriveGame extends ApplicationAdapter {
             if (options.closeRequested()) { paused=false; audio.resume(); }
         } else if (view.pausePressed || tapped(DriveView.Control.SETTINGS)) { paused=true; audio.pause(); }
         else if (view.resetPressed) {
-            if (circuit!=null) recoverCircuit(false);
+            if (city!=null) {
+                if (city.driving()) positionCity(false);
+            } else if (circuit!=null) recoverCircuit(false);
             else { event.abort(); reset(); }
         }
         if (!paused) {
+            if (city!=null) delta=city.course.frameSeconds(delta);
             accumulator+=delta;
             while (accumulator>=VehiclePhysics.STEP) {
                 accumulator -= VehiclePhysics.STEP;
                 advance();
-                if (event.finished() || (circuit!=null && circuit.finished())) break;
+                if (resultReady()) break;
+                if (city!=null && city.course.needsRecovery()) positionCity(true);
                 if (circuit!=null && circuit.race.needsRecovery(0)) recoverCircuit(true);
                 if (event.needsRecovery() && event.recover(spawn)) reset();
             }
@@ -413,17 +482,25 @@ final class DriveGame extends ApplicationAdapter {
             effects.update(delta,driver);
             audio.update(driver,delta,effects);
             progress.update(delta);
-            if (progress.lowFuel() || event.finished() || (circuit!=null && circuit.finished())) audio.pause();
+            if (progress.lowFuel() || resultReady()) audio.pause();
             if (circuit==null || !circuit.flyby(renderer.camera)) view.update(renderer.camera,scene.state(),delta);
         }
+        if (city!=null) renderer.interpolateProps(accumulator);
         renderer.draw(scene.state(), command, driver.brake(),trafficEnabled);
+        if (city!=null) city.markers.draw(renderer.camera,scene.state(),paused?0:delta,
+                Math.min(accumulator/VehiclePhysics.STEP,1));
         if (circuit!=null) circuit.drawMarkers(renderer.camera,paused?0:delta);
         effects.draw(renderer.camera);
         if (paused) options.draw(true);
-        else hud.draw(view,driver);
-        if (circuit!=null && !paused) circuit.hud.draw(circuit.race,circuit.mode);
+        else hud.draw(view,driver,city!=null || circuit!=null);
+        if (city!=null && !paused) city.hud.draw(city.course,progress,mode.ordinal());
+        else if (circuit!=null && !paused) circuit.hud.draw(circuit.race,circuit.mode);
         else if (!flat && !paused) map.draw(scene.state());
         if (log!=null) log.frame(step);
+    }
+
+    private boolean resultReady() {
+        return event.finished() || (circuit!=null && circuit.finished()) || (city!=null && city.course.finished());
     }
 
     private boolean tapped(DriveView.Control control) {
@@ -460,17 +537,30 @@ final class DriveGame extends ApplicationAdapter {
                 hand=1;
             }
         }
+        if (city!=null) {
+            city.course.advanceIntro(VehiclePhysics.STEP);
+            if (!city.driving()) {
+                gas=brake=steer=0;
+                hand=1;
+            }
+        }
         driver.setInput(steer,gas,brake,hand);
-        if (view.tilt && !flat && !"road".equals(run) && (circuit==null || circuit.racing())) driver.setTilt(steer);
+        if (view.tilt && !flat && !"road".equals(run) && (circuit==null || circuit.racing()) && (city==null || city.driving())) driver.setTilt(steer);
         VehicleState state = scene.state();
         effects.sample(state,driver);
         driver.step(state,command);
         audio.step(driver,effects,gas);
         if (trafficEnabled && !event.active()) traffic.step(state,renderer.camera);
+        if (city!=null && !city.course.stunt()) scene.setPlayerMph(driver.mph());
         scene.step(command);
         for (int i=0;i<state.impactCount;i++)
             audio.impact(state.impactLayer[i],state.impactImpulse[i],state.impactSpeed[i]);
         progress.step(state,driver);
+        if (city!=null) {
+            city.course.step(VehiclePhysics.STEP,state,driver.driftIncrement());
+            if (city.course.finished() && !progress.finishCity(city.course,mode.ordinal()))
+                throw new IllegalStateException("City result rejected");
+        }
         if (circuit!=null) {
             circuit.afterStep();
             if (circuit.finished() && !progress.finishRace(circuit.race,circuit.mode))
@@ -487,7 +577,7 @@ final class DriveGame extends ApplicationAdapter {
         }
         if (log!=null) log.record(step,steer,gas,brake,hand,state,command,driver);
         if (log!=null && step>=1500) { log.dispose(); log=null; }
-        if (!flat && renderer.belowMap(state.y)) {
+        if (!flat && city==null && renderer.belowMap(state.y)) {
             if (circuit!=null) recoverCircuit(false);
             else reset();
         }
@@ -510,6 +600,7 @@ final class DriveGame extends ApplicationAdapter {
         if (home!=null) home.dispose();
         audio.dispose();
         effects.dispose();
+        if (city!=null) city.dispose();
         if (circuit!=null) circuit.dispose();
         renderer.dispose();
         scene.close();

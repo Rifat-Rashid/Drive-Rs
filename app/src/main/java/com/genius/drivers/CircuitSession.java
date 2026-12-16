@@ -12,11 +12,13 @@ import com.genius.drivers.rendering.DriveRenderer;
 import com.genius.drivers.rendering.CircuitMarkers;
 import com.genius.drivers.simulation.RaceField;
 import com.genius.drivers.ui.CircuitHud;
+import com.genius.drivers.ui.CourseLoading;
 
 final class CircuitSession implements Disposable {
     private enum State { LOAD_TRACK, LOAD_CARS, MODE, INTRO, DRIVE, RESULT }
     private State state=State.LOAD_TRACK;
-    private final String root;
+    private final String root,sceneName;
+    private CourseLoading loader=new CourseLoading();
     final CircuitRace race;
     final CircuitHud hud=new CircuitHud();
     final float[] cameraPose=new float[6];
@@ -32,6 +34,7 @@ final class CircuitSession implements Disposable {
     }
 
     CircuitSession(JsonValue selected,int carClass) {
+        sceneName=selected.getString("sceneName");
         root="local/circuits/"+selected.getString("title").toLowerCase(java.util.Locale.ROOT)+"/";
         JsonReader reader=new JsonReader();
         race=new CircuitRace(reader.parse(Gdx.files.internal(root+"race.json")),
@@ -40,7 +43,7 @@ final class CircuitSession implements Disposable {
         this.carClass=carClass;
     }
 
-    void start(DriveRenderer renderer,VehiclePhysics scene) { renderer.circuit(root,scene); }
+    void start(DriveRenderer renderer,VehiclePhysics scene) { renderer.circuit(root,null,scene); }
     boolean loading() { return state==State.LOAD_TRACK || state==State.LOAD_CARS; }
     boolean selecting() { return state==State.MODE; }
     boolean racing() { return state==State.DRIVE; }
@@ -50,16 +53,17 @@ final class CircuitSession implements Disposable {
     boolean load(DriveRenderer renderer,VehiclePhysics scene,float[] spawn) {
         if (state==State.LOAD_TRACK) {
             boolean ready=renderer.loadTrack();
-            hud.loading();
+            loader.draw("track",renderer.trackProgress(),sceneName);
             if (!ready) return false;
+            loader.dispose();
+            loader=null;
             field=new RaceField(race,scene,carClass);
             field.place(spawn);
             state=State.LOAD_CARS;
             return true;
         }
         boolean ready=renderer.loadCompetitors(field);
-        hud.loading();
-        if (ready) state=State.MODE;
+        if (hud.loading() && ready) state=State.MODE;
         return false;
     }
 
@@ -94,6 +98,7 @@ final class CircuitSession implements Disposable {
     }
 
     @Override public void dispose() {
+        if (loader!=null) loader.dispose();
         if (markers!=null) markers.dispose();
         if (field!=null) field.dispose();
         hud.dispose();

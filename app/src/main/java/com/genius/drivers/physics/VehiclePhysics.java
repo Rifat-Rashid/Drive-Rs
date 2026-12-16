@@ -1,5 +1,8 @@
 package com.genius.drivers.physics;
 
+import com.badlogic.gdx.math.Quaternion;
+import com.badlogic.gdx.utils.JsonValue;
+
 import java.util.ArrayList;
 
 /** One chassis in a native scene. Its owner advances all cars together on the simulation thread. */
@@ -15,6 +18,11 @@ public final class VehiclePhysics implements AutoCloseable {
     private final ArrayList<VehiclePhysics> members;
     private float[][] inputs, outputs;
     private long handle;
+    private Cones cones;
+    private Flags flags;
+    private float[] flagTrigger;
+    private int playerLayer;
+    private float playerMph;
 
     public VehiclePhysics(VehicleConfig config) {
         this(null, config, null);
@@ -53,6 +61,145 @@ public final class VehiclePhysics implements AutoCloseable {
 
     public synchronized void addPlane(float y) {
         addPlane(ownerHandle(), y);
+    }
+
+    /** Course props never count as vehicles or drivable surfaces. */
+    public abstract class Props implements AutoCloseable {
+        public static final int STRIDE = 8;
+        public final int count;
+        public final float[] poses;
+        private float[] previous, current;
+        private final Quaternion rotation = new Quaternion(), target = new Quaternion();
+
+        private Props(int count) {
+            this.count = count;
+            if (count == 0) throw new IllegalArgumentException("Empty prop group");
+            poses = new float[Math.multiplyExact(count, STRIDE)];
+        }
+
+        final void initialize() {
+            previous = poses.clone();
+            current = poses.clone();
+        }
+
+        abstract void read(float[] out);
+        @Override public abstract void close();
+
+        final void capture() {
+            float[] scratch = previous;
+            previous = current;
+            current = scratch;
+            read(current);
+        }
+
+        /** Render poses in simulation axes. Each row contains XYZ, quaternion XYZW and uniform scale. */
+        public float[] interpolate(float alpha) {
+            synchronized (owner) {
+                if (cones != this && flags != this) throw new IllegalStateException("Closed prop group");
+                if (!(alpha >= 0 && alpha <= 1)) throw new IllegalArgumentException("Interpolation fraction");
+                for (int i = 0; i < poses.length; i += STRIDE) {
+                    for (int j = i; j < i + 3; ++j)
+                        poses[j] = previous[j] + alpha * (current[j] - previous[j]);
+                    rotation.set(previous[i+3], previous[i+4], previous[i+5], previous[i+6]);
+                    target.set(current[i+3], current[i+4], current[i+5], current[i+6]);
+                    rotation.slerp(target, alpha).nor();
+                    poses[i+3] = rotation.x;
+                    poses[i+4] = rotation.y;
+                    poses[i+5] = rotation.z;
+                    poses[i+6] = rotation.w;
+                    poses[i+7] = current[i+7];
+                }
+                return poses;
+            }
+        }
+    }
+
+    public final class Cones extends Props {
+        private Cones(JsonValue group) {
+            super(group.size);
+            int index = 0;
+            for (JsonValue row : group) {
+                if (row.size != STRIDE) throw new IllegalArgumentException("Prop transform");
+                for (JsonValue component : row) poses[index++] = component.asFloat();
+            }
+            initialize();
+        }
+
+        @Override void read(float[] out) { readCones(handle, out); }
+
+        @Override public void close() {
+            synchronized (owner) {
+                if (cones != this) return;
+                detachCones(handle);
+                cones = null;
+            }
+        }
+    }
+
+    /** Attach only the named course's group, or return null if that course has no cones. */
+    public synchronized Cones addCones(JsonValue spec, String eventName) {
+        long scene = ownerHandle();
+        if (cones != null) throw new IllegalStateException("A prop group is already active");
+        if (spec.getInt("schemaVersion") != 1 || !spec.getBoolean("gravity") ||
+            spec.getInt("collision") != 0 || spec.getInt("constraints") != 0 || spec.getInt("interpolate") != 1)
+            throw new IllegalArgumentException("Unsupported prop settings");
+        JsonValue group = spec.require("groups").get(eventName);
+        if (group == null || !group.name.equals(eventName)) return null;
+        Cones next = new Cones(group);
+        attachCones(scene, spec.require("vertices").asFloatArray(), next.poses, spec.getInt("layer"),
+                spec.getFloat("mass"), spec.getFloat("drag"), spec.getFloat("angularDrag"));
+        cones = next;
+        return next;
+    }
+
+    /** A removed flag retains its slot and has scale zero. */
+    public final class Flags extends Props {
+        private Flags(int count) { super(count); }
+
+        @Override void read(float[] out) { readFlags(handle, out); }
+
+        @Override public void close() {
+            synchronized (owner) {
+                if (flags != this) return;
+                detachFlags(handle);
+                flags = null;
+            }
+        }
+    }
+
+    /** Configure the player's local +Z trigger capsule before attaching the drift course. */
+    public synchronized void setFlagTrigger(float[] centerRadiusHeight, int bodyLayer) {
+        ownerHandle();
+        if (flags != null) throw new IllegalStateException("Flag group is already active");
+        if (centerRadiusHeight == null || centerRadiusHeight.length != 5 || bodyLayer < 0 || bodyLayer >= 32)
+            throw new IllegalArgumentException("Invalid flag trigger");
+        flagTrigger = centerRadiusHeight.clone();
+        playerLayer = bodyLayer;
+    }
+
+    /** World XYZ and yaw in degrees, one row per flag. */
+    public synchronized Flags addFlags(float[][] sites) {
+        long scene = ownerHandle();
+        if (flags != null) throw new IllegalStateException("Flag group is already active");
+        if (flagTrigger == null) throw new IllegalStateException("Missing player trigger");
+        Flags next = new Flags(sites.length);
+        float[] markers = new float[sites.length * 4];
+        for (int i = 0; i < sites.length; ++i) {
+            if (sites[i].length != 4) throw new IllegalArgumentException("Flag transform");
+            System.arraycopy(sites[i], 0, markers, i * 4, 4);
+        }
+        attachFlags(scene, markers, flagTrigger, playerLayer);
+        next.read(next.poses);
+        next.initialize();
+        flags = next;
+        return next;
+    }
+
+    /** Game speed before this simulation step, used by flag trigger enters. */
+    public synchronized void setPlayerMph(float mph) {
+        ownerHandle();
+        if (!Float.isFinite(mph)) throw new IllegalArgumentException("Invalid player speed");
+        playerMph = mph;
     }
 
     /**
@@ -144,7 +291,9 @@ public final class VehiclePhysics implements AutoCloseable {
         if (command.motorTorque.length != state.rpm.length) throw new IllegalArgumentException("Wheel count");
         inputs[0] = command.encode();
         for (int i = 1; i < members.size(); ++i) inputs[i] = members.get(i).attachedCommand.encode();
-        simulate(scene, inputs, outputs);
+        simulate(scene, inputs, outputs, playerMph);
+        if (cones != null) cones.capture();
+        if (flags != null) flags.capture();
         decodeStates();
     }
 
@@ -176,6 +325,9 @@ public final class VehiclePhysics implements AutoCloseable {
             if (this == owner) {
                 for (int i = members.size() - 1; i >= 0; --i) members.get(i).release();
                 members.clear();
+                cones = null;
+                flags = null;
+                flagTrigger = null;
                 inputs = outputs = null;
             } else {
                 release();
@@ -187,6 +339,13 @@ public final class VehiclePhysics implements AutoCloseable {
 
     private static native long create(long owner, float[] parameters, float[] shapes);
     private static native void addPlane(long handle, float y);
+    private static native void attachCones(long handle, float[] vertices, float[] poses, int layer,
+                                           float mass, float drag, float angularDrag);
+    private static native void readCones(long handle, float[] poses);
+    private static native void detachCones(long handle);
+    private static native void attachFlags(long handle, float[] sites, float[] trigger, int bodyLayer);
+    private static native void readFlags(long handle, float[] poses);
+    private static native void detachFlags(long handle);
     private static native long cookMesh(float[] xyz, int[] indices);
     private static native void freeMesh(long mesh);
     private static native int attachMesh(long handle, long mesh, int layer);
@@ -195,6 +354,6 @@ public final class VehiclePhysics implements AutoCloseable {
     private static native float querySegment(long handle, float x, float y, float z,
                                              float endX, float endY, float endZ, int layerMask);
     private static native void resetBody(long handle, float x, float y, float z, float heading, float[] state);
-    private static native void simulate(long handle, float[][] commands, float[][] states);
+    private static native void simulate(long handle, float[][] commands, float[][] states, float playerMph);
     private static native void destroy(long handle);
 }

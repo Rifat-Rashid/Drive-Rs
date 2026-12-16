@@ -21,6 +21,9 @@ static_assert(MaxWheels == PX_MAX_NB_WHEELS, "Wheel count must match SDK");
 namespace {
 constexpr float Step = 0.01f;
 constexpr unsigned WheelLayer = 20;
+constexpr unsigned FlagLayer = 19, PlayerTriggerLayer = 25;
+constexpr float FlagTriggerMph = 15.f;
+constexpr unsigned FlagLifetime = static_cast<unsigned>((768.f / 60.f) / Step + 0.5f);
 constexpr uint32_t CollisionMasks[] = {
     34637312, 0, 0, 1061888, 51397648, 0, 0, 1048576,
     512, 1862913, 8175129, 9728, 799752, 7781896, 4243984, 1860609,
@@ -95,10 +98,14 @@ Sdk& sdk() {
     return instance;
 }
 
-PxFilterFlags simulationFilter(PxFilterObjectAttributes, PxFilterData a,
-                               PxFilterObjectAttributes, PxFilterData b,
+PxFilterFlags simulationFilter(PxFilterObjectAttributes attrA, PxFilterData a,
+                               PxFilterObjectAttributes attrB, PxFilterData b,
                                PxPairFlags& flags, const void*, PxU32) {
     if (!(a.word1 & b.word0) || !(b.word1 & a.word0)) return PxFilterFlag::eSUPPRESS;
+    if (PxFilterObjectIsTrigger(attrA) || PxFilterObjectIsTrigger(attrB)) {
+        flags = PxPairFlag::eTRIGGER_DEFAULT;
+        return PxFilterFlag::eDEFAULT;
+    }
     flags = PxPairFlag::eCONTACT_DEFAULT | PxPairFlag::eNOTIFY_TOUCH_FOUND |
             PxPairFlag::eNOTIFY_CONTACT_POINTS | PxPairFlag::ePRE_SOLVER_VELOCITY;
     return PxFilterFlag::eDEFAULT;
@@ -124,7 +131,31 @@ struct Impacts {
     }
 };
 
+struct Release {
+    template<class T> void operator()(T* object) const { object->release(); }
+};
+
+struct Flag {
+    std::unique_ptr<PxRigidActor, Release> actor;
+    bool struck = false;
+    unsigned remaining = 0;
+};
+
 struct Contacts final : PxSimulationEventCallback {
+    float playerMph = 0.f;
+    const PxRigidActor* player = nullptr;
+    unsigned playerLayer = 0;
+
+    // Only flag shapes have userData. Defer all actor changes until after
+    // fetchResults. A solid chassis collision does not require the speed gate.
+    void hitFlag(const PxShape& flag, const PxShape& other) const {
+        if (!flag.userData) return;
+        // The collision reports the attached body's GameObject if present.
+        const auto layer = other.getActor() == player ? playerLayer : other.getSimulationFilterData().word2;
+        if (layer == 10 || (layer == PlayerTriggerLayer && playerMph > FlagTriggerMph))
+            static_cast<Flag*>(flag.userData)->struck = true;
+    }
+
     // The SDK stores contactCount as a byte. One scratch array serves every
     // shape pair during synchronous fetchResults, including multi-point hits.
     std::array<PxContactPairPoint, std::numeric_limits<PxU8>::max()> points;
@@ -158,6 +189,8 @@ struct Contacts final : PxSimulationEventCallback {
             if (!(pair.events & PxPairFlag::eNOTIFY_TOUCH_FOUND) ||
                 (pair.flags & (PxContactPairFlag::eREMOVED_SHAPE_0 | PxContactPairFlag::eREMOVED_SHAPE_1)))
                 continue;
+            hitFlag(*pair.shapes[0], *pair.shapes[1]);
+            hitFlag(*pair.shapes[1], *pair.shapes[0]);
             const PxU32 n = pair.extractContacts(points.data(), points.size());
             PxVec3 total(0.f);
             for (PxU32 j = 0; j < n; ++j) total += points[j].impulse;
@@ -170,7 +203,18 @@ struct Contacts final : PxSimulationEventCallback {
     void onConstraintBreak(PxConstraintInfo*, PxU32) override {}
     void onWake(PxActor**, PxU32) override {}
     void onSleep(PxActor**, PxU32) override {}
-    void onTrigger(PxTriggerPair*, PxU32) override {}
+    void onTrigger(PxTriggerPair* pairs, PxU32 count) override {
+        if (playerMph <= FlagTriggerMph) return;
+        for (PxU32 i = 0; i < count; ++i) {
+            const auto& pair = pairs[i];
+            if (pair.status != PxPairFlag::eNOTIFY_TOUCH_FOUND ||
+                (pair.flags & (PxTriggerPairFlag::eREMOVED_SHAPE_TRIGGER |
+                               PxTriggerPairFlag::eREMOVED_SHAPE_OTHER))) continue;
+            if (pair.triggerShape->getSimulationFilterData().word2 == PlayerTriggerLayer &&
+                pair.otherShape->userData)
+                static_cast<Flag*>(pair.otherShape->userData)->struck = true;
+        }
+    }
     void onAdvance(const PxRigidBody* const*, const PxTransform*, PxU32) override {}
 };
 
@@ -195,8 +239,8 @@ struct ExcludeBody final : PxQueryFilterCallback {
     }
 };
 
-void attach(PxRigidActor& actor, const PxGeometry& shape, PxMaterial& material, unsigned layer,
-            bool staticSurface, const PxTransform& local = PxTransform(PxIdentity)) {
+PxShape* attach(PxRigidActor& actor, const PxGeometry& shape, PxMaterial& material, unsigned layer,
+                bool staticSurface, const PxTransform& local = PxTransform(PxIdentity)) {
     require(layer < 32 && local.isValid(), "Invalid collider");
     auto* item = PxRigidActorExt::createExclusiveShape(actor, shape, material);
     require(item, "Failed to create collision shape");
@@ -205,6 +249,13 @@ void attach(PxRigidActor& actor, const PxGeometry& shape, PxMaterial& material, 
     const PxFilterData filter(1u << layer, CollisionMasks[layer], layer, staticSurface ? 1 : 0);
     item->setQueryFilterData(filter);
     item->setSimulationFilterData(filter);
+    return item;
+}
+
+void attachFlag(PxRigidActor& actor, PxMaterial& material, Flag& flag) {
+    const PxBoxGeometry box(PxVec3(1.2372128f, 6.5f, 0.25f) * 0.5f);
+    const PxTransform center(PxVec3(-0.4877712f, 3.6257386f, 0.0058292765f));
+    attach(actor, box, material, FlagLayer, false, center)->userData = &flag;
 }
 
 TireCurve curve(const float* p) {
@@ -212,9 +263,6 @@ TireCurve curve(const float* p) {
     return {p[0], p[1], p[2], p[3], p[4]};
 }
 
-struct Release {
-    template<class T> void operator()(T* object) const { object->release(); }
-};
 using Surface = std::unique_ptr<PxRigidStatic, Release>;
 
 } // namespace
@@ -225,6 +273,10 @@ struct Vehicle::Scene {
     PxScene* physics;
     std::vector<Surface> planes;
     std::unordered_map<int, Surface> roads;
+    std::vector<std::unique_ptr<PxRigidDynamic, Release>> cones;
+    std::vector<float> coneBuffer;
+    std::vector<Flag> flags;
+    std::vector<float> flagBuffer;
     std::vector<Vehicle*> members;
     std::vector<PxVehicleWheels*> wheels;
     std::vector<PxVehicleWheelQueryResult> wheelResults;
@@ -241,9 +293,37 @@ struct Vehicle::Scene {
     }
 
     ~Scene() {
+        flags.clear();
+        cones.clear();
         roads.clear();
         planes.clear();
         physics->release();
+    }
+
+    void updateFlags() {
+        for (auto& flag : flags) {
+            if (!flag.struck) {
+                if (flag.remaining && --flag.remaining == 0) flag.actor.reset();
+                continue;
+            }
+            if (!flag.remaining) {
+                // Replace the stationary collider once. Subsequent enters
+                // restart removal without resetting pose, velocity or spin.
+                std::unique_ptr<PxRigidDynamic, Release> body(
+                    engine.physics->createRigidDynamic(flag.actor->getGlobalPose()));
+                require(body != nullptr, "Could not release flag");
+                attachFlag(*body, *engine.ground, flag);
+                require(PxRigidBodyExt::setMassAndUpdateInertia(*body, 5.f), "Invalid flag inertia");
+                body->setSleepThreshold(0.05f);
+                body->setMaxAngularVelocity(14.f);
+                body->setMaxDepenetrationVelocity(10.f);
+                body->setSolverIterationCounts(6, 1);
+                flag.actor = std::move(body);
+                physics->addActor(*flag.actor);
+            }
+            flag.remaining = FlagLifetime;
+            flag.struck = false;
+        }
     }
 
     Surface addSurface(const PxGeometry& geometry, const PxTransform& pose, unsigned layer) {
@@ -259,6 +339,7 @@ struct Vehicle::World {
     Sdk& engine = sdk();
     Impacts impacts;
     PxRigidDynamic* body = nullptr;
+    PxShape* flagTrigger = nullptr; // Exclusive, owned by body while the course is active.
     PxVehicleNoDrive* vehicle = nullptr;
     PxBatchQuery* query = nullptr;
     std::array<float, CommandBase + WheelCommand * MaxWheels> command{};
@@ -425,6 +506,7 @@ Vehicle::Vehicle(std::shared_ptr<Scene> shared, const float* data, size_t length
 }
 
 Vehicle::~Vehicle() {
+    if (world->flagTrigger) clearFlags();
     auto& members = scene->members;
     members.erase(std::find(members.begin(), members.end(), this));
     // Drop cached pointers to the outgoing body's wheel buffers.
@@ -487,6 +569,141 @@ bool Vehicle::removeRoad(int handle) {
     for (auto* car : scene->members) car->world->invalidateContacts(entry->second.get());
     scene->roads.erase(entry);
     return true;
+}
+
+void Vehicle::addCones(const float* vertices, size_t vertexFloats, const float* poses, size_t poseFloats,
+                       int layer, float mass, float drag, float angularDrag) {
+    require(scene->members.front() == this && scene->cones.empty(), "Invalid prop group owner");
+    require(vertices && vertexFloats >= 12 && vertexFloats % 3 == 0, "Invalid prop hull");
+    require(poses && poseFloats && poseFloats % 8 == 0, "Invalid prop poses");
+    require(layer >= 0 && layer < 32 && std::isfinite(mass) && mass > 0 &&
+            std::isfinite(drag) && drag >= 0 && std::isfinite(angularDrag) && angularDrag >= 0,
+            "Invalid prop parameters");
+    finite(vertices, vertexFloats);
+    finite(poses, poseFloats);
+
+    auto& engine = scene->engine;
+    PxConvexMeshDesc desc;
+    desc.points.count = static_cast<PxU32>(vertexFloats / 3);
+    desc.points.stride = 3 * sizeof(float);
+    desc.points.data = vertices;
+    desc.flags = PxConvexFlag::eCOMPUTE_CONVEX;
+    std::unique_ptr<PxConvexMesh, Release> mesh;
+    {
+        std::lock_guard lock(engine.cookingLock);
+        mesh.reset(engine.cooking->createConvexMesh(desc, engine.physics->getPhysicsInsertionCallback()));
+    }
+    require(mesh != nullptr, "Could not cook prop hull");
+
+    // Build off-scene so an invalid pose cannot leave a partial course attached.
+    decltype(scene->cones) actors;
+    actors.reserve(poseFloats / 8);
+    for (size_t offset = 0; offset < poseFloats; offset += 8) {
+        const float* p = poses + offset;
+        const PxQuat q(p[3], p[4], p[5], p[6]);
+        const PxMeshScale scale{PxVec3(p[7]), PxQuat(PxIdentity)};
+        require(q.isUnit() && scale.isValidForConvexMesh(), "Invalid prop transform");
+        std::unique_ptr<PxRigidDynamic, Release> body(
+            engine.physics->createRigidDynamic(PxTransform(vec(p), q)));
+        require(body != nullptr, "Could not create prop");
+        attach(*body, PxConvexMeshGeometry(mesh.get(), scale), *engine.ground, layer, false);
+        require(PxRigidBodyExt::setMassAndUpdateInertia(*body, mass), "Invalid prop inertia");
+        body->setLinearDamping(drag);
+        body->setAngularDamping(angularDrag);
+        body->setSleepThreshold(0.05f);
+        body->setMaxAngularVelocity(14.f);
+        body->setMaxDepenetrationVelocity(10.f);
+        body->setSolverIterationCounts(6, 1);
+        actors.push_back(std::move(body));
+    }
+    scene->coneBuffer.assign(poses, poses + poseFloats);
+    for (auto& actor : actors) scene->physics->addActor(*actor);
+    scene->cones.swap(actors);
+}
+
+const float* Vehicle::conePoses(size_t poseFloats) {
+    require(!scene->cones.empty() && poseFloats == scene->coneBuffer.size(), "Invalid prop state size");
+    float* out = scene->coneBuffer.data();
+    for (const auto& actor : scene->cones) {
+        const auto pose = actor->getGlobalPose();
+        write(out, pose.p);
+        out[3] = pose.q.x;
+        out[4] = pose.q.y;
+        out[5] = pose.q.z;
+        out[6] = pose.q.w;
+        out += 8; // Keep the authored scale.
+    }
+    return scene->coneBuffer.data();
+}
+
+void Vehicle::clearCones() {
+    scene->cones.clear();
+    scene->coneBuffer.clear();
+}
+
+void Vehicle::addFlags(const float* markers, size_t markerFloats, const float* trigger, size_t triggerFloats,
+                       int bodyLayer) {
+    require(scene->members.front() == this && scene->flags.empty(), "Invalid flag group owner");
+    require(markers && markerFloats && markerFloats % 4 == 0, "Invalid flag sites");
+    require(trigger && triggerFloats == 5 && trigger[3] > 0.f && trigger[4] > 2.f * trigger[3] &&
+            bodyLayer >= 0 && bodyLayer < 32, "Invalid player capsule");
+    finite(markers, markerFloats);
+    finite(trigger, triggerFloats);
+    auto& engine = scene->engine;
+    // Keep flag addresses stable for their exclusive shapes' callbacks.
+    std::vector<Flag> flags(markerFloats / 4);
+    for (auto& flag : flags) {
+        const PxQuat heading(markers[3] * (PxPi / 180.f), PxVec3(0, 1, 0));
+        flag.actor.reset(engine.physics->createRigidStatic(PxTransform(vec(markers), heading)));
+        require(flag.actor != nullptr, "Could not create flag");
+        attachFlag(*flag.actor, *engine.ground, flag);
+        markers += 4;
+    }
+    scene->flagBuffer.resize(flags.size() * 8);
+
+    // An overlap-only shape. It must not change suspension raycasts, chassis
+    // mass or solid contacts. Restrict its notifications to course flags.
+    const PxCapsuleGeometry capsule(trigger[3], trigger[4] * 0.5f - trigger[3]);
+    auto* sensor = PxRigidActorExt::createExclusiveShape(*world->body, capsule, *engine.car,
+                                                        PxShapeFlag::eTRIGGER_SHAPE);
+    require(sensor, "Could not create flag trigger");
+    sensor->setLocalPose(PxTransform(vec(trigger), PxQuat(-PxHalfPi, PxVec3(0, 1, 0))));
+    sensor->setSimulationFilterData(PxFilterData(1u << PlayerTriggerLayer, 1u << FlagLayer,
+                                                PlayerTriggerLayer, 0));
+    world->flagTrigger = sensor;
+    scene->contacts.player = world->body;
+    scene->contacts.playerLayer = bodyLayer;
+    for (auto& flag : flags) scene->physics->addActor(*flag.actor);
+    scene->flags.swap(flags);
+}
+
+const float* Vehicle::flagPoses(size_t poseFloats) {
+    require(!scene->flags.empty() && poseFloats == scene->flagBuffer.size(), "Invalid flag state size");
+    float* out = scene->flagBuffer.data();
+    for (const auto& flag : scene->flags) {
+        if (flag.actor) {
+            const auto pose = flag.actor->getGlobalPose();
+            write(out, pose.p);
+            out[3] = pose.q.x;
+            out[4] = pose.q.y;
+            out[5] = pose.q.z;
+            out[6] = pose.q.w;
+        }
+        out[7] = flag.actor ? 1.f : 0.f;
+        out += 8;
+    }
+    return scene->flagBuffer.data();
+}
+
+void Vehicle::clearFlags() {
+    require(scene->members.front() == this, "Invalid flag group owner");
+    if (world->flagTrigger) {
+        world->body->detachShape(*world->flagTrigger);
+        world->flagTrigger = nullptr;
+    }
+    scene->contacts.player = nullptr;
+    scene->flags.clear();
+    scene->flagBuffer.clear();
 }
 
 float Vehicle::roadHeight(float x, float y, float z) const {
@@ -571,7 +788,7 @@ void Vehicle::World::applyCommand() {
     }
 }
 
-void Vehicle::advance() {
+void Vehicle::advance(float playerMph) {
     require(scene->members.front() == this, "Only the scene owner can advance physics");
     const auto count = static_cast<PxU32>(memberCount());
     scene->wheels.resize(count);
@@ -588,8 +805,10 @@ void Vehicle::advance() {
     auto& physics = *scene->physics;
     PxVehicleUpdates(Step, physics.getGravity(), *scene->engine.pairs, count,
                      scene->wheels.data(), scene->wheelResults.data());
+    scene->contacts.playerMph = playerMph;
     physics.simulate(Step);
     physics.fetchResults(true);
+    scene->updateFlags();
 }
 
 unsigned Vehicle::snapshot(float* out) const {
