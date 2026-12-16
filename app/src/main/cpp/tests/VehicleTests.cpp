@@ -120,6 +120,80 @@ static void testScene(const Values& config, const Values& geometry, bool mesh) {
                 mesh ? "mesh" : "plane", restY, load, speed, z, yaw, turnX, stop, state[7]);
 }
 
+static void testStreaming(const Values& config, const Values& geometry) {
+    constexpr float left[] = {-10, 0, -20, -10, 0, 20, 0, 0, 20, 0, 0, -20};
+    constexpr uint32_t indices[] = {0, 1, 2, 2, 3, 0};
+    constexpr float right[] = {0, 0, -20, 0, 0, 20, 10, 0, 20,
+                               10, 0, 20, 10, 0, -20, 0, 0, -20};
+    RoadMesh chunk(left, 12, indices, 6);
+    Vehicle car(config.data(), config.size(), geometry.data(), geometry.size());
+    car.addPlane(-1.f);
+    int current = car.addMesh(chunk, 15);
+    const int neighbor = car.addMesh(RoadMesh(right, 18), 9);
+    check(current > 0 && neighbor > 0 && current != neighbor, "Invalid chunk handles");
+    check(!car.removeRoad(0) && !car.removeRoad(-1), "Invalid handles must be inert");
+    {
+        Vehicle other(config.data(), config.size(), geometry.data(), geometry.size());
+        int second = other.addMesh(chunk, 15);
+        check(!other.removeRoad(current) && !car.removeRoad(second), "Handle crossed scenes");
+    }
+    bool rejected = false;
+    try { car.addMesh(chunk, 32); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    check(rejected, "Invalid contact layer accepted");
+    rejected = false;
+    try { RoadMesh bad(left, 12); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    check(rejected, "Incomplete triangle accepted");
+    rejected = false;
+    constexpr uint32_t invalid[] = {0, 1, 4};
+    try { RoadMesh bad(left, 12, invalid, 3); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    check(rejected, "Out-of-range vertex accepted");
+
+    Values input(CommandBase + car.wheels() * WheelCommand);
+    Values state(StateBase + car.wheels() * WheelState);
+    for (unsigned i = 0; i < car.wheels(); ++i) {
+        const auto* w = config.data() + ConfigBase + WheelConfig * i;
+        auto* c = input.data() + CommandBase + WheelCommand * i;
+        c[3] = w[15];
+        c[4] = w[20];
+        c[5] = w[10];
+    }
+    auto verifyContacts = [&](int leftLayer, int rightLayer) {
+        car.snapshot(state.data());
+        for (unsigned i = 0; i < car.wheels(); ++i) {
+            const auto* hit = state.data() + StateBase + WheelState * i;
+            const int expected = config[ConfigBase + WheelConfig * i] < 0 ? leftLayer : rightLayer;
+            check(hit[7] == expected, "Incorrect contact after streaming operation");
+            if (expected == -1) check(hit[3] == 0, "Unloaded contact retained spring force");
+        }
+    };
+    car.reset(0, 1.5f, 0, 0);
+    for (int i = 0; i < 300; ++i) car.step(input.data());
+    verifyContacts(15, 9);
+    float rest = state[1];
+    for (int i = 0; i < 512; ++i) {
+        int previous = current;
+        check(car.removeRoad(previous), "Could not detach road");
+        verifyContacts(-1, 9);
+        if (i == 0) {
+            car.step(input.data());
+            verifyContacts(-1, 9);
+        }
+        current = car.addMesh(chunk, 15);
+        check(!car.removeRoad(previous), "Stale handle detached replacement");
+        car.step(input.data());
+        verifyContacts(15, 9);
+    }
+    check(car.removeRoad(neighbor) && car.removeRoad(current), "Final chunk unload");
+    verifyContacts(-1, -1);
+    for (int i = 0; i < 300; ++i) car.step(input.data());
+    verifyContacts(0, 0);
+    check(std::fabs(state[1] - rest + 1.f) < .01f, "Static plane lost after chunk unload");
+    std::printf("streaming swaps=512 restY=%.5f lowerPlaneY=%.5f\n", rest, state[1]);
+}
+
 int main(int argc, char**) {
     try {
         // A synthetic four-wheel fixture permits testing a clean checkout.
@@ -136,6 +210,7 @@ int main(int argc, char**) {
         }
         testScene(config, shapes, false);
         testScene(config, shapes, true);
+        testStreaming(config, shapes);
         std::puts("PASS");
         return 0;
     } catch (const std::exception& ex) {

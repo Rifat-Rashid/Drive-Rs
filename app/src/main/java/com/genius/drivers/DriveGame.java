@@ -57,7 +57,7 @@ final class DriveGame extends ApplicationAdapter {
             int choice=save.getInteger("mode",1);
             if (choice>=0 && choice<3) mode=SuperDriftController.Mode.values()[choice];
         }
-        renderer = new DriveRenderer(GEOMETRY);
+        renderer = new DriveRenderer();
         Gdx.input.setInputProcessor(view);
         hud = new DriveHud();
         garage = new Garage();
@@ -70,6 +70,7 @@ final class DriveGame extends ApplicationAdapter {
         if (scene!=null) {
             audio.dispose();
             effects.dispose();
+            renderer.bind(null);
             scene.close();
         }
         selected=(index+vehicles.size)%vehicles.size;
@@ -90,9 +91,9 @@ final class DriveGame extends ApplicationAdapter {
             scene.addPlane(0);
             spawn = new float[4];
         } else {
-            DriveRenderer.collision(scene,GEOMETRY+"collision.bin",15);
-            DriveRenderer.collision(scene,GEOMETRY+"terrain.bin",9);
-            spawn = new JsonReader().parse(Gdx.files.internal(GEOMETRY+"spawn.json")).asFloatArray();
+            renderer.bind(scene);
+            String origin = "road".equals(run) || "manual".equals(run) ? "spawn.json" : "roundabout.json";
+            spawn = new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
         renderer.setVehicle(config,GEOMETRY,vehicle.getString("mesh"));
         reset();
@@ -108,6 +109,7 @@ final class DriveGame extends ApplicationAdapter {
         for (int i=0; i<config.count; i++)
             clearance=Math.max(clearance,config.radius[i]-config.wheelY[i]+config.suspensionDistance[i]);
         scene.reset(spawn[0],spawn[1]+clearance,spawn[2],spawn[3]);
+        if (!flat && !renderer.stream(spawn[0],spawn[2])) throw new IllegalStateException("Start outside world");
         view.reset();
         accumulator = 0;
         paused = false;
@@ -121,6 +123,7 @@ final class DriveGame extends ApplicationAdapter {
     @Override public void render() {
         if (bench!=null) { bench.render(); return; }
         float delta = Math.min(.1f,Gdx.graphics.getDeltaTime());
+        if (!flat && !renderer.stream(scene.state().x,scene.state().z)) reset();
         view.sample();
         if (choosing) {
             switch (garage.input()) {

@@ -58,18 +58,50 @@ Java_com_genius_drivers_physics_VehiclePhysics_addPlane(JNIEnv* env, jclass, jlo
     checked(env, [&] { get(scene).addPlane(height); });
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_genius_drivers_physics_VehiclePhysics_addMesh(JNIEnv* env, jclass, jlong scene, jfloatArray xyz,
-                                                       jintArray triangles, jint layer) {
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_cookMesh(JNIEnv* env, jclass, jfloatArray xyz,
+                                                       jintArray triangles) {
+    jlong mesh = 0;
     checked(env, [&] {
-        if (!triangles) throw std::invalid_argument("Missing mesh indices");
         const auto vertices = floats(env, xyz);
-        std::vector<uint32_t> indices(env->GetArrayLength(triangles));
-        if (!indices.empty()) {
+        std::vector<uint32_t> indices;
+        if (triangles) {
+            indices.resize(env->GetArrayLength(triangles));
+            if (indices.empty()) throw std::invalid_argument("Missing mesh indices");
             env->GetIntArrayRegion(triangles, 0, indices.size(), reinterpret_cast<jint*>(indices.data()));
         }
-        get(scene).addMesh(vertices.data(), vertices.size(), indices.data(), indices.size(), layer);
+        mesh = reinterpret_cast<jlong>(new RoadMesh(vertices.data(), vertices.size(),
+                                                    triangles ? indices.data() : nullptr, indices.size()));
     });
+    return mesh;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_freeMesh(JNIEnv*, jclass, jlong mesh) {
+    delete reinterpret_cast<RoadMesh*>(mesh);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_attachMesh(JNIEnv* env, jclass, jlong scene,
+                                                         jlong mesh, jint layer) {
+    jint id = 0;
+    checked(env, [&] {
+        if (!mesh) throw std::invalid_argument("Missing road mesh");
+        id = get(scene).addMesh(*reinterpret_cast<RoadMesh*>(mesh), layer);
+    });
+    return id;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_detachMesh(JNIEnv* env, jclass, jlong scene,
+                                                         jint handle, jfloatArray state) {
+    bool removed = false;
+    checked(env, [&] {
+        auto& vehicle = get(scene);
+        removed = vehicle.removeRoad(handle);
+        if (removed) writeState(env, vehicle, state);
+    });
+    return removed;
 }
 
 extern "C" JNIEXPORT void JNICALL

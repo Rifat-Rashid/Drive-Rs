@@ -20,13 +20,64 @@ public final class VehiclePhysics implements AutoCloseable {
         addPlane(scene(), y);
     }
 
-    /** Vertices use +Z forward. For an upward face, (b-a) cross (c-a) points up. */
-    public void addRoad(float[] xyz, int[] triangles) {
-        addRoad(xyz, triangles, 15);
+    /**
+     * Reusable native triangle mesh. Close when evicting it from a cache.
+     * Active scene attachments keep their own references until removed.
+     */
+    public static final class Road implements AutoCloseable {
+        private long mesh;
+
+        private Road(float[] xyz, int[] triangles) {
+            mesh = cookMesh(xyz, triangles);
+            if (mesh == 0) throw new IllegalStateException("Could not cook road mesh");
+        }
+
+        @Override public synchronized void close() {
+            if (mesh != 0) freeMesh(mesh);
+            mesh = 0;
+        }
     }
 
-    public synchronized void addRoad(float[] xyz, int[] triangles, int layer) {
-        addMesh(scene(), xyz, triangles, layer);
+    /** Cook without changing a scene. Vertices use +Z forward, with (b-a) cross (c-a) pointing outward. */
+    public static Road cookRoad(float[] xyz, int[] triangles) {
+        if (triangles == null) throw new IllegalArgumentException("Missing mesh indices");
+        return new Road(xyz, triangles);
+    }
+
+    /** Cook unindexed triangles, nine floats per face. */
+    public static Road cookRoad(float[] xyz) {
+        return new Road(xyz, null);
+    }
+
+    public int addRoad(float[] xyz, int[] triangles) {
+        return addRoad(xyz, triangles, 15);
+    }
+
+    public int addRoad(float[] xyz, int[] triangles, int layer) {
+        try (Road road = cookRoad(xyz, triangles)) {
+            return addRoad(road, layer);
+        }
+    }
+
+    public int addRoad(float[] xyz, int layer) {
+        try (Road road = cookRoad(xyz)) {
+            return addRoad(road, layer);
+        }
+    }
+
+    /** Attach between fixed steps. The positive return value identifies this attachment only. */
+    public synchronized int addRoad(Road road, int layer) {
+        synchronized (road) {
+            if (road.mesh == 0) throw new IllegalStateException("Road mesh is closed");
+            return attachMesh(scene(), road.mesh, layer);
+        }
+    }
+
+    /** Unload a chunk and clear its wheel contacts. Stale handles are harmless. */
+    public synchronized boolean removeRoad(int roadHandle) {
+        if (!detachMesh(scene(), roadHandle, state.packet)) return false;
+        state.decode();
+        return true;
     }
 
     public synchronized void reset(float x, float y, float z, float headingDegrees) {
@@ -57,7 +108,10 @@ public final class VehiclePhysics implements AutoCloseable {
 
     private static native long create(float[] parameters, float[] shapes);
     private static native void addPlane(long handle, float y);
-    private static native void addMesh(long handle, float[] xyz, int[] indices, int layer);
+    private static native long cookMesh(float[] xyz, int[] indices);
+    private static native void freeMesh(long mesh);
+    private static native int attachMesh(long handle, long mesh, int layer);
+    private static native boolean detachMesh(long handle, int roadHandle, float[] state);
     private static native void resetBody(long handle, float x, float y, float z, float heading, float[] state);
     private static native void simulate(long handle, float[] command, float[] state);
     private static native void destroy(long handle);

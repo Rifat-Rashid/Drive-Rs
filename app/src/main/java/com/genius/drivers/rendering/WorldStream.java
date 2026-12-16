@@ -1,0 +1,189 @@
+package com.genius.drivers.rendering;
+
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.utils.Disposable;
+import com.badlogic.gdx.utils.JsonReader;
+import com.badlogic.gdx.utils.JsonValue;
+import com.genius.drivers.physics.VehiclePhysics;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Decode and cook away from the GL thread. Attach and release between complete simulation ticks. */
+final class WorldStream implements Disposable {
+    private static final String BASE="local/chunks/";
+    private static final int SIDE=500;
+    private final ExecutorService worker=Executors.newSingleThreadExecutor(task->new Thread(task,"World data"));
+    private final Map<String,Texture> textures=new HashMap<>();
+    private final Map<Integer,Tile> catalog=new HashMap<>();
+    private final List<Tile> desired=new ArrayList<>();
+    private final List<Tile> active=new ArrayList<>();
+    private Future<Data> request;
+    private Tile pending;
+    private VehiclePhysics physics;
+    final List<Geometry> visible=new ArrayList<>();
+    private int current=Integer.MIN_VALUE;
+
+    private static final class Tile {
+        final int x,z;
+        final boolean road;
+        final String stem;
+        Geometry geometry;
+        Data data;
+        int ground, pavement;
+
+        Tile(int x,int z,boolean road) {
+            this.x=x;
+            this.z=z;
+            this.road=road;
+            stem=BASE+x+"_"+z;
+        }
+
+        float distance(float px,float pz) {
+            float dx=Math.max(0, Math.abs(px-(x+.5f)*SIDE)-SIDE*.5f);
+            float dz=Math.max(0, Math.abs(pz-(z+.5f)*SIDE)-SIDE*.5f);
+            return dx*dx+dz*dz;
+        }
+
+        void attach(VehiclePhysics world) {
+            if (world==null) return;
+            ground=world.addRoad(data.terrain,9);
+            if (data.road!=null) pavement=world.addRoad(data.road,15);
+        }
+
+        void detach(VehiclePhysics world) {
+            if (world!=null) {
+                if (ground>0) world.removeRoad(ground);
+                if (pavement>0) world.removeRoad(pavement);
+            }
+            ground=pavement=0;
+        }
+    }
+
+    private static final class Data implements AutoCloseable {
+        VehiclePhysics.Road road, terrain;
+        Geometry.Upload render;
+
+        Data(Tile tile,Set<String> cached) {
+            try {
+                terrain=VehiclePhysics.cookRoad(Geometry.collision(tile.stem+".ter.drz"));
+                if (tile.road) road=VehiclePhysics.cookRoad(Geometry.collision(tile.stem+".col.drz"));
+                render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached);
+            } catch (RuntimeException failure) {
+                close();
+                throw failure;
+            }
+        }
+
+        @Override public void close() {
+            if (terrain!=null) terrain.close();
+            if (road!=null) road.close();
+            if (render!=null) render.close();
+            render=null;
+        }
+    }
+
+    WorldStream() {
+        for (JsonValue item : new JsonReader().parse(Gdx.files.internal(BASE+"index.json"))) {
+            Tile t=new Tile(item.getInt(0),item.getInt(1),item.getInt(2)!=0);
+            if (catalog.put(id(t.x,t.z),t)!=null) throw new IllegalArgumentException("Duplicate cell "+t.stem);
+        }
+    }
+
+    static int cell(float p) { return (int)Math.floor(p/SIDE); }
+    static int id(int x,int z) { return (x<<16) | (z&65535); }
+
+    void bind(VehiclePhysics scene) {
+        if (physics==scene) return;
+        for (Tile t : active) t.detach(physics);
+        physics=scene;
+        for (Tile t : active) t.attach(scene);
+    }
+
+    private void upload(Tile tile,Data data) {
+        if (tile.data!=null || !desired.contains(tile)) {
+            data.close();
+            return;
+        }
+        tile.data=data;
+        tile.geometry=new Geometry(BASE,data.render,textures);
+        data.render=null;
+        tile.attach(physics);
+        active.add(tile);
+        visible.add(tile.geometry);
+        Gdx.app.debug("World","Loaded "+tile.x+","+tile.z);
+    }
+
+    private Data finish() {
+        try { return request.get(); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        catch (ExecutionException e) { throw new IllegalStateException("Loading "+pending.stem,e.getCause()); }
+        finally { request=null; }
+    }
+
+    private void select(int x,int z,float px,float pz) {
+        current=id(x,z);
+        desired.clear();
+        for (int i=x-1;i<=x+1;i++) for (int j=z-1;j<=z+1;j++) {
+            Tile t=catalog.get(id(i,j));
+            if (t!=null) desired.add(t);
+        }
+        desired.sort(Comparator.comparingDouble(t->t.distance(px,pz)));
+        for (int i=active.size()-1;i>=0;i--) {
+            Tile t=active.get(i);
+            if (desired.contains(t)) continue;
+            active.remove(i);
+            visible.remove(t.geometry);
+            t.detach(physics);
+            t.geometry.dispose();
+            t.geometry=null;
+            t.data.close();
+            t.data=null;
+        }
+        Set<Texture> used=new HashSet<>();
+        for (Geometry geo:visible) for (Geometry.Part p:geo.parts) used.add(p.texture);
+        Iterator<Map.Entry<String,Texture>> it=textures.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String,Texture> e=it.next();
+            if (!e.getKey().isEmpty() && !used.contains(e.getValue())) {
+                e.getValue().dispose();
+                it.remove();
+            }
+        }
+        Gdx.app.log("World","Cell "+x+","+z+" retained="+active.size()+" target="+desired.size());
+    }
+
+    boolean update(float px,float pz) {
+        int x=cell(px),z=cell(pz);
+        if (id(x,z)!=current) select(x,z,px,pz);
+        Tile here=catalog.get(current);
+        if (here==null) return false;
+        if (request!=null && (pending==here || request.isDone())) upload(pending,finish());
+        if (here.data==null) upload(here,new Data(here,null));
+        if (request==null) {
+            for (Tile t:desired) if (t.data==null) {
+                pending=t;
+                Set<String> cached=new HashSet<>(textures.keySet());
+                request=worker.submit(()->new Data(t,cached));
+                break;
+            }
+        }
+        return true;
+    }
+
+    @Override public void dispose() {
+        worker.shutdown();
+        if (request!=null) finish().close();
+        bind(null);
+        for (Tile tile:active) {
+            tile.geometry.dispose();
+            tile.data.close();
+        }
+        Geometry.releaseTextures(textures);
+        active.clear();
+        visible.clear();
+    }
+}

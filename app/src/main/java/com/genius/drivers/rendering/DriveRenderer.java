@@ -14,16 +14,16 @@ public final class DriveRenderer implements Disposable {
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
     private VehicleConfig vehicle;
     private Geometry car;
-    private final Geometry world;
+    private final WorldStream world;
     private final Sky sky = new Sky();
     private final ShaderProgram shader;
     private int[] mounts;
 
-    public DriveRenderer(String base) {
+    public DriveRenderer() {
         shader = new ShaderProgram(Gdx.files.internal("shaders/surface.vert"),
                                    Gdx.files.internal("shaders/surface.frag"));
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
-        world = new Geometry(base,"world.bin");
+        world = new WorldStream();
         camera.near = .16f;
         camera.far = 610;
     }
@@ -46,8 +46,12 @@ public final class DriveRenderer implements Disposable {
         }
     }
 
-    public static void collision(VehiclePhysics scene, String file, int layer) {
-        Geometry.attach(scene,file,layer);
+    public void bind(VehiclePhysics scene) {
+        world.bind(scene);
+    }
+
+    public boolean stream(float x,float z) {
+        return world.update(x,z);
     }
 
     public void resize(int w, int h) {
@@ -79,7 +83,7 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformf("u_brake",braking);
         shader.setUniformi("u_tex",0);
         shader.setUniformMatrix("u_model",identity);
-        for (Geometry.Part part : world.parts) {
+        for (Geometry tile : world.visible) for (Geometry.Part part : tile.parts) {
             if (!camera.frustum.boundsInFrustum(part.bounds)) continue;
             if ((part.flags&1)!=0) gl.glDisable(GL20.GL_CULL_FACE);
             render(part,part.flags|16);

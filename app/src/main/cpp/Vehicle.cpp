@@ -4,7 +4,11 @@
 #include <PxPhysicsAPI.h>
 #include <android/log.h>
 #include <algorithm>
+#include <atomic>
+#include <limits>
+#include <mutex>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace drive {
@@ -47,6 +51,7 @@ struct Sdk {
     PxFoundation* foundation;
     PxPhysics* physics;
     PxCooking* cooking;
+    std::mutex cookingLock;
     PxDefaultCpuDispatcher* dispatcher;
     PxMaterial* car;
     PxMaterial* ground;
@@ -120,6 +125,11 @@ TireCurve curve(const float* p) {
     return {p[0], p[1], p[2], p[3], p[4]};
 }
 
+struct Release {
+    template<class T> void operator()(T* object) const { object->release(); }
+};
+using Surface = std::unique_ptr<PxRigidStatic, Release>;
+
 } // namespace
 
 struct Vehicle::World {
@@ -128,7 +138,8 @@ struct Vehicle::World {
     PxRigidDynamic* body = nullptr;
     PxVehicleNoDrive* vehicle = nullptr;
     PxBatchQuery* query = nullptr;
-    std::vector<PxRigidStatic*> surfaces;
+    std::vector<Surface> planes;
+    std::unordered_map<int, Surface> roads;
     unsigned count = 0;
     Tire tires[MaxWheels]{};
     float wheelY[MaxWheels]{};
@@ -140,18 +151,19 @@ struct Vehicle::World {
         if (query) query->release();
         if (vehicle) vehicle->free();
         if (body) body->release();
-        for (auto* surface : surfaces) surface->release();
+        roads.clear();
+        planes.clear();
         if (scene) scene->release();
     }
 
     void createBody(const float* data, const float* shapes, size_t shapeLength);
     void configureWheels(const float* data);
-    void addSurface(const PxGeometry& geometry, const PxTransform& pose, unsigned layer) {
-        auto* actor = engine.physics->createRigidStatic(pose);
-        require(actor, "Invalid surface pose");
-        surfaces.push_back(actor);
+    Surface addSurface(const PxGeometry& geometry, const PxTransform& pose, unsigned layer) {
+        Surface actor(engine.physics->createRigidStatic(pose));
+        require(actor != nullptr, "Invalid surface pose");
         attach(*actor, geometry, *engine.ground, layer, true);
         scene->addActor(*actor);
+        return actor;
     }
 };
 
@@ -172,10 +184,11 @@ void Vehicle::World::createBody(const float* data, const float* p, size_t length
             desc.points.stride = 3 * sizeof(float);
             desc.points.data = p;
             desc.flags = PxConvexFlag::eCOMPUTE_CONVEX;
-            auto* mesh = engine.cooking->createConvexMesh(desc, engine.physics->getPhysicsInsertionCallback());
-            require(mesh, "Could not cook convex chassis");
-            attach(*body, PxConvexMeshGeometry(mesh), *engine.car, layer, false);
-            mesh->release();
+            std::lock_guard lock(engine.cookingLock);
+            std::unique_ptr<PxConvexMesh, Release> mesh(
+                engine.cooking->createConvexMesh(desc, engine.physics->getPhysicsInsertionCallback()));
+            require(mesh != nullptr, "Could not cook convex chassis");
+            attach(*body, PxConvexMeshGeometry(mesh.get()), *engine.car, layer, false);
             p += desc.points.count * 3;
         } else {
             require(end - p >= 6, "Truncated collider");
@@ -300,12 +313,14 @@ unsigned Vehicle::wheels() const { return world->count; }
 
 void Vehicle::addPlane(float height) {
     require(std::isfinite(height), "Invalid plane height");
-    world->addSurface(PxPlaneGeometry(), PxTransformFromPlaneEquation(PxPlane(0, 1, 0, -height)), 0);
+    auto pose = PxTransformFromPlaneEquation(PxPlane(0, 1, 0, -height));
+    world->planes.push_back(world->addSurface(PxPlaneGeometry(), pose, 0));
 }
 
-void Vehicle::addMesh(const float* xyz, size_t floats, const uint32_t* indices, size_t count, int layer) {
-    require(floats >= 9 && floats % 3 == 0 && count >= 3 && count % 3 == 0 &&
-            layer >= 0 && layer < 32, "Invalid road mesh");
+RoadMesh::RoadMesh(const float* xyz, size_t floats, const uint32_t* indices, size_t count) {
+    require(xyz && floats >= 9 && floats % 3 == 0, "Invalid road vertices");
+    require(indices ? count >= 3 && count % 3 == 0 : count == 0 && floats % 9 == 0,
+            "Invalid road triangles");
     finite(xyz, floats);
     for (size_t i = 0; i < count; ++i) require(indices[i] < floats / 3, "Road index out of bounds");
     PxTriangleMeshDesc desc;
@@ -315,11 +330,44 @@ void Vehicle::addMesh(const float* xyz, size_t floats, const uint32_t* indices, 
     desc.triangles.count = static_cast<PxU32>(count / 3);
     desc.triangles.stride = 3 * sizeof(uint32_t);
     desc.triangles.data = indices;
-    Sdk& engine = world->engine;
-    auto* mesh = engine.cooking->createTriangleMesh(desc, engine.physics->getPhysicsInsertionCallback());
+    Sdk& engine = sdk();
+    std::lock_guard lock(engine.cookingLock);
+    mesh = engine.cooking->createTriangleMesh(desc, engine.physics->getPhysicsInsertionCallback());
     require(mesh, "Could not cook road mesh");
-    world->addSurface(PxTriangleMeshGeometry(mesh), PxTransform(PxIdentity), layer);
-    mesh->release();
+}
+
+RoadMesh::~RoadMesh() { mesh->release(); }
+
+int Vehicle::addMesh(const float* xyz, size_t floats, const uint32_t* indices, size_t count, int layer) {
+    require(indices && count > 0, "Missing road triangles");
+    return addMesh(RoadMesh(xyz, floats, indices, count), layer);
+}
+
+int Vehicle::addMesh(const RoadMesh& road, int layer) {
+    require(layer >= 0 && layer < 32, "Invalid road layer");
+    // Do not recycle IDs. A stale handle can survive a scene or vehicle change.
+    static std::atomic<uint64_t> nextId{1};
+    const auto id = nextId.fetch_add(1, std::memory_order_relaxed);
+    require(id <= std::numeric_limits<int>::max(), "Road handles exhausted");
+    world->roads.emplace(int(id), world->addSurface(PxTriangleMeshGeometry(road.mesh),
+                                                    PxTransform(PxIdentity), layer));
+    return int(id);
+}
+
+bool Vehicle::removeRoad(int handle) {
+    auto& w = *world;
+    auto entry = w.roads.find(handle);
+    if (entry == w.roads.end()) return false;
+    // All query results belong to the last completed step. Invalidate the
+    // affected contacts before releasing the actor and its exclusive shape.
+    const auto* actor = entry->second.get();
+    for (unsigned i = 0; i < w.count; ++i) {
+        if (w.results[i].tireContactActor == actor) w.results[i] = PxWheelQueryResult();
+        if (w.rays[i].hasBlock && w.rays[i].block.actor == actor) w.rays[i] = PxRaycastQueryResult{};
+        if (w.hits[i].actor == actor) w.hits[i] = PxRaycastHit{};
+    }
+    w.roads.erase(entry);
+    return true;
 }
 
 void Vehicle::reset(float x, float y, float z, float heading) {
