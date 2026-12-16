@@ -24,6 +24,7 @@ constexpr unsigned WheelLayer = 20, PavementLayer = 15;
 constexpr unsigned FlagLayer = 19, PlayerTriggerLayer = 25;
 constexpr float FlagTriggerMph = 15.f;
 constexpr unsigned FlagLifetime = static_cast<unsigned>((768.f / 60.f) / Step + 0.5f);
+constexpr unsigned FenceLifetime = static_cast<unsigned>((384.f / 60.f) / Step + 0.5f);
 constexpr uint32_t CollisionMasks[] = {
     34637312, 0, 0, 1061888, 51397648, 0, 0, 1048576,
     512, 1862913, 8175129, 9728, 799752, 7781896, 4243984, 1860609,
@@ -137,6 +138,11 @@ struct Release {
 
 struct Flag {
     std::unique_ptr<PxRigidActor, Release> actor;
+    PxVec3 halfExtents = PxVec3(1.2372128f, 6.5f, 0.25f) * 0.5f;
+    PxVec3 center = PxVec3(-0.4877712f, 3.6257386f, 0.0058292765f);
+    PxTransform lastPose{PxIdentity};
+    float mass = 5.f;
+    bool fence = false;
     bool struck = false;
     unsigned remaining = 0;
 };
@@ -145,15 +151,27 @@ struct Contacts final : PxSimulationEventCallback {
     float playerMph = 0.f;
     const PxRigidActor* player = nullptr;
     unsigned playerLayer = 0;
+    std::vector<Flag*> entered;
 
-    // Only flag shapes have userData. Defer all actor changes until after
+    // Storage is reserved once, before attaching the group. Each slot can
+    // appear at most once per step, even if several shapes enter it together.
+    void mark(Flag& flag) {
+        if (flag.struck) return;
+        flag.struck = true;
+        entered.push_back(&flag);
+    }
+
+    // Only breakable shapes have userData. Defer all actor changes until after
     // fetchResults. A solid chassis collision does not require the speed gate.
-    void hitFlag(const PxShape& flag, const PxShape& other) const {
+    void hitFlag(const PxShape& flag, const PxShape& other) {
         if (!flag.userData) return;
-        // The collision reports the attached body's GameObject if present.
-        const auto layer = other.getActor() == player ? playerLayer : other.getSimulationFilterData().word2;
+        // Attached bodies take precedence over individual shape layers. Each
+        // AI vehicle has a layer-10 root, even when its layer-12 child hits.
+        const auto* actor = other.getActor();
+        const auto layer = actor == player ? playerLayer :
+                           actor->userData ? 10u : other.getSimulationFilterData().word2;
         if (layer == 10 || (layer == PlayerTriggerLayer && playerMph > FlagTriggerMph))
-            static_cast<Flag*>(flag.userData)->struck = true;
+            mark(*static_cast<Flag*>(flag.userData));
     }
 
     // The SDK stores contactCount as a byte. One scratch array serves every
@@ -212,7 +230,7 @@ struct Contacts final : PxSimulationEventCallback {
                                PxTriggerPairFlag::eREMOVED_SHAPE_OTHER))) continue;
             if (pair.triggerShape->getSimulationFilterData().word2 == PlayerTriggerLayer &&
                 pair.otherShape->userData)
-                static_cast<Flag*>(pair.otherShape->userData)->struck = true;
+                mark(*static_cast<Flag*>(pair.otherShape->userData));
         }
     }
     void onAdvance(const PxRigidBody* const*, const PxTransform*, PxU32) override {}
@@ -253,9 +271,8 @@ PxShape* attach(PxRigidActor& actor, const PxGeometry& shape, PxMaterial& materi
 }
 
 void attachFlag(PxRigidActor& actor, PxMaterial& material, Flag& flag) {
-    const PxBoxGeometry box(PxVec3(1.2372128f, 6.5f, 0.25f) * 0.5f);
-    const PxTransform center(PxVec3(-0.4877712f, 3.6257386f, 0.0058292765f));
-    attach(actor, box, material, FlagLayer, false, center)->userData = &flag;
+    attach(actor, PxBoxGeometry(flag.halfExtents), material, FlagLayer, false,
+           PxTransform(flag.center))->userData = &flag;
 }
 
 TireCurve curve(const float* p) {
@@ -278,8 +295,9 @@ struct Vehicle::Scene {
         std::vector<float> poses;
     };
     std::unordered_map<int, ConeGroup> cones;
-    std::vector<Flag> flags;
-    std::vector<float> flagBuffer;
+    std::vector<Flag> flags, fences;
+    std::vector<Flag*> moving, released;
+    std::vector<float> flagBuffer, fenceBuffer;
     std::vector<Vehicle*> members;
     std::vector<PxVehicleWheels*> wheels;
     std::vector<PxVehicleWheelQueryResult> wheelResults;
@@ -297,6 +315,7 @@ struct Vehicle::Scene {
 
     ~Scene() {
         flags.clear();
+        fences.clear();
         cones.clear();
         roads.clear();
         planes.clear();
@@ -304,11 +323,21 @@ struct Vehicle::Scene {
     }
 
     void updateFlags() {
-        for (auto& flag : flags) {
-            if (!flag.struck) {
-                if (flag.remaining && --flag.remaining == 0) flag.actor.reset();
-                continue;
+        // Thousands of untouched fence segments can share the scene. Only
+        // count down active bodies and process newly entered shapes.
+        for (size_t i = 0; i < moving.size();) {
+            auto& flag = *moving[i];
+            if (!flag.struck && --flag.remaining == 0) {
+                flag.lastPose = flag.actor->getGlobalPose();
+                flag.actor.reset();
+                moving[i] = moving.back();
+                moving.pop_back();
+            } else {
+                ++i;
             }
+        }
+        for (auto* entered : contacts.entered) {
+            auto& flag = *entered;
             if (!flag.remaining) {
                 // Replace the stationary collider once. Subsequent enters
                 // restart removal without resetting pose, velocity or spin.
@@ -316,17 +345,20 @@ struct Vehicle::Scene {
                     engine.physics->createRigidDynamic(flag.actor->getGlobalPose()));
                 require(body != nullptr, "Could not release flag");
                 attachFlag(*body, *engine.ground, flag);
-                require(PxRigidBodyExt::setMassAndUpdateInertia(*body, 5.f), "Invalid flag inertia");
+                require(PxRigidBodyExt::setMassAndUpdateInertia(*body, flag.mass), "Invalid prop inertia");
                 body->setSleepThreshold(0.05f);
                 body->setMaxAngularVelocity(14.f);
                 body->setMaxDepenetrationVelocity(10.f);
                 body->setSolverIterationCounts(6, 1);
                 flag.actor = std::move(body);
                 physics->addActor(*flag.actor);
+                moving.push_back(entered);
+                if (flag.fence) released.push_back(entered);
             }
-            flag.remaining = FlagLifetime;
+            flag.remaining = flag.fence ? FenceLifetime : FlagLifetime;
             flag.struck = false;
         }
+        contacts.entered.clear();
     }
 
     Surface addSurface(const PxGeometry& geometry, const PxTransform& pose, unsigned layer) {
@@ -342,7 +374,8 @@ struct Vehicle::World {
     Sdk& engine = sdk();
     Impacts impacts;
     PxRigidDynamic* body = nullptr;
-    PxShape* flagTrigger = nullptr; // Exclusive, owned by body while the course is active.
+    PxShape* flagTrigger = nullptr; // One overlap shape for both road fences and course flags.
+    std::array<float, 5> triggerSpec{};
     PxVehicleNoDrive* vehicle = nullptr;
     PxBatchQuery* query = nullptr;
     std::array<float, CommandBase + WheelCommand * MaxWheels> command{};
@@ -509,7 +542,14 @@ Vehicle::Vehicle(std::shared_ptr<Scene> shared, const float* data, size_t length
 }
 
 Vehicle::~Vehicle() {
-    if (world->flagTrigger) clearFlags();
+    if (world->flagTrigger) {
+        scene->contacts.entered.clear();
+        scene->moving.clear();
+        scene->released.clear();
+        scene->fences.clear();
+        scene->fenceBuffer.clear();
+        clearFlags();
+    }
     auto& members = scene->members;
     members.erase(std::find(members.begin(), members.end(), this));
     // Drop cached pointers to the outgoing body's wheel buffers.
@@ -553,12 +593,43 @@ int Vehicle::addMesh(const float* xyz, size_t floats, const uint32_t* indices, s
     return addMesh(RoadMesh(xyz, floats, indices, count), layer);
 }
 
-int Vehicle::addMesh(const RoadMesh& road, int layer) {
-    require(layer >= 0 && layer < 32, "Invalid road layer");
-    // Do not recycle IDs. A stale handle can survive a scene or vehicle change.
+// Do not recycle IDs. A stale handle can survive a scene or vehicle change.
+static int nextSurfaceId() {
     static std::atomic<uint64_t> nextId{1};
     const auto id = nextId.fetch_add(1, std::memory_order_relaxed);
     require(id <= std::numeric_limits<int>::max(), "Road handles exhausted");
+    return int(id);
+}
+
+int Vehicle::addBarriers(const float* spec, size_t specSize, const float* poses, size_t poseFloats, int layer) {
+    require(spec && specSize == 9 && poses && poseFloats && poseFloats % 9 == 0, "Barrier data");
+    require(layer >= 0 && layer < 32 && poseFloats / 9 <= 65535, "Barrier count or layer");
+    const PxBoxGeometry box(vec(spec) * .5f);
+    const PxVec3 center = vec(spec + 3);
+    require(box.isValid() && center.isFinite() && spec[6] >= 0 && spec[7] >= 0 &&
+            spec[8] >= 0 && spec[8] <= 1, "Barrier properties");
+    auto* physics = scene->engine.physics;
+    std::unique_ptr<PxMaterial, Release> material(physics->createMaterial(spec[6], spec[7], spec[8]));
+    Surface actor(physics->createRigidStatic(PxTransform(PxIdentity)));
+    require(actor && material, "Failed to allocate barriers");
+    for (size_t i = 0; i < poseFloats; i += 9) {
+        const auto p = poses + i;
+        const auto forward = vec(p + 3), up = vec(p + 6);
+        require(forward.isNormalized() && up.isNormalized() && PxAbs(forward.dot(up)) < .001f,
+                "Invalid barrier orientation");
+        const PxMat33 basis(up.cross(forward), up, forward);
+        const PxTransform pose(vec(p) + basis * center, PxQuat(basis).getNormalized());
+        attach(*actor, box, *material, unsigned(layer), true, pose);
+    }
+    const int id = nextSurfaceId();
+    scene->physics->addActor(*actor);
+    scene->roads.emplace(id, std::move(actor));
+    return id;
+}
+
+int Vehicle::addMesh(const RoadMesh& road, int layer) {
+    require(layer >= 0 && layer < 32, "Invalid road layer");
+    const int id = nextSurfaceId();
     scene->roads.emplace(int(id), scene->addSurface(PxTriangleMeshGeometry(road.mesh),
                                                     PxTransform(PxIdentity), layer));
     return int(id);
@@ -648,42 +719,84 @@ void Vehicle::clearCones(int group) {
 
 void Vehicle::addFlags(const float* markers, size_t markerFloats, const float* trigger, size_t triggerFloats,
                        int bodyLayer) {
-    require(scene->members.front() == this && scene->flags.empty(), "Invalid flag group owner");
-    require(markers && markerFloats && markerFloats % 4 == 0, "Invalid flag sites");
+    attachBreakables(markers, markerFloats, trigger, triggerFloats, bodyLayer, false);
+}
+
+void Vehicle::addFences(const float* rows, size_t rowFloats, const float* trigger, size_t triggerFloats,
+                        int bodyLayer) {
+    attachBreakables(rows, rowFloats, trigger, triggerFloats, bodyLayer, true);
+}
+
+void Vehicle::attachBreakables(const float* rows, size_t rowFloats, const float* trigger, size_t triggerFloats,
+                               int bodyLayer, bool fences) {
+    const size_t stride = fences ? 14 : 4;
+    auto& group = fences ? scene->fences : scene->flags;
+    require(scene->members.front() == this && group.empty(), "Invalid breakable group owner");
+    require(rows && rowFloats && rowFloats % stride == 0 && rowFloats / stride <= (1u << 24),
+            "Invalid prop sites");
     require(trigger && triggerFloats == 5 && trigger[3] > 0.f && trigger[4] > 2.f * trigger[3] &&
             bodyLayer >= 0 && bodyLayer < 32, "Invalid player capsule");
-    finite(markers, markerFloats);
+    finite(rows, rowFloats);
     finite(trigger, triggerFloats);
+    if (world->flagTrigger) {
+        require(scene->contacts.playerLayer == static_cast<unsigned>(bodyLayer) &&
+                std::equal(trigger, trigger + triggerFloats, world->triggerSpec.begin()),
+                "Conflicting player capsule");
+    }
     auto& engine = scene->engine;
     // Keep flag addresses stable for their exclusive shapes' callbacks.
-    std::vector<Flag> flags(markerFloats / 4);
+    std::vector<Flag> flags(rowFloats / stride);
+    std::vector<PxActor*> actors;
+    actors.reserve(flags.size());
     for (auto& flag : flags) {
-        const PxQuat heading(markers[3] * (PxPi / 180.f), PxVec3(0, 1, 0));
-        flag.actor.reset(engine.physics->createRigidStatic(PxTransform(vec(markers), heading)));
+        PxQuat rotation;
+        if (fences) {
+            flag.fence = true;
+            rotation = PxQuat(rows[3], rows[4], rows[5], rows[6]);
+            flag.halfExtents = vec(rows + 7);
+            flag.center = vec(rows + 10);
+            flag.mass = rows[13];
+            require(rotation.isSane() && PxBoxGeometry(flag.halfExtents).isValid() && flag.mass > 0,
+                    "Invalid fence properties");
+            rotation.normalize();
+        } else {
+            rotation = PxQuat(rows[3] * (PxPi / 180.f), PxVec3(0, 1, 0));
+        }
+        flag.actor.reset(engine.physics->createRigidStatic(PxTransform(vec(rows), rotation)));
         require(flag.actor != nullptr, "Could not create flag");
         attachFlag(*flag.actor, *engine.ground, flag);
-        markers += 4;
+        actors.push_back(flag.actor.get());
+        rows += stride;
     }
-    scene->flagBuffer.resize(flags.size() * 8);
+    size_t total = scene->flags.size() + scene->fences.size() + flags.size();
+    scene->contacts.entered.reserve(total);
+    scene->moving.reserve(total);
+    if (fences) scene->released.reserve(flags.size());
+    auto& buffer = fences ? scene->fenceBuffer : scene->flagBuffer;
+    buffer.resize(flags.size() * (fences ? 9 : 8));
 
     // An overlap-only shape. It must not change suspension raycasts, chassis
-    // mass or solid contacts. Restrict its notifications to course flags.
-    const PxCapsuleGeometry capsule(trigger[3], trigger[4] * 0.5f - trigger[3]);
-    auto* sensor = PxRigidActorExt::createExclusiveShape(*world->body, capsule, *engine.car,
-                                                        PxShapeFlag::eTRIGGER_SHAPE);
-    require(sensor, "Could not create flag trigger");
-    sensor->setLocalPose(PxTransform(vec(trigger), PxQuat(-PxHalfPi, PxVec3(0, 1, 0))));
-    sensor->setSimulationFilterData(PxFilterData(1u << PlayerTriggerLayer, 1u << FlagLayer,
-                                                PlayerTriggerLayer, 0));
-    world->flagTrigger = sensor;
-    scene->contacts.player = world->body;
-    scene->contacts.playerLayer = bodyLayer;
-    for (auto& flag : flags) scene->physics->addActor(*flag.actor);
-    scene->flags.swap(flags);
+    // mass or solid contacts. Restrict its notifications to layer 19.
+    if (!world->flagTrigger) {
+        const PxCapsuleGeometry capsule(trigger[3], trigger[4] * 0.5f - trigger[3]);
+        auto* sensor = PxRigidActorExt::createExclusiveShape(*world->body, capsule, *engine.car,
+                                                            PxShapeFlag::eTRIGGER_SHAPE);
+        require(sensor, "Could not create flag trigger");
+        sensor->setLocalPose(PxTransform(vec(trigger), PxQuat(-PxHalfPi, PxVec3(0, 1, 0))));
+        sensor->setSimulationFilterData(PxFilterData(1u << PlayerTriggerLayer, 1u << FlagLayer,
+                                                    PlayerTriggerLayer, 0));
+        world->flagTrigger = sensor;
+        std::copy_n(trigger, triggerFloats, world->triggerSpec.begin());
+        scene->contacts.player = world->body;
+        scene->contacts.playerLayer = bodyLayer;
+    }
+    scene->physics->addActors(actors.data(), static_cast<PxU32>(actors.size()));
+    group.swap(flags);
 }
 
 const float* Vehicle::flagPoses(size_t poseFloats) {
-    require(!scene->flags.empty() && poseFloats == scene->flagBuffer.size(), "Invalid flag state size");
+    require(!scene->flags.empty() && poseFloats == scene->flagBuffer.size(),
+            "Invalid flag state size");
     float* out = scene->flagBuffer.data();
     for (const auto& flag : scene->flags) {
         if (flag.actor) {
@@ -700,13 +813,40 @@ const float* Vehicle::flagPoses(size_t poseFloats) {
     return scene->flagBuffer.data();
 }
 
+size_t Vehicle::fencePoses(const float*& data, size_t capacity) {
+    require(scene->members.front() == this && !scene->fences.empty() && capacity >= scene->released.size() * 9,
+            "Invalid fence state buffer");
+    float* out = scene->fenceBuffer.data();
+    data = out;
+    for (const auto* flag : scene->released) {
+        const auto pose = flag->actor ? flag->actor->getGlobalPose() : flag->lastPose;
+        out[0] = static_cast<float>(flag - scene->fences.data());
+        write(out + 1, pose.p);
+        out[4] = pose.q.x;
+        out[5] = pose.q.y;
+        out[6] = pose.q.z;
+        out[7] = pose.q.w;
+        out[8] = flag->actor ? 1.f : 0.f;
+        out += 9;
+    }
+    return scene->released.size();
+}
+
 void Vehicle::clearFlags() {
     require(scene->members.front() == this, "Invalid flag group owner");
-    if (world->flagTrigger) {
+    // Closing a drift zone retires only its course markers. The road may
+    // still have moving segments and a history of expired fence slots.
+    auto removeMarkers = [](std::vector<Flag*>& list) {
+        list.erase(std::remove_if(list.begin(), list.end(), [](const Flag* f) { return !f->fence; }),
+                   list.end());
+    };
+    removeMarkers(scene->contacts.entered);
+    removeMarkers(scene->moving);
+    if (world->flagTrigger && scene->fences.empty()) {
         world->body->detachShape(*world->flagTrigger);
         world->flagTrigger = nullptr;
+        scene->contacts.player = nullptr;
     }
-    scene->contacts.player = nullptr;
     scene->flags.clear();
     scene->flagBuffer.clear();
 }

@@ -42,6 +42,7 @@ public:
     void addPlane(float height);
     int addMesh(const float* xyz, size_t floats, const uint32_t* indices, size_t count, int layer);
     int addMesh(const RoadMesh& road, int layer);
+    int addBarriers(const float* spec, size_t specSize, const float* poses, size_t poseFloats, int layer);
     bool removeRoad(int handle);
     float roadHeight(float x, float y, float z) const;
     float linecastDistance(float x, float y, float z, float endX, float endY, float endZ,
@@ -56,6 +57,12 @@ public:
     void addFlags(const float* markers, size_t markerFloats, const float* trigger, size_t triggerFloats,
                   int bodyLayer);
     const float* flagPoses(size_t poseFloats);
+    // Road props occupy the same layer and use the same player sensor as flags.
+    // Each input is XYZ, quaternion XYZW, half extents, local center and mass.
+    void addFences(const float* rows, size_t rowFloats, const float* trigger, size_t triggerFloats,
+                   int bodyLayer);
+    // Return every released slot, including expired slots. Output stride is nine floats.
+    size_t fencePoses(const float*& data, size_t capacity);
     void clearFlags();
     void reset(float x, float y, float z, float headingDegrees);
     void setCommand(const float* command);
@@ -69,6 +76,8 @@ private:
     struct World;
     Vehicle(std::shared_ptr<Scene> shared, const float* config, size_t configLength,
             const float* shapes, size_t shapeLength);
+    void attachBreakables(const float* rows, size_t rowFloats, const float* trigger, size_t triggerFloats,
+                          int bodyLayer, bool fences);
     // The scene outlives every member's body, wheel constraints and query.
     std::shared_ptr<Scene> scene;
     std::unique_ptr<World> world;

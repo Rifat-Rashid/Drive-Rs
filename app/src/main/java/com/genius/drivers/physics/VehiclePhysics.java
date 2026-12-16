@@ -4,6 +4,7 @@ import com.badlogic.gdx.math.Quaternion;
 import com.badlogic.gdx.utils.JsonValue;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 
 /** One chassis in a native scene. Its owner advances all cars together on the simulation thread. */
 public final class VehiclePhysics implements AutoCloseable {
@@ -21,6 +22,7 @@ public final class VehiclePhysics implements AutoCloseable {
     private final ArrayList<Cones> cones = new ArrayList<>();
     private int nextGroup;
     private Flags flags;
+    private boolean fences;
     private float[] flagTrigger;
     private int playerLayer;
     private float playerMph;
@@ -198,12 +200,15 @@ public final class VehiclePhysics implements AutoCloseable {
         }
     }
 
-    /** Configure the player's local +Z trigger capsule before attaching the drift course. */
+    /** Configure the player's local +Z trigger capsule before attaching flags or fences. */
     public synchronized void setFlagTrigger(float[] centerRadiusHeight, int bodyLayer) {
         ownerHandle();
-        if (flags != null) throw new IllegalStateException("Flag group is already active");
         if (centerRadiusHeight == null || centerRadiusHeight.length != 5 || bodyLayer < 0 || bodyLayer >= 32)
             throw new IllegalArgumentException("Invalid flag trigger");
+        if (flags != null || fences) {
+            if (playerLayer == bodyLayer && Arrays.equals(flagTrigger, centerRadiusHeight)) return;
+            throw new IllegalStateException("Cannot replace the active player trigger");
+        }
         flagTrigger = centerRadiusHeight.clone();
         playerLayer = bodyLayer;
     }
@@ -226,7 +231,22 @@ public final class VehiclePhysics implements AutoCloseable {
         return next;
     }
 
-    /** Game speed before this simulation step, used by flag trigger enters. */
+    /** Each row holds world XYZ, quaternion XYZW, scaled half extents, local center and mass. */
+    public synchronized void addFences(float[] rows) {
+        long scene = ownerHandle();
+        if (fences) throw new IllegalStateException("Fence group is already active");
+        if (flagTrigger == null) throw new IllegalStateException("Missing player trigger");
+        attachFences(scene, rows, flagTrigger, playerLayer);
+        fences = true;
+    }
+
+    /** Each released slot persists as index, world XYZ, quaternion XYZW and alive (1 or 0). */
+    public synchronized int readFences(float[] out) {
+        long scene = ownerHandle();
+        return fences ? readFencePoses(scene, out) : 0;
+    }
+
+    /** Game speed before this simulation step, used by player trigger enters. */
     public synchronized void setPlayerMph(float mph) {
         ownerHandle();
         if (!Float.isFinite(mph)) throw new IllegalArgumentException("Invalid player speed");
@@ -363,6 +383,7 @@ public final class VehiclePhysics implements AutoCloseable {
                 members.clear();
                 cones.clear();
                 flags = null;
+                fences = false;
                 flagTrigger = null;
                 inputs = outputs = null;
             } else {
@@ -382,8 +403,15 @@ public final class VehiclePhysics implements AutoCloseable {
     private static native void attachFlags(long handle, float[] sites, float[] trigger, int bodyLayer);
     private static native void readFlags(long handle, float[] poses);
     private static native void detachFlags(long handle);
+    private static native void attachFences(long handle, float[] rows, float[] trigger, int bodyLayer);
+    private static native int readFencePoses(long handle, float[] out);
     private static native long cookMesh(float[] xyz, int[] indices);
     private static native void freeMesh(long mesh);
+    /** Attach oriented race walls to the shared scene. Retire the group with removeRoad. */
+    public synchronized int addBarriers(float[] spec, float[] poses, int layer) {
+        return attachBarriers(ownerHandle(),spec,poses,layer);
+    }
+    private static native int attachBarriers(long handle, float[] spec, float[] poses, int layer);
     private static native int attachMesh(long handle, long mesh, int layer);
     private static native boolean detachMesh(long handle, int roadHandle, float[][] states);
     private static native float queryRoadHeight(long handle, float x, float y, float z);

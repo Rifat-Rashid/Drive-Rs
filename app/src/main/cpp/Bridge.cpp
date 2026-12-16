@@ -109,6 +109,18 @@ Java_com_genius_drivers_physics_VehiclePhysics_attachMesh(JNIEnv* env, jclass, j
     return id;
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_attachBarriers(JNIEnv* env, jclass, jlong scene,
+                                                            jfloatArray spec, jfloatArray poses, jint layer) {
+    jint id = 0;
+    checked(env, [&] {
+        auto box = floats(env, spec);
+        auto walls = floats(env, poses);
+        id = get(scene).addBarriers(box.data(), box.size(), walls.data(), walls.size(), layer);
+    });
+    return id;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_detachMesh(JNIEnv* env, jclass, jlong scene,
                                                          jint handle, jobjectArray states) {
@@ -170,6 +182,30 @@ Java_com_genius_drivers_physics_VehiclePhysics_readFlags(JNIEnv* env, jclass, jl
 extern "C" JNIEXPORT void JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_detachFlags(JNIEnv* env, jclass, jlong scene) {
     checked(env, [&] { get(scene).clearFlags(); });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_attachFences(JNIEnv* env, jclass, jlong scene,
+                                                            jfloatArray rows, jfloatArray trigger,
+                                                            jint bodyLayer) {
+    checked(env, [&] {
+        const auto boxes = floats(env, rows);
+        const auto capsule = floats(env, trigger);
+        get(scene).addFences(boxes.data(), boxes.size(), capsule.data(), capsule.size(), bodyLayer);
+    });
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_readFencePoses(JNIEnv* env, jclass, jlong scene,
+                                                              jfloatArray out) {
+    jint count = 0;
+    checked(env, [&] {
+        if (!out) throw std::invalid_argument("Missing fence buffer");
+        const float* data = nullptr;
+        count = static_cast<jint>(get(scene).fencePoses(data, env->GetArrayLength(out)));
+        if (count > 0) env->SetFloatArrayRegion(out, 0, count * 9, data);
+    });
+    return count;
 }
 
 extern "C" JNIEXPORT void JNICALL
