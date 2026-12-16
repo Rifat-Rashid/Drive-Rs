@@ -7,8 +7,7 @@ import java.util.Arrays;
  * low orders, the sixteen combustion events per two revolutions and the intake pulses.
  * Pipe lengths, resonances and gains are voicing choices, not measured vehicle data.
  */
-final class VeyronEngine {
-    private static final int RATE = EngineMixer.RATE;
+final class VeyronEngine extends EngineVoice {
     private static final float FIRINGS_PER_RPM = 8f / (60 * RATE);
     private static final float[] SINE = new float[2049];
     static {
@@ -22,26 +21,6 @@ final class VeyronEngine {
             1.03f, .94f, 1.07f, .81f, 1.12f, .97f, 1.05f, .89f
     };
 
-    /** Constant peak gain band-pass. Frequencies stay in Hz as the engine sweeps through them. */
-    private static final class Resonance {
-        final float gain, a1, a2;
-        float s1, s2;
-        Resonance(int hz, float q) {
-            double w = 2 * Math.PI * hz / RATE;
-            double alpha = Math.sin(w) / (2 * q);
-            gain = (float) (alpha / (1 + alpha));
-            a1 = (float) (2 * Math.cos(w) / (1 + alpha));
-            a2 = (float) ((alpha - 1) / (1 + alpha));
-        }
-        float filter(float input) {
-            float x = gain * input, y = x + s1;
-            s1 = a1 * y + s2;
-            s2 = a2 * y - x;
-            return y;
-        }
-        void clear() { s1 = s2 = 0; }
-    }
-
     private final Resonance chest = new Resonance(116, 1.65f);
     private final Resonance cavity = new Resonance(74, 1.9f);
     private final Resonance pipe = new Resonance(316, 1.8f);
@@ -50,9 +29,6 @@ final class VeyronEngine {
     private final Resonance air = new Resonance(2730, 1.05f);
     private final Resonance bypass = new Resonance(4780, 1.55f);
     private final float[] runners = new float[64], reflections = new float[512];
-    private final float[] echoes = new float[2048];
-    private float bass;
-    private int echo;
     private int index, slot, gear, seed;
     private float targetRpm, targetPedal, targetSpool, targetBoost;
     private float rpm, pedal, spool, boost, cut, fade;
@@ -64,8 +40,8 @@ final class VeyronEngine {
     VeyronEngine() { reset(); }
 
     void reset() {
-        index = slot = gear = afterfire = echo = 0;
-        bass = 0;
+        index = slot = gear = afterfire = 0;
+        resetStereo();
         seed = 0x518bd617;
         targetRpm = rpm = 850;
         targetPedal = targetSpool = targetBoost = pedal = spool = boost = cut = fade = 0;
@@ -74,7 +50,6 @@ final class VeyronEngine {
         shifting = false;
         Arrays.fill(runners, 0);
         Arrays.fill(reflections, 0);
-        Arrays.fill(echoes, 0);
         chest.clear();
         cavity.clear();
         pipe.clear();
@@ -194,26 +169,6 @@ final class VeyronEngine {
         return (.16f + 1.23f * draw) * flow + (.04f + .36f * draw + 1.5f * dump) * hiss
                 + .68f * dump * bypass.filter(noise)
                 + .034f * spool * (.1f + draw + dump) * whistle;
-    }
-
-    /**
-     * Short, unequal early reflections across the chase camera. Keep the low end centered
-     * and add only a side signal, so a phone downmix recovers the original mono samples.
-     */
-    void stereo(short[] center, short[] output) {
-        for (int i = 0; i < center.length; ++i) {
-            int sample = center[i];
-            bass += .026f * (sample - bass);
-            echoes[echo] = sample - bass;
-            float reflected = .22f * echoes[(echo - 317) & 2047]
-                    - .19f * echoes[(echo - 509) & 2047] + .11f * echoes[(echo - 1193) & 2047]
-                    - .08f * echoes[(echo - 1619) & 2047];
-            echo = (echo + 1) & 2047;
-            int room = 31744 - Math.abs(sample);
-            int side = Math.max(-room, Math.min(room, Math.round(reflected)));
-            output[i * 2] = (short) (sample + side);
-            output[i * 2 + 1] = (short) (sample - side);
-        }
     }
 
     private float noise() {

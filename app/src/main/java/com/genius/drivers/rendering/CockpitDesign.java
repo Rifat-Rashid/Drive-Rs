@@ -20,13 +20,14 @@ final class CockpitDesign {
         utility=height>1.77f;
         classic=id.equals("MazdaMX5") || id.equals("HachiRoku") || id.equals("Mercedes190E")
                 || id.equals("80's Pickup") || id.equals("ToyotaMK2") || id.equals("M3_E30_racing");
-        boolean fast=id.equals("PaganiHuayra") || id.equals("VeyronSS")
+        boolean fast=id.equals("LaFerrari") || id.equals("PaganiHuayra") || id.equals("VeyronSS")
                 || id.equals("KonicalReggie") || id.equals("McLaren720s")
                 || id.equals("FerrariFF") || id.equals("LamborghiniHuracanSTO");
         limit=fast?(metric?480:320):(metric?320:200);
         int color=utility?0xc59865:0xdc462a;
         int leather=0x292b30;
         switch (id) {
+            case "LaFerrari": leather=0x211e20; color=0xf52b20; break;
             case "PaganiHuayra": leather=0x874521; color=0xf0b56f; break;
             case "VeyronSS": leather=0xa83e19; color=0xff984a; break;
             case "PorscheGT3RS": case "Porsche911GT2": color=0xffc33a; break;

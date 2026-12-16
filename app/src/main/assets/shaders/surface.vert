@@ -1,9 +1,9 @@
 #version 300 es
 precision highp float;
-in vec3 a_position;
-in vec3 a_normal;
-in vec2 a_texCoord0;
-in vec4 a_color;
+layout(location=0) in vec3 a_position;
+layout(location=1) in vec3 a_normal;
+layout(location=2) in vec2 a_texCoord0;
+layout(location=3) in vec4 a_color;
 uniform mat4 u_viewProjection;
 uniform mat4 u_model;
 uniform bool u_enhanced, u_garage;
@@ -90,7 +90,8 @@ void main() {
         if (((u_mode>>21)&7)==6) {
             // Three crossed quads share one anchor. Vary the axis per anchor,
             // keeping both roots inside the baked clearance around the road.
-            highp int seed=gl_VertexID/18;
+            // Three indexed quads per root, four distinct corners each.
+            highp int seed=gl_VertexID/12;
             float angle=float(seed)*2.39996323;
             vec2 axis=vec2(cos(angle),sin(angle));
             float offset=.16+.04*fract(float(seed)*.618034);

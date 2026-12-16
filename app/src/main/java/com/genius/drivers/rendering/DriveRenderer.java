@@ -12,6 +12,7 @@ import com.genius.drivers.simulation.RaceField;
 import com.genius.drivers.simulation.ActiveWing;
 import com.genius.drivers.simulation.ActiveAero;
 import com.genius.drivers.simulation.HuayraAero;
+import com.genius.drivers.simulation.LaFerrariAero;
 import com.genius.drivers.vehicles.PaintShop.Material;
 import com.genius.drivers.vehicles.UpgradeShop;
 
@@ -19,6 +20,7 @@ public final class DriveRenderer implements Disposable {
     public final PerspectiveCamera camera = new PerspectiveCamera(60,1,1);
     private final Quaternion rotation = new Quaternion();
     private final Matrix4 carPose = new Matrix4(), transform = new Matrix4(), identity = new Matrix4();
+    private final Matrix4 lastTransform=new Matrix4();
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
     private static final int FIXED_HUB=8192, WING=16384, LIP=32768, STRUT=65536;
     private static final int MATERIAL_BITS=FIXED_HUB-1;
@@ -46,6 +48,13 @@ public final class DriveRenderer implements Disposable {
 
     // Pivots in the reflected frame relative to the vehicle origin. Positive Z points aft.
     private void articulate(int flags) {
+        if (aero instanceof LaFerrariAero) {
+            if ((flags & WING)!=0) {
+                float lift=((LaFerrariAero)aero).extension();
+                transform.translate(0,.080f*lift,.025f*lift);
+            }
+            return;
+        }
         if (aero instanceof HuayraAero) {
             int mask=flags & FLAP_MASK;
             if (mask==0) return;
@@ -228,6 +237,8 @@ public final class DriveRenderer implements Disposable {
     }
 
     private void drawProps(Camera camera,Geometry model,float[] poses) {
+        ShaderProgram pass=camera==null?lighting.casterShader():shader;
+        boolean depthOnly=camera==null && lighting.depthOnly();
         for (int i=0;i<poses.length;i+=VehiclePhysics.Props.STRIDE) {
             Coordinates.vector(position,poses[i],poses[i+1],poses[i+2]);
             float scale=poses[i+7];
@@ -235,11 +246,13 @@ public final class DriveRenderer implements Disposable {
                     : !camera.frustum.sphereInFrustum(position,2*scale)) continue;
             Coordinates.rotation(rotation,poses[i+3],poses[i+4],poses[i+5],poses[i+6]);
             transform.set(position,rotation).scale(scale,scale,scale);
-            if (camera==null) {
-                for (Geometry.Part part:model.parts) lighting.vehiclePart(part,transform);
-            } else {
-                shader.setUniformMatrix("u_model",transform);
-                for (Geometry.Part part:model.parts) render(part,part.flags|16);
+            pass.setUniformMatrix("u_model",transform);
+            for (Geometry.Part part:model.parts) {
+                if (!depthOnly) {
+                    pass.setUniformi("u_mode",camera==null?part.flags:(part.flags|16));
+                    part.texture.bind(0);
+                }
+                part.mesh.render(pass,GL20.GL_TRIANGLES);
             }
         }
         if (camera!=null) shader.setUniformMatrix("u_model",identity);
@@ -502,7 +515,7 @@ public final class DriveRenderer implements Disposable {
                 // through its back side, while the floor remains front-facing.
                 boolean roomPlanes=showroom!=null && (p.flags&256)!=0;
                 if (roomPlanes) gl.glEnable(GL20.GL_CULL_FACE);
-                render(p,p.flags|16|(showroom==null && floorAlbedo.equals(p.name)?64:0));
+                render(p,p.flags|16|(showroom==null && floorAlbedo.equals(p.name)?64:0),null);
                 if (roomPlanes) gl.glDisable(GL20.GL_CULL_FACE);
             }
             gl.glDepthMask(true);
@@ -510,6 +523,7 @@ public final class DriveRenderer implements Disposable {
             gl.glEnable(GL20.GL_CULL_FACE);
         } else {
             boolean near=!rear && foliage!=null;
+            if (lighting!=null) lighting.range.set(camera.combined);
             // Draw opaque road geometry before layered ground and two-sided cutouts.
             for (int pass=0; pass<3; pass++) {
                 if (pass==2) gl.glDisable(GL20.GL_CULL_FACE);
@@ -517,6 +531,7 @@ public final class DriveRenderer implements Disposable {
                 for (Geometry tile : circuit==null?world.visible:circuit.visible) for (Geometry.Part part : tile.parts) {
                     int group = (part.flags&1)!=0 ? 2 : part.terrain!=null ? 1 : 0;
                     if (pass!=group || !camera.frustum.boundsInFrustum(part.bounds)) continue;
+                    if (lighting!=null && !lighting.select(part)) continue;
                     if (part.terrain!=null && part.terrain!=bound) {
                         bound=part.terrain;
                         bound.bind(shader);
@@ -528,7 +543,7 @@ public final class DriveRenderer implements Disposable {
                     }
                     if (part.terrain!=null) flags|=32;
                     else if (lighting!=null && lighting.pavement(part.name,shader)) flags|=2048;
-                    render(part,flags);
+                    render(part,flags,lighting==null?null:lighting.range);
                 }
             }
             if (near) foliage.draw(camera,shader,world);
@@ -612,14 +627,20 @@ public final class DriveRenderer implements Disposable {
         Coordinates.rotation(rotation,s.qx,s.qy,s.qz,s.qw);
         carPose.set(position,rotation);
         boolean player=car==this.car;
+        ShaderProgram pass=auxiliary?lighting.casterShader():shader;
+        boolean depthOnly=auxiliary && lighting.depthOnly();
         if (player) {
             // The road can reflect the player. Only the two depth passes skip textures.
-            ShaderProgram pass=auxiliary?lighting.casterShader():shader;
-            boolean depthOnly=auxiliary && lighting.depthOnly();
             showcase.drawDriver(pass,carPose,depthOnly);
             equipment.drawWheels(pass,carPose,vehicle,s,input,showroom!=null,depthOnly);
         }
-        for (Geometry.Part part : car.parts) {
+        // Cache only within this uninterrupted draw. Never reuse state across
+        // another actor, a wheel replacement, or a GL context change.
+        boolean first=true, glass=false;
+        int lastMode=-1;
+        Texture lastTexture=null;
+        for (int index=0;index<car.parts.size();index++) {
+            Geometry.Part part=car.parts.get(index);
             if (player && part.mount!=0 && equipment.replacesWheels()) continue;
             transform.set(carPose);
             if (part.mount!=0) {
@@ -629,11 +650,13 @@ public final class DriveRenderer implements Disposable {
                         .rotate(Vector3.Y,-input.steerDegrees[i]);
                 if ((part.flags & FIXED_HUB)==0) transform.rotateRad(Vector3.X,-s.spinRadians[i]);
             } else if (player && aero!=null) articulate(part.flags);
-            if (auxiliary) {
-                lighting.vehiclePart(part,transform);
-                continue;
+            if (first || !java.util.Arrays.equals(lastTransform.val,transform.val)) {
+                pass.setUniformMatrix("u_model",transform);
+                lastTransform.set(transform);
+                first=false;
             }
-            if ((part.flags&2)!=0) {
+            if (!auxiliary && !glass && (part.flags&2)!=0) {
+                glass=true;
                 gl.glDepthMask(false);
                 gl.glEnable(GL20.GL_BLEND);
                 // Glass leaves both the depth and the material ID of the opaque receiver intact.
@@ -641,20 +664,27 @@ public final class DriveRenderer implements Disposable {
                     gl.glBlendFuncSeparate(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA,GL20.GL_ZERO,GL20.GL_ONE);
                 else gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
             }
-            shader.setUniformMatrix("u_model", transform);
-            render(part,(part.flags & MATERIAL_BITS)|(showroom!=null && (part.mount!=0 || wheelImages.contains(part.name)) ? 1024 : 0));
+            if (!depthOnly) {
+                int mode=auxiliary ? part.flags : part.flags & MATERIAL_BITS;
+                if (!auxiliary && showroom!=null && (part.mount!=0 || wheelImages.contains(part.name))) mode|=1024;
+                if (lastMode!=mode) pass.setUniformi("u_mode",mode);
+                if (lastTexture!=part.texture) part.texture.bind(0);
+                lastMode=mode;
+                lastTexture=part.texture;
+            }
+            part.mesh.render(pass,GL20.GL_TRIANGLES);
         }
-        if (!auxiliary) {
+        if (glass) {
             gl.glDisable(GL20.GL_BLEND);
             gl.glDepthMask(true);
         }
     }
 
-    private void render(Geometry.Part part,int mode) {
+    private void render(Geometry.Part part,int mode,WorldRange range) {
         shader.setUniformi("u_mode",mode);
         part.texture.bind(0);
-        int count=lighting!=null && lighting.ocean.available() ? part.landIndices : part.mesh.getNumIndices();
-        if (count>0) part.mesh.render(shader,GL20.GL_TRIANGLES,0,count);
+        if (range==null) part.mesh.render(shader,GL20.GL_TRIANGLES);
+        else part.mesh.render(shader,GL20.GL_TRIANGLES,range.offset,range.count);
     }
 
     @Override public void dispose() {

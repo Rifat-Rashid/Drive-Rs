@@ -7,6 +7,7 @@ import com.genius.drivers.physics.VehicleState;
 public interface ActiveAero {
     static ActiveAero create(String id) {
         if (ActiveWing.supports(id)) return new ActiveWing();
+        if (LaFerrariAero.ID.equals(id)) return new LaFerrariAero();
         return HuayraAero.ID.equals(id) ? new HuayraAero() : null;
     }
 

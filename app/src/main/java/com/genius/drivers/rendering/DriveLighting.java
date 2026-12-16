@@ -24,6 +24,7 @@ final class DriveLighting implements Disposable {
     final SunShafts shafts=new SunShafts();
     final StreetLights streets=new StreetLights();
     final CoastalWater ocean;
+    final WorldRange range=new WorldRange();
     // One sampler for both cascades. The surface shader already uses all sixteen ES3 units.
     static final int CASCADE_SIZE=1024;
     static final float NEAR_SPAN=56, FAR_SPAN=224;
@@ -319,29 +320,44 @@ final class DriveLighting implements Disposable {
 
     private void scenery(List<Geometry> scene) { scenery(scene,false); }
 
+    boolean select(Geometry.Part part) {
+        range.select(part.ranges,ocean.available()?part.landIndices:part.mesh.getNumIndices());
+        return range.count>0;
+    }
+
     private void scenery(List<Geometry> scene,boolean treeMeshes) {
+        range.set(pass.combined);
+        // start() clears both flags for every shadow or reflection view.
+        int lastMode=0, lastCutout=0, lastGround=-1;
+        TerrainMaterial bound=null;
         for (int i=0;i<scene.size();i++) {
             List<Geometry.Part> items=scene.get(i).parts;
             for (int j=0;j<items.size();j++) {
                 Geometry.Part part=items.get(j);
                 if (!pass.frustum.boundsInFrustum(part.bounds)) continue;
-                boolean cutout=(part.flags&1)!=0;
-                if ((part.flags&2)!=0) continue;
-                program.setUniformi("u_cutout",cutout?1:0);
-                int mode=cutout?FoliageWind.mode(part.name):0;
+                if ((part.flags&2)!=0 || !select(part)) continue;
+                int cutout=part.flags&1;
+                if (lastCutout!=cutout) program.setUniformi("u_cutout",cutout);
+                lastCutout=cutout;
+                int mode=cutout!=0?FoliageWind.mode(part.name):0;
                 if (treeMeshes && FoliageWind.isCard(mode)) mode|=FoliageWind.FAR;
-                program.setUniformi("u_mode",mode);
+                if (lastMode!=mode) program.setUniformi("u_mode",mode);
+                lastMode=mode;
                 if (program==probe) {
-                    probe.setUniformi("u_ground",part.terrain!=null?1:0);
-                    if (part.terrain!=null) part.terrain.bind(probe);
+                    int ground=part.terrain!=null?1:0;
+                    if (lastGround!=ground) probe.setUniformi("u_ground",ground);
+                    lastGround=ground;
+                    if (part.terrain!=null && part.terrain!=bound) {
+                        bound=part.terrain;
+                        bound.bind(probe);
+                    }
                 }
-                if (cutout || program==probe) part.texture.bind(0);
-                if (ocean.available()) part.mesh.render(program,GL20.GL_TRIANGLES,0,part.landIndices);
-                else part.mesh.render(program,GL20.GL_TRIANGLES);
+                if (cutout!=0 || program==probe) part.texture.bind(0);
+                part.mesh.render(program,GL20.GL_TRIANGLES,range.offset,range.count);
             }
         }
-        program.setUniformi("u_cutout",0);
-        program.setUniformi("u_mode",0);
+        if (lastCutout!=0) program.setUniformi("u_cutout",0);
+        if (lastMode!=0) program.setUniformi("u_mode",0);
     }
 
     boolean inView(float x,float y,float z) {
@@ -355,15 +371,6 @@ final class DriveLighting implements Disposable {
         if (program!=probe) return;
         if (material==null) probe.setUniformf("u_bodyTint",1,1,1,brake);
         else probe.setUniformf("u_bodyTint",material.base[0],material.base[1],material.base[2],brake);
-    }
-
-    void vehiclePart(Geometry.Part part,Matrix4 pose) {
-        if (program==probe) {
-            part.texture.bind(0);
-            probe.setUniformi("u_mode",part.flags);
-        }
-        program.setUniformMatrix("u_model",pose);
-        part.mesh.render(program,GL20.GL_TRIANGLES);
     }
 
     static void samplers(ShaderProgram shader) {

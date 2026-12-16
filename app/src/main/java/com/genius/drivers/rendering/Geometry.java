@@ -26,6 +26,7 @@ final class Geometry implements Disposable {
         float[] emitters;
         float[] vertices;
         short[] indices;
+        float[] ranges;
     }
 
     final List<Part> parts = new ArrayList<>();
@@ -166,6 +167,14 @@ final class Geometry implements Disposable {
             if (name.equals("593d12a8d8d10c28d7ab.png")) faceTunnelInterior(vertices,indices);
             part.landIndices=part.flags==0 && size==0 && base.equals("local/chunks/")
                     ? CoastalWater.partition(vertices,indices) : ni;
+            // Only world-space batches with one stable index count. Keep the
+            // original broad-phase bounds for Legacy, moving props and actors.
+            if (part.mount==0 && (part.flags&~1)==0 && part.landIndices==ni
+                    && (base.equals("local/chunks/") || base.equals("local/structures/"))) {
+                int wind=(part.flags&1)==0?0:FoliageWind.mode(name);
+                if (wind==0 || FoliageWind.isCard(wind))
+                    part.ranges=WorldRange.bounds(vertices,indices,wind!=0);
+            }
             part.lampKind=StreetLights.kind(name);
             part.emitters=StreetLights.extract(part.lampKind,vertices,indices);
             part.vertices=vertices;
@@ -191,10 +200,7 @@ final class Geometry implements Disposable {
         images = ownImages ? new HashMap<>() : shared;
         for (Part part:upload.parts) {
             part.texture=images.computeIfAbsent(part.name,key -> texture(base,key,upload.pixels.remove(key)));
-            part.mesh = new Mesh(true,part.vertices.length/9,part.indices.length,VertexAttribute.Position(), VertexAttribute.Normal(),
-                    VertexAttribute.TexCoords(0), VertexAttribute.ColorPacked());
-            part.mesh.setVertices(part.vertices);
-            part.mesh.setIndices(part.indices);
+            part.mesh = new SceneMesh(part.vertices,part.indices);
             part.vertices=null;
             part.indices=null;
             parts.add(part);

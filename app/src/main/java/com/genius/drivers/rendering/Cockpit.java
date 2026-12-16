@@ -75,7 +75,8 @@ public final class Cockpit implements Disposable {
         } else {
             float side=id.equals("NissanGTR") ? 1 : -1;
             local.set(side*width*.18f,height*.83f-origin,length*.041f);
-            // Align the two custom models with their modeled seat bolsters.
+            // Align the custom models with their modeled seat bolsters.
+            if (id.equals("LaFerrari")) local.set(-.329f,.307f,-.035f);
             if (id.equals("PaganiHuayra")) local.set(-.351f,.376f,.274f);
             if (id.equals("VeyronSS")) local.set(-.36f,.384f,.276f);
         }

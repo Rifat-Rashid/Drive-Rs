@@ -99,9 +99,9 @@ public final class EngineAudio implements Disposable {
         mixer.update(driver.rpmScale(), driver.throttle(), driver.brake(), driver.mph(),
                 driver.gear() == -1, skid, dirt, driver.groundedWheels() == 0, water,
                 fixed ? skidding : skid >= .15f);
-        if (mixer.veyron != null) {
+        if (mixer.voice != null) {
             float pedal = driver.gear() < 0 ? driver.brake() : driver.throttle();
-            mixer.veyron.drive(driver.rpm(), pedal, driver.gear(), driver.shifting(),
+            mixer.voice.drive(driver.rpm(), pedal, driver.gear(), driver.shifting(),
                     driver.turboRpmScale(), driver.turboPressure());
         } else {
             mixer.turbo(driver.turboRpmScale(), driver.turboPressure(), driver.turboTimeAtMaxPressure(),
@@ -124,7 +124,7 @@ public final class EngineAudio implements Disposable {
         AudioDevice device = null;
         try {
             float[] mix = new float[512];
-            boolean mono = mixer.veyron == null;
+            boolean mono = mixer.voice == null;
             short[] center = new short[mix.length];
             short[] samples = mono ? center : new short[2 * mix.length];
             synchronized (this) {
@@ -141,7 +141,7 @@ public final class EngineAudio implements Disposable {
                     }
                     if (closed) return;
                     mixer.render(mix, center);
-                    if (!mono) mixer.veyron.stereo(center, samples);
+                    if (!mono) mixer.voice.stereo(center, samples);
                 }
                 device.writeSamples(samples, 0, samples.length);
             }

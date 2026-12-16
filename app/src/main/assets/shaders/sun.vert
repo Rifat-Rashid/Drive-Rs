@@ -1,8 +1,8 @@
 #version 300 es
 precision highp float;
-in vec3 a_position;
-in vec2 a_texCoord0;
-in vec4 a_color;
+layout(location=0) in vec3 a_position;
+layout(location=2) in vec2 a_texCoord0;
+layout(location=3) in vec4 a_color;
 uniform mat4 u_light, u_model;
 out vec3 uvAlpha;
 out vec2 canopyOffset;

@@ -8,7 +8,7 @@ import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Random;
 
-/** Mono engine, tires and effects. The custom Veyron has its own procedural engine voice. */
+/** Mono engine, tires and effects. Procedural voices replace stock loops on selected cars. */
 final class EngineMixer {
     static final int RATE = 44100;
     static final class Loop {
@@ -93,6 +93,7 @@ final class EngineMixer {
     }
 
     private final Loop highOn, lowOn, highOff, lowOff, idle, skid, softSkid;
+    final EngineVoice voice;
     final VeyronEngine veyron;
     private final float lowPitchMin, lowPitchMax, highPitchMultiplier, pitchMultiplier, idlePitchMultiplier;
     private final float volumeMultiplier, decelVolumeMultiplier, idleVolumeMultiplier;
@@ -128,7 +129,8 @@ final class EngineMixer {
         if (audio.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Engine audio version");
         JsonValue car = audio.require("vehicles").require(id);
         veyron = "VeyronSS".equals(id) ? new VeyronEngine() : null;
-        if (veyron == null) {
+        voice = "LaFerrari".equals(id) ? new LaFerrariEngine() : veyron;
+        if (voice == null) {
             highOn = new Loop(root, car.require("highAccelClip"), random);
             lowOn = new Loop(root, car.require("lowAccelClip"), random);
             highOff = new Loop(root, car.require("highDecelClip"), random);
@@ -168,7 +170,7 @@ final class EngineMixer {
         JsonValue profile = bank == null || upgrade == null ? null : bank.require("vehicles").get(id);
         float ratedHp = profile != null && profile.getBoolean("hasExhaust")
                 ? upgrade.getFloat("fittedHorsepower") : fx == null ? 0 : fx.getFloat("exhaustHP", 0);
-        if (veyron == null && ratedHp >= Exhaust.MIN_HP) {
+        if (voice == null && ratedHp >= Exhaust.MIN_HP) {
             int level = profile == null ? 0 : upgrade.getInt("exhaustLevel", 0);
             exhaust = new Exhaust(ratedHp, random, level);
             if (level > 0) {
@@ -191,7 +193,7 @@ final class EngineMixer {
         }
         boolean fittedTurbo = profile != null && upgrade.getInt("turboLevel", 0) > 0;
         JsonValue turbo = fittedTurbo ? profile : fx;
-        if (veyron == null && turbo != null && turbo.has("turboVolume")) {
+        if (voice == null && turbo != null && turbo.has("turboVolume")) {
             compressor = new Loop(root, effects.require("compressor"), null);
             valve = fittedTurbo ? new Loop(root.parent(), bank.require("valve"), null)
                     : new Loop(root, effects.require("valve"), null);
@@ -208,7 +210,7 @@ final class EngineMixer {
     boolean isOffRoad(int softWheels) { return awd ? softWheels > 2 : softWheels == 2; }
 
     void resetEffects() {
-        if (veyron != null) veyron.reset();
+        if (voice != null) voice.reset();
         skid.stop();
         softSkid.stop();
         valveRecovery = 0;
@@ -293,7 +295,7 @@ final class EngineMixer {
     void update(float rev, float throttle, float brake, float mph, boolean reverse,
                 float skidLevel, boolean offRoad, boolean airborne, boolean water, boolean skidFlag) {
         float blend = ease ? volumeAlpha : 1;
-        if (veyron == null) updateLoops(rev, throttle, brake, mph, reverse, blend);
+        if (voice == null) updateLoops(rev, throttle, brake, mph, reverse, blend);
 
         float gain = (.4f + .7f * skidLevel) * (offRoad ? .33f : 1);
         if (mph < 2 && throttle < .5f && brake < .5f) gain *= .001f;
@@ -334,8 +336,8 @@ final class EngineMixer {
     private static float square(float v) { return v * v; }
 
     void render(float[] mix, short[] output) {
-        if (veyron != null) {
-            veyron.render(mix);
+        if (voice != null) {
+            voice.render(mix);
         } else {
             Arrays.fill(mix, 0);
             highOn.add(mix);
@@ -353,7 +355,7 @@ final class EngineMixer {
         for (Loop voice : voices) if (voice != null) voice.add(mix, false);
         for (int i = 0; i < mix.length; i++) {
             float sample = mix[i];
-            if (veyron != null && Math.abs(sample) > 24576) {
+            if (voice != null && Math.abs(sample) > 24576) {
                 // A soft knee leaves room for simultaneous impacts and tire squeal.
                 float over = Math.abs(sample) - 24576;
                 sample = Math.copySign(24576 + 7168 * over / (7168 + over), sample);

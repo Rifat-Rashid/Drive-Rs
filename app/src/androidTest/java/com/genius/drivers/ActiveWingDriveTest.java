@@ -13,6 +13,7 @@ import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.simulation.ActiveWing;
 import com.genius.drivers.simulation.ActiveAero;
 import com.genius.drivers.simulation.HuayraAero;
+import com.genius.drivers.simulation.LaFerrariAero;
 import com.genius.drivers.simulation.HandlingConfig;
 import com.genius.drivers.simulation.SuperDriftController;
 import java.io.FileNotFoundException;
@@ -79,6 +80,47 @@ public final class ActiveWingDriveTest {
             }
         }
         throw new AssertionError("Did not complete 300 km/h braking run");
+    }
+
+    @Test public void coupePullsThroughSevenGearsAndDeploysUnderBraking() throws Exception {
+        JsonValue spec=car(LaFerrariAero.ID);
+        assumeNotNull(spec);
+        VehicleConfig body=VehicleConfig.read(spec);
+        SuperDriftController driver=new SuperDriftController(HandlingConfig.read(spec),body);
+        DriveCommand cmd=new DriveCommand(body);
+        LaFerrariAero aero=(LaFerrariAero)ActiveAero.create(LaFerrariAero.ID);
+        int[] shifts={49,77,104,135,170,209};
+        int gear=0;
+        float peak=0,extension=0;
+        try (VehiclePhysics physics=new VehiclePhysics(body)) {
+            physics.addPlane(0);
+            physics.reset(0,.69f,0,0);
+            VehicleState s=physics.state();
+            for (int tick=0;tick<4200;tick++) {
+                boolean braking=tick>=3100;
+                driver.setInput(0,tick>=150 && !braking?1:0,braking && s.vz>1?1:0,braking && s.vz<=1?1:0);
+                for (int i=0;i<body.count;i++) driver.setSurface(i,1,false,s.grounded[i],false);
+                driver.step(s,cmd);
+                aero.step(cmd,s,driver.forwardSpeed(),driver.brake(),VehiclePhysics.STEP);
+                physics.step(cmd);
+                driver.update(VehiclePhysics.STEP);
+                assertTrue(driver.rpm()>0 && driver.rpm()<=9250.1f);
+                if (!braking && driver.gear()!=gear) {
+                    assertEquals(gear+1,driver.gear());
+                    if (gear!=0) assertEquals(shifts[gear-1],s.vz/.44704f,2.5f);
+                    else assertEquals(2900,driver.rpm(),150);
+                    gear++;
+                }
+                if (!braking && gear==1) assertTrue(driver.rpm()>2600);
+                peak=Math.max(peak,s.vz);
+                extension=Math.max(extension,aero.extension());
+            }
+            assertEquals(7,gear);
+            assertEquals(350,peak*3.6f,2);
+            assertEquals(1,extension,.001f);
+            assertEquals(0,aero.extension(),.001f);
+            assertEquals(0,s.vz,.25f);
+        }
     }
 
     @Test public void airbrakeShortensStopOnDryStraight() throws Exception {

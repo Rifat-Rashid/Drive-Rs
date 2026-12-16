@@ -208,7 +208,7 @@ public final class HandlingConfig {
         float rpmGaugeMPHPercent, rpmGaugeWheelPercent, shiftUpSpeedScale, finalDriveRatio, rpm;
         float engineRPM, maxRPM, minRPM, rpmScale, maxReverseSpeed, shiftUpRPM, bounceBackRPM;
         float bounceBack, bounceBackDamping, rpmEaseSpeed, gearChangeTimeMilliseconds;
-        float engineRPMGearChangeScale;
+        float engineRPMGearChangeScale, launchRPM;
         float[] gearRatios, gearSpeeds;
         Curve powerCurve, torqueCurve;
 
@@ -238,6 +238,9 @@ public final class HandlingConfig {
             rpmEaseSpeed = source.getFloat("rpmEaseSpeed");
             gearChangeTimeMilliseconds = source.getFloat("gearChangeTimeMilliseconds");
             engineRPMGearChangeScale = source.getFloat("engineRPMGearChangeScale");
+            launchRPM = source.getFloat("launchRPM", 0);
+            if (launchRPM != 0 && !(launchRPM > minRPM && launchRPM < maxRPM))
+                throw new IllegalArgumentException("Launch RPM outside engine speed range");
             gearRatios = source.require("gearRatios").asFloatArray();
             gearSpeeds = source.require("gearSpeeds").asFloatArray();
             powerCurve = Curve.read(source.require("powerCurve"));

@@ -74,21 +74,32 @@ public final class CloseFoliageTest {
         VergeGrass.Patch patch=new VergeGrass.Patch();
         float[] v=new float[VergeGrass.MAX_VERTICES*VergeGrass.STRIDE];
         int n=VergeGrass.populate(f,patch,v,offset,-10,2);
-        assertEquals(2*VergeGrass.PLANES*6*VergeGrass.STRIDE,n);
+        assertEquals(2*VergeGrass.PLANES*4*VergeGrass.STRIDE,n);
         assertEquals((15.20f+18.75f)/2,patch.y,.001f);
         assertEquals(15.06f,v[1],.001f);
         assertEquals(18.61f,v[n/2+1],.001f);
         assertTrue(v[0]<-198 && v[2]<-39 && v[n/2]>-182 && v[n/2+2]<-58);
         for (int k=0;k<n;k+=VergeGrass.STRIDE) {
             assertTrue(v[k+6]>=0 && v[k+6]<=1);
-            boolean root=k%(VergeGrass.STRIDE*6)/VergeGrass.STRIDE<2
-                    || k%(VergeGrass.STRIDE*6)/VergeGrass.STRIDE==5;
+            boolean root=k%(VergeGrass.STRIDE*4)/VergeGrass.STRIDE<2;
             assertEquals(root ? 1 : 0,v[k+7],0);
             if (!root) assertTrue(v[k+1]>(k<n/2 ? 15.20f : 18.75f));
         }
         float[] repeat=new float[n];
         VergeGrass.populate(f,patch,repeat,offset,-10,2);
         assertArrayEquals(Arrays.copyOf(v,n),repeat,0);
+    }
+
+    @Test public void indexedGrassRetainsEveryCornerAndWindSeedForBothInstances() {
+        short[] indices=VergeGrass.triangles();
+        int[] corners={0,1,2,2,3,0};
+        assertEquals(VergeGrass.N*VergeGrass.N*18,indices.length);
+        for (int i=0;i<indices.length;i++) {
+            int vertex=indices[i]&65535;
+            assertTrue(vertex<VergeGrass.MAX_VERTICES);
+            assertEquals(i/6*4+corners[i%6],vertex);
+            assertEquals(i/18,vertex/12);
+        }
     }
 
     @Test public void corruptOccupancyCannotReadTheNextPatch() {

@@ -50,8 +50,8 @@ public final class FleetDriveTest {
         JsonValue dealer = read(assets, "dealer/cars");
         JsonValue roster = read(assets, "progression/rules").require("gauges");
         assertEquals(3, starters.size);
-        assertEquals(30, dealer.size);
-        assertEquals(33, roster.size);
+        assertEquals(31, dealer.size);
+        assertEquals(34, roster.size);
         assertEquals(.01f, DT, 0f);
         assertEquals(DT, SuperDriftController.FIXED_SECONDS, 0f);
 
@@ -90,7 +90,7 @@ public final class FleetDriveTest {
         }
         if (errors.length() != 0) fail(errors.toString());
         assertEquals(roster.size, tested.size());
-        assertEquals("Cars with active aerodynamics", 2, activeAero);
+        assertEquals("Cars with active aerodynamics", 3, activeAero);
         assertTrue("Indistinguishable launches across fleet", fastest - slowest > 1);
     }
 

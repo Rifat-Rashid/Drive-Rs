@@ -97,7 +97,7 @@ final class DriveGame extends ApplicationAdapter {
         this.testGarage=testGarage;
         this.weatherStart=weatherStart;
         this.run=run;
-        aeroTest="aero".equals(run) || "huayra".equals(run);
+        aeroTest="aero".equals(run) || "huayra".equals(run) || "ferrari-straight".equals(run);
         this.refresh=refresh;
     }
 
@@ -182,8 +182,15 @@ final class DriveGame extends ApplicationAdapter {
             for (int i=0;i<vehicles.size;i++)
                 if (HuayraAero.ID.equals(vehicles.get(i).getString("id"))) selected=i;
         }
+        if ("laferrari".equals(run)) {
+            for (int i=0;i<vehicles.size;i++)
+                if (LaFerrariAero.ID.equals(vehicles.get(i).getString("id"))) selected=i;
+            if (!LaFerrariAero.ID.equals(vehicles.get(selected).getString("id")))
+                throw new IllegalStateException("LaFerrari preview requires the model pack");
+        }
         if (aeroTest) {
-            String id="huayra".equals(run) ? HuayraAero.ID : "VeyronSS";
+            String id="ferrari-straight".equals(run) ? LaFerrariAero.ID
+                    : "huayra".equals(run) ? HuayraAero.ID : "VeyronSS";
             for (int i=0;i<vehicles.size;i++)
                 if (id.equals(vehicles.get(i).getString("id"))) selected=i;
             if (!id.equals(vehicles.get(selected).getString("id"))
@@ -341,7 +348,7 @@ final class DriveGame extends ApplicationAdapter {
             spawn = "grove".equals(run) ? new float[]{-1923.75f,84.57f,-822.56f,70.1f}
                     : "lamps".equals(run) ? new float[]{-479.2f,24.52f,3600.0f,97.4f}
                     : "coast".equals(run) ? new float[]{-4633,14.07f,1220,-35}
-                    : "beach".equals(run) ? new float[]{-3808,11.24f,2180,-49}
+                    : ("beach".equals(run) || "laferrari".equals(run)) ? new float[]{-3808,11.24f,2180,-49}
                     : "radar".equals(run) ? new float[]{2084.4053f,40.67978f,3916.9644f,-89.56928f}
                     : "cones".equals(run) ? new float[]{-494.006f,25.462f,3342.466f,90}
                     : new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
@@ -985,6 +992,8 @@ final class DriveGame extends ApplicationAdapter {
                 HuayraAero flaps=(HuayraAero)aero;
                 position=" front="+flaps.degrees(0)+","+flaps.degrees(1)
                         +" rear="+flaps.degrees(2)+","+flaps.degrees(3);
+            } else if (aero instanceof LaFerrariAero) {
+                position=" spoiler="+((LaFerrariAero)aero).extension();
             } else {
                 ActiveWing wing=(ActiveWing)aero;
                 position=" lift="+wing.rise()+" deg="+wing.wingDegrees();

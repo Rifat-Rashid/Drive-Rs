@@ -8,6 +8,7 @@ import com.badlogic.gdx.graphics.Mesh;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.VertexAttribute;
+import com.badlogic.gdx.graphics.VertexAttributes;
 import com.badlogic.gdx.graphics.glutils.PixmapTextureData;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.math.MathUtils;
@@ -21,7 +22,7 @@ import java.util.Random;
 final class VergeGrass implements Disposable {
     static final int SIDE=20, N=24, MASK=N*N/8, PLANES=3, STRIDE=9;
     static final int TILE=128, VARIANTS=4, WIDTH=VARIANTS*TILE;
-    static final int MAX_VERTICES=N*N*PLANES*6, CLUMPS_PER_ROOT=2;
+    static final int MAX_VERTICES=N*N*PLANES*4, CLUMPS_PER_ROOT=2;
     static final float FADE_START=17*DriveRenderer.DETAIL_SCALE;
     static final float FADE_END=29*DriveRenderer.DETAIL_SCALE;
     // One metre of slack includes blades leaning into the fade from the next patch.
@@ -68,6 +69,7 @@ final class VergeGrass implements Disposable {
     private final Texture texture;
     private final Pixmap pixels;
     private final float[] vertices=new float[MAX_VERTICES*STRIDE];
+    private final short[] indices=triangles();
     private final Patch[] cache=new Patch[SPAN*SPAN];
 
     VergeGrass() {
@@ -157,12 +159,26 @@ final class VergeGrass implements Disposable {
             k=vertex(v,k,ax-dx*half,base,az-dz*half,-nx,-nz,u,1,root);
             k=vertex(v,k,ax+dx*half,base,az+dz*half,nx,nz,end,1,root);
             k=vertex(v,k,bx+dx*top,height,bz+dz*top,nx,nz,end,0,tip);
-            k=vertex(v,k,bx+dx*top,height,bz+dz*top,nx,nz,end,0,tip);
             k=vertex(v,k,bx-dx*top,height,bz-dz*top,-nx,-nz,u,0,tip);
-            k=vertex(v,k,ax-dx*half,base,az-dz*half,-nx,-nz,u,1,root);
             angle+=1.94f+.30f*(hash&255)/255;
         }
         return k;
+    }
+
+    // Preserve the six original corners in draw order. Both triangles now
+    // share their diagonal endpoints, including wind and contact deformation.
+    static short[] triangles() {
+        short[] indices=new short[MAX_VERTICES/4*6];
+        int k=0;
+        for (int i=0;i<MAX_VERTICES;i+=4) {
+            indices[k++]=(short)i;
+            indices[k++]=(short)(i+1);
+            indices[k++]=(short)(i+2);
+            indices[k++]=(short)(i+2);
+            indices[k++]=(short)(i+3);
+            indices[k++]=(short)i;
+        }
+        return indices;
     }
 
     static int populate(Field field,Patch patch,float[] vertices,int offset,int x,int z) {
@@ -191,8 +207,12 @@ final class VergeGrass implements Disposable {
 
     private void load(Patch patch,int offset,int x,int z) {
         int k=populate(field,patch,vertices,offset,x,z);
-        if (patch.mesh==null) patch.mesh=new Mesh(false,MAX_VERTICES,0,VertexAttribute.Position(),
-                VertexAttribute.Normal(),VertexAttribute.TexCoords(0),VertexAttribute.ColorPacked());
+        if (patch.mesh==null) {
+            patch.mesh=new Mesh(false,true,MAX_VERTICES,indices.length,new VertexAttributes(
+                    VertexAttribute.Position(),VertexAttribute.Normal(),VertexAttribute.TexCoords(0),
+                    VertexAttribute.ColorPacked()));
+            patch.mesh.setIndices(indices);
+        }
         patch.mesh.setVertices(vertices,0,k);
         patch.offset=offset;
     }
@@ -222,7 +242,8 @@ final class VergeGrass implements Disposable {
             // Both sets share the same baked heights and GPU buffer. surface.vert
             // separates the two stems and varies the second clump's cutout.
             p.mesh.bind(shader);
-            Gdx.gl30.glDrawArraysInstanced(GL20.GL_TRIANGLES,0,p.mesh.getNumVertices(),CLUMPS_PER_ROOT);
+            Gdx.gl30.glDrawElementsInstanced(GL20.GL_TRIANGLES,p.mesh.getNumVertices()/4*6,
+                    GL20.GL_UNSIGNED_SHORT,0,CLUMPS_PER_ROOT);
             p.mesh.unbind(shader);
         }
     }

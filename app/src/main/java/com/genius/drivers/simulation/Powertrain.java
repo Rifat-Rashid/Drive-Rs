@@ -128,10 +128,13 @@ final class Powertrain {
         if (changingMillis > 0) changingMillis -= 1000f * DT;
         if (cooldown > 0) --cooldown;
         if (gear == 0) {
-            pump(s, 40f + 0.12f * currentHp());
+            // An optional launch clutch couples a low-speed, high-output engine
+            // before the usual neutral rev threshold. Stock profiles omit it.
+            float engage = engine.launchRPM > 0 ? engine.launchRPM : 0.72f * engine.maxRPM;
+            pump(s, engine.launchRPM > 0 ? 0.014f * engage : 40f + 0.12f * currentHp());
             updateRpm(engineRpm);
             power = torque = 0;
-            if (rpm > 0.72f * engine.maxRPM && s.handbrake < 0.5f
+            if (rpm > engage && s.handbrake < 0.5f
                     && (action != Action.NEUTRAL || forwardSpeed != 0)) {
                 shift(1, s);
             }
@@ -144,7 +147,13 @@ final class Powertrain {
         float wheelRpm = s.wheelSpeed / gearSpeed * engine.maxRPM;
         if (s.slipRatio > 2) wheelRpm /= 0.5f * s.slipRatio;
         boolean atLimit = s.mph > gearSpeed;
-        updateRpm(weightedRpm(s, speedRpm, wheelRpm));
+        float target = weightedRpm(s, speedRpm, wheelRpm);
+        if (engine.launchRPM > 0 && gear == 1 && action == Action.ACCELERATING) {
+            // Slip under load until the rolling driveline catches up, then
+            // leave the measured road/wheel blend in sole control.
+            target = Math.max(target, engine.minRPM + t * (engine.launchRPM - engine.minRPM));
+        }
+        updateRpm(target);
 
         // Shifts can change the ratio immediately, while the old speed cut remains for this step.
         if (gear >= 0) {
