@@ -20,7 +20,7 @@ static_assert(MaxWheels == PX_MAX_NB_WHEELS, "Wheel count must match SDK");
 
 namespace {
 constexpr float Step = 0.01f;
-constexpr unsigned WheelLayer = 20;
+constexpr unsigned WheelLayer = 20, PavementLayer = 15;
 constexpr unsigned FlagLayer = 19, PlayerTriggerLayer = 25;
 constexpr float FlagTriggerMph = 15.f;
 constexpr unsigned FlagLifetime = static_cast<unsigned>((768.f / 60.f) / Step + 0.5f);
@@ -793,7 +793,8 @@ void Vehicle::World::applyCommand() {
     }
 }
 
-void Vehicle::advance(float playerMph) {
+void Vehicle::advance(float playerMph, float roadGrip) {
+    require(roadGrip > 0.f && roadGrip <= 1.f, "Invalid road grip");
     require(scene->members.front() == this, "Only the scene owner can advance physics");
     const auto count = static_cast<PxU32>(memberCount());
     scene->wheels.resize(count);
@@ -805,6 +806,16 @@ void Vehicle::advance(float playerMph) {
         scene->wheels[i] = w.vehicle;
         scene->wheelResults[i] = {w.results, w.count};
         PxVehicleSuspensionRaycasts(w.query, 1, &scene->wheels[i], w.count, w.rays);
+        // Use this tick's suspension hits. applyCommand restores both base
+        // stiffnesses every step, so exiting pavement restores grip immediately.
+        if (roadGrip < 1.f) {
+            for (unsigned j = 0; j < w.count; ++j) {
+                const auto& hit = w.rays[j];
+                if (!hit.hasBlock || hit.block.shape->getQueryFilterData().word2 != PavementLayer) continue;
+                w.tires[j].longitudinal.stiffness *= roadGrip;
+                w.tires[j].lateral.stiffness *= roadGrip;
+            }
+        }
     }
     // A single solve lets chassis contacts exchange impulses in the same tick.
     auto& physics = *scene->physics;

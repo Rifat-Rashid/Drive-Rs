@@ -58,6 +58,7 @@ final class EnhancedPost implements Disposable {
 
     int width() { return scene.getWidth(); }
     int height() { return scene.getHeight(); }
+    Texture resolved() { return lastHistory; }
     void invalidate() { view.invalidate(); }
 
     void prepare() {

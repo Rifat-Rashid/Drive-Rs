@@ -205,7 +205,8 @@ Java_com_genius_drivers_physics_VehiclePhysics_querySegment(JNIEnv* env, jclass,
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_simulate(JNIEnv* env, jclass, jlong scene,
-                                                        jobjectArray inputs, jobjectArray states, jfloat playerMph) {
+                                                        jobjectArray inputs, jobjectArray states,
+                                                        jfloat playerMph, jfloat roadGrip) {
     checked(env, [&] {
         auto& owner = get(scene);
         const jsize count = packetCount(env, owner, inputs);
@@ -219,7 +220,7 @@ Java_com_genius_drivers_physics_VehiclePhysics_simulate(JNIEnv* env, jclass, jlo
             env->DeleteLocalRef(input);
             car.setCommand(command.data());
         }
-        owner.advance(playerMph);
+        owner.advance(playerMph, roadGrip);
         writeFleet(env, owner, states);
     });
 }

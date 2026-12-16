@@ -129,7 +129,7 @@ final class DriveGame extends ApplicationAdapter {
         traffic = run==null ? new TrafficSystem() : new TrafficSystem(Integer.MAX_VALUE, new java.util.Random(176));
         renderer = new DriveRenderer(traffic);
         if (Float.isFinite(weatherStart)) renderer.setWeatherTime(weatherStart);
-        renderer.holdWeather="lamps".equals(run);
+        renderer.holdWeather="lamps".equals(run) || "downpour".equals(run) || coastPreview();
         hud = new DriveHud();
         hud.setProgress(progress);
         view.tilt=view.hasTilt() && run==null && save.getBoolean("tilt",false);
@@ -156,7 +156,7 @@ final class DriveGame extends ApplicationAdapter {
             activeCar=selected;
             atHome=destination==Destination.HOME;
         }
-        if ("grove".equals(run) || "lamps".equals(run)) {
+        if ("grove".equals(run) || "lamps".equals(run) || "downpour".equals(run) || coastPreview()) {
             for (int i=0;i<vehicles.size;i++)
                 if (HuayraAero.ID.equals(vehicles.get(i).getString("id"))) selected=i;
         }
@@ -173,6 +173,10 @@ final class DriveGame extends ApplicationAdapter {
         }
         loadVehicle(selected);
         if (run!=null) log = new RunLog(config.count);
+    }
+
+    private boolean coastPreview() {
+        return "coast".equals(run) || "beach".equals(run);
     }
 
     private void transition(Destination next) {
@@ -296,6 +300,8 @@ final class DriveGame extends ApplicationAdapter {
             String origin = "road".equals(run) || "manual".equals(run) || "highway".equals(run) ? "spawn.json" : "roundabout.json";
             spawn = "grove".equals(run) ? new float[]{-1923.75f,84.57f,-822.56f,70.1f}
                     : "lamps".equals(run) ? new float[]{-479.2f,24.52f,3600.0f,97.4f}
+                    : "coast".equals(run) ? new float[]{-4633,14.07f,1220,-35}
+                    : "beach".equals(run) ? new float[]{-3821,10.58f,2219,-36}
                     : "cones".equals(run) ? new float[]{-494.006f,25.462f,3342.466f,90}
                     : new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
@@ -732,7 +738,7 @@ final class DriveGame extends ApplicationAdapter {
         audio.step(driver,effects,gas);
         if (trafficEnabled && !event.active()) traffic.step(state,renderer.camera);
         if (city!=null && !city.course.stunt()) scene.setPlayerMph(driver.mph());
-        scene.step(command);
+        scene.step(command,renderer.roadWetness());
         for (int i=0;i<state.impactCount;i++)
             audio.impact(state.impactLayer[i],state.impactImpulse[i],state.impactSpeed[i]);
         progress.step(state,driver);

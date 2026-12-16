@@ -132,10 +132,16 @@ public final class DriveRenderer implements Disposable {
 
     public boolean holdWeather;
 
+    public float roadWetness() {
+        return enhanced ? weather.wet : 0;
+    }
+
     public void advanceWeather(float delta) {
         if (enhanced) {
             if (!holdWeather) weather.advance(delta);
+            else if (weather.rain>0) weather.animateRain(delta);
             bend.advance(delta);
+            if (cockpit.active) cockpit.advanceGlass(delta);
         }
     }
 
@@ -499,6 +505,7 @@ public final class DriveRenderer implements Disposable {
             paint(paint);
             if (resolve) {
                 shader.setUniformi("u_resolve",3);
+                shader.setUniformf("u_bodyRain",s.vx,s.vy,-s.vz,weather.phase*WeatherCycle.PERIOD);
                 shader.setUniformf("u_capture",lighting.capture());
             }
             vehicle(s,vehicle,input,car,mounts,braking,false);
@@ -511,6 +518,7 @@ public final class DriveRenderer implements Disposable {
         }
         gl.glDisable(GL20.GL_CULL_FACE);
         if (resolve) post.resolve(camera);
+        if (resolve && cockpit.active) cockpit.glass(post.resolved(),weather.rain,s);
         if (lighting!=null) lighting.drawRain(camera,s.vx,s.vy,-s.vz);
         gl.glDisable(GL20.GL_DEPTH_TEST);
     }

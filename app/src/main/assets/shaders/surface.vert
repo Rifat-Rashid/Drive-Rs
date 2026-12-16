@@ -14,6 +14,7 @@ uniform vec4 u_foliageRange; // grass start/end, tree start/end
 out vec2 tex;
 out vec3 normal;
 out vec3 ray;
+out vec3 panel;
 out vec4 tint;
 uniform highp int u_mode;
 uniform vec2 u_wind; // one turn per weather cycle, strength
@@ -105,6 +106,8 @@ void main() {
         world.xyz=inWind(world.xyz);
     }
     ray = u_eye - world.xyz;
+    // Preserve millimetre-scale detail even kilometres from the world origin.
+    panel = a_position;
     normal = mat3(u_model) * a_normal;
     tint = a_color;
     if (u_enhanced && !u_garage) {

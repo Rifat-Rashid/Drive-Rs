@@ -34,9 +34,23 @@ public final class Cockpit implements Disposable {
     private Texture type;
     private Mesh cabin,wheel,needle;
     private CockpitDesign design;
+    private Windshield windshield;
+    private Texture outdoor;
+    private float glassTime,rain;
+
+    void advanceGlass(float delta) { glassTime+=delta; }
+
+    void glass(Texture scene,float amount,VehicleState state) {
+        rain=amount;
+        outdoor=amount>0 ? scene : null;
+        if (amount>0 && windshield==null) windshield=new Windshield();
+        if (windshield!=null) windshield.rain.advance(glassTime,amount,state,seat.x>.12f?-1:1);
+        glassTime=0;
+    }
 
     public void select(String id,float[] size,VehicleConfig config) {
         if (!id.equals(vehicle)) releaseMeshes();
+        if (windshield!=null) windshield.rain.clear();
         vehicle=id;
         width=size[0];
         height=size[1];
@@ -139,6 +153,12 @@ public final class Cockpit implements Disposable {
         gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
         gl.glEnable(GL20.GL_BLEND);
         gl.glBlendFuncSeparate(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA,GL20.GL_ONE,GL20.GL_ONE_MINUS_SRC_ALPHA);
+        if (outdoor!=null) {
+            gl.glDisable(GL20.GL_DEPTH_TEST);
+            windshield.draw(outdoor,seat.x>.12f?-1:1,height>1.77f,light,rain);
+            gl.glEnable(GL20.GL_DEPTH_TEST);
+            outdoor=null;
+        }
         shader.bind();
         type.bind(0);
         shader.setUniformi("u_face",0);
@@ -180,6 +200,10 @@ public final class Cockpit implements Disposable {
 
     @Override public void dispose() {
         releaseMeshes();
+        if (windshield!=null) windshield.dispose();
+        windshield=null;
+        outdoor=null;
+        glassTime=0;
         if (type!=null) type.dispose();
         if (shader!=null) shader.dispose();
         type=null;

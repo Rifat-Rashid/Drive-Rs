@@ -4,7 +4,7 @@ import com.badlogic.gdx.math.Vector3;
 
 /**
  * Art direction for Enhanced driving. One clock feeds all cameras and shadow passes.
- * Nothing here changes the vehicle, tire friction or the scene's simulation time.
+ * The driving simulation samples wet pavement separately from visible rainfall.
  */
 final class WeatherCycle {
     static final int PERIOD = 300;
@@ -53,6 +53,14 @@ final class WeatherCycle {
 
     void advance(float dt) {
         if (dt>0 && Float.isFinite(dt)) seek(seconds+dt);
+    }
+
+    /** Keep flow animated during a fixed-weather driving preview. */
+    void animateRain(float dt) {
+        if (dt>0 && Float.isFinite(dt)) {
+            seconds=(seconds+dt)%PERIOD;
+            phase=(float)(seconds/PERIOD);
+        }
     }
 
     void seek(double time) {

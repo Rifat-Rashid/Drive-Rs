@@ -59,7 +59,7 @@ public:
     void clearFlags();
     void reset(float x, float y, float z, float headingDegrees);
     void setCommand(const float* command);
-    void advance(float playerMph = 0.f);
+    void advance(float playerMph = 0.f, float roadGrip = 1.f);
     void step(const float* command);
     // Reserve stateCapacity(wheels()) floats. Only the returned prefix is valid.
     unsigned snapshot(float* state) const;

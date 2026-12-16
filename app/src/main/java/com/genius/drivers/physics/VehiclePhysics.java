@@ -317,12 +317,17 @@ public final class VehiclePhysics implements AutoCloseable {
     }
 
     /** Integrate every active chassis once, then refresh all snapshots in place. */
-    public synchronized void step(DriveCommand command) {
+    public void step(DriveCommand command) {
+        step(command, 0);
+    }
+
+    /** A single pavement wetness sample applies to all vehicles in the scene. */
+    public synchronized void step(DriveCommand command, float roadWetness) {
         long scene = ownerHandle();
         if (command.motorTorque.length != state.rpm.length) throw new IllegalArgumentException("Wheel count");
         inputs[0] = command.encode();
         for (int i = 1; i < members.size(); ++i) inputs[i] = members.get(i).attachedCommand.encode();
-        simulate(scene, inputs, outputs, playerMph);
+        simulate(scene, inputs, outputs, playerMph, RoadGrip.scale(roadWetness));
         for (int i=0; i<cones.size(); ++i) cones.get(i).capture();
         if (flags != null) flags.capture();
         decodeStates();
@@ -385,6 +390,6 @@ public final class VehiclePhysics implements AutoCloseable {
     private static native float querySegment(long handle, float x, float y, float z,
                                              float endX, float endY, float endZ, int layerMask);
     private static native void resetBody(long handle, float x, float y, float z, float heading, float[] state);
-    private static native void simulate(long handle, float[][] commands, float[][] states, float playerMph);
+    private static native void simulate(long handle, float[][] commands, float[][] states, float playerMph, float roadGrip);
     private static native void destroy(long handle);
 }

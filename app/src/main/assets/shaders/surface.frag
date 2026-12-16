@@ -3,6 +3,7 @@ precision highp float;
 in vec2 tex;
 in vec3 normal;
 in vec3 ray;
+in vec3 panel;
 in vec4 tint;
 uniform sampler2D u_tex, u_floor;
 uniform highp samplerCube u_environment, u_local;
@@ -48,6 +49,8 @@ vec3 displayRGB(vec3 c) {
 // Enhanced outdoor lighting. Match the sun, horizon and weather in sky.frag.
 uniform vec3 u_sunDirection, u_haze, u_scatter, u_zenith;
 uniform vec4 u_weather; // cloud cover, storm, rainfall, road wetness
+uniform vec4 u_bodyRain; // player velocity in render space, weather time in seconds
+uniform mat4 u_model;
 uniform sampler2D u_waterBreakup;
 uniform float u_roadCapture;
 uniform float u_night;
@@ -166,6 +169,76 @@ vec3 outdoorLight(vec3 n, float sunlight, bool cutout, float visibility) {
     if (cutout) key += .36*max(0.,-sunlight);
     float strength = .26-.23*u_weather.y;
     return sky*(1.-strength*(1.-visibility)) + sunlightColor()*key*visibility;
+}
+
+// Stable 3D cells avoid seams at doors and UV islands. Four independent bytes
+// give each cell an offset and lifetime without another material texture.
+vec4 dropSeed(vec3 cell) {
+    highp uvec3 k=uvec3(ivec3(floor(cell)));
+    highp uint h=k.x*73856093u ^ k.y*19349663u ^ k.z*83492791u;
+    h=(h^(h>>16u))*2246822519u;
+    h=(h^(h>>13u))*3266489917u;
+    h^=h>>16u;
+    return vec4(uvec4(h,h>>8u,h>>16u,h>>24u)&255u)/255.;
+}
+
+// Return water coverage and contact rim. Tilt the reflected ray using the
+// tangent component of each spherical cap, leaving the base coat underneath.
+vec2 bodyWater(inout vec3 n,bool glass) {
+    const mat3 grid=mat3(2.,3.,6., 6.,2.,-3., -3.,6.,-2.)/7.;
+    vec3 p=grid*panel;
+    vec3 dx=dFdx(panel), dy=dFdy(panel);
+    float pixel=sqrt(max(dot(dx,dx),dot(dy,dy)));
+    float rain=u_weather.z;
+    float speed=smoothstep(2.,36.,length(u_bodyRain.xyz));
+    // Water beads remain as the shower ends and drain faster at speed.
+    float wet=max(rain,(.77-.42*speed)*smoothstep(.58,1.,u_weather.w));
+    vec3 incoming=vec3(3.,-16.,.9)-u_bodyRain.xyz;
+    float facing=max(0.,dot(-normalize(incoming),n));
+    float exposure=wet*mix(glass ? .76 : .53,1.,facing)*smoothstep(-.42,.04,n.y);
+    exposure*=1.-smoothstep(.009,.031,pixel);
+    if (exposure<.005) return vec2(0.);
+    mat3 toGrid=grid*transpose(mat3(u_model));
+    vec3 up=toGrid*n;
+
+    // Fine, pinned beads grow independently while it rains. The rotated
+    // lattice keeps broad, flat panels from slicing through a single layer.
+    vec3 q=p*31.+vec3(.31,.53,.17);
+    vec4 seed=dropSeed(q);
+    vec3 d=fract(q)-.5-.48*(seed.xyz-.5);
+    float age=fract(u_bodyRain.w*(.19+.23*seed.x)+seed.y);
+    float life=smoothstep(.0,.16,age)*(1.-smoothstep(.79,1.,age));
+    float radius=(.15+.10*seed.w)*(.65+.35*wet)*(1.-.40*rain*(1.-life));
+    float aa=max(.006,15.5*pixel);
+    float bead=exposure*(1.-smoothstep(radius-aa,radius+aa,length(d)));
+    vec3 tilt=bead*(d-up*dot(up,d))/max(radius,aa);
+
+    // Project gravity and relative air drag onto the panel. The advancing
+    // head leaves a narrower trail behind it, reversing with the airflow.
+    vec3 flow=toGrid*(vec3(.09,-1.,.027)-.055*u_bodyRain.xyz);
+    flow-=up*dot(up,flow);
+    float pull=dot(flow,flow);
+    flow*=inversesqrt(max(.0001,pull));
+    q=p*7.+vec3(.73,.16,.84);
+    seed=dropSeed(q);
+    d=fract(q)-.5-.36*(seed.xyz-.5);
+    float height=dot(up,d);
+    d-=up*height;
+    age=fract(u_bodyRain.w*(.34+.35*seed.z)+seed.w);
+    float run=.17*pull/(.45+pull);
+    float travel=2.*run*smoothstep(.08,.92,age);
+    float live=smoothstep(0.,.13,age)*(1.-smoothstep(.78,1.,age));
+    live*=exposure*rain*(1.-smoothstep(.075,.18,abs(height)));
+    vec3 head=d+flow*(run-travel);
+    vec3 wake=head+flow*clamp(-dot(head,flow),0.,travel);
+    aa=max(.002,3.5*pixel);
+    radius=.039+.024*seed.y;
+    float drop=live*(1.-smoothstep(radius-aa,radius+aa,length(head)));
+    float width=radius*(glass ? .47 : .34);
+    float trail=live*min(1.,width/aa)*(1.-smoothstep(width-aa,width+aa,length(wake)));
+    tilt+=drop*head/max(radius,aa)+.64*trail*wake/max(width,aa);
+    n=normalize(n+.89*(tilt*toGrid));
+    return vec2(max(bead,max(drop,.61*trail)),min(1.,dot(tilt,tilt)));
 }
 
 // Add a dielectric top layer over the existing color or metal, using the same
@@ -624,8 +697,13 @@ void main() {
             light = outdoorLight(n,dot(n,u_sunDirection),(u_mode & 1)!=0,visibility);
         }
         vec3 color = light*diffuse;
+        vec2 water=vec2(0.);
         if ((u_mode & 4102)!=0 || floorSurface) {
             bool glass = (u_mode & 2)!=0;
+            if (u_resolve==3 && !u_garage && (u_mode & 6)!=0 && (u_weather.z>0. || u_weather.w>.58)) {
+                water=bodyWater(n,glass);
+                gloss=mix(gloss,1.,water.x);
+            }
             float nv = clamp(dot(n,v),0.,1.);
             float edge = (1.-nv)*(1.-nv);
             edge *= edge;
@@ -649,6 +727,14 @@ void main() {
                 if (floorSurface) color += env*(.04+.51*edge)*gloss;
             }
             if (!floorSurface) color = clearcoat(color,env,r,edge,gloss,glass,visibility);
+            if (water.x>0.) {
+                float sky=smoothstep(-.18,.55,r.y);
+                vec3 lens=mix(env,u_haze*u_haze*(1.-.91*u_night),.55*sky);
+                float strength=water.x*((glass ? .27 : .15)+.20*edge);
+                color=mix(color,lens,strength)*(1.-.35*water.y);
+                // The screen trace uses the smooth body depth behind the bead.
+                reflectivity*=1.-.74*water.x;
+            }
         } else if (pavement) {
             // Gloss resolves worn asphalt. Marking coverage sharpens the paint highlight.
             float glossRoad=clamp((1.-detail.b)*u_roadParams.x,0.,1.);
@@ -675,7 +761,7 @@ void main() {
             if (u_headlights>0.) color += headlamps(receiver,diffuse);
             if (u_night>0.) color+=vec3(3.5,1.76,.65)*streetEmission()*u_night;
             if ((u_poolCount+u_trafficCount)>0 && dot(ray,ray)<16900.) {
-                float highlightStrength=pavement ? .06+.5*u_weather.w : painted ? gloss : .0;
+                float highlightStrength=pavement ? .06+.5*u_weather.w : painted ? gloss : water.x;
                 color+=roadLights(receiver,diffuse,v,highlightStrength);
             }
         }
