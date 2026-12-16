@@ -14,8 +14,9 @@ public final class PlayerProgress {
     private final JsonValue gauges;
     private final int[] thresholds;
     private final float noticeDuration, tankSeconds;
-    private final int gold, tickets, refuelCost;
-    private int credits, xp, level;
+    private final int gold, refuelCost;
+    private final DriftEvent event;
+    private int credits, xp, level, tickets;
     private float x, y, z;
     private float totalMiles, driveMiles, bestDrift, noticeSeconds;
     private float tankSize, mpg, gallons, fuelSeconds;
@@ -43,16 +44,20 @@ public final class PlayerProgress {
         fuelSeconds = tankSeconds;
         if (preferences != null) {
             credits = preferences.getInteger("credits", credits);
+            tickets = preferences.getInteger("tickets", tickets);
             xp = preferences.getInteger("xp", 0);
             totalMiles = preferences.getFloat("miles", 0);
             bestDrift = preferences.getFloat("bestDrift", 0);
         }
         level = levelFor(xp, thresholds);
+        JsonValue events = data.get("driftEvents");
+        event = events == null || events.size == 0 ? null : new DriftEvent(this, events.get(0), preferences);
     }
 
     /** Re-anchor on every reposition so spawning and recovery are not counted as distance. */
     public void beginDrive(String id, VehicleState state) {
         JsonValue car = gauges.require(id);
+        if (event != null) event.onDrive(id, car.getBoolean("driftCar", false));
         tankSize = car.getFloat("fuelTankSize");
         mpg = car.getFloat("milesPerGallon");
         gallons = car.getFloat("currentFuelLevel");
@@ -67,6 +72,7 @@ public final class PlayerProgress {
 
     public void step(VehicleState state, SuperDriftController driver) {
         travel(state);
+        if (event != null) event.step(state, driver.driftIncrement(), SuperDriftController.FIXED_SECONDS);
         if (drifting && !driver.drifting()) {
             finishDrift(driver.lastDriftScore(), driver.mph());
         }
@@ -104,19 +110,36 @@ public final class PlayerProgress {
 
     public void save() {
         if (preferences == null) return;
+        if (event != null) event.save(preferences);
         preferences.putFloat("miles", totalMiles).putFloat("bestDrift", bestDrift)
-                .putInteger("credits", credits).putInteger("xp", xp).flush();
+                .putInteger("credits", credits).putInteger("tickets", tickets).putInteger("xp", xp).flush();
     }
 
-    /** Only a tap on the displayed offline refuel action may spend a player's balance. */
-    public boolean refuelWithCredits() {
-        if (!lowFuel() || credits < refuelCost) return false;
-        credits -= refuelCost;
-        fuelSeconds = tankSeconds;
+    /** Commit the selected in-game item and its price together after an explicit purchase tap. */
+    public boolean spendCredits(int cost) {
+        if (cost <= 0 || credits < cost) return false;
+        credits -= cost;
         save();
         return true;
     }
 
+    /** Only called by the displayed offline refuel action. */
+    public boolean refuelWithCredits() {
+        if (!lowFuel() || !spendCredits(refuelCost)) return false;
+        fuelSeconds = tankSeconds;
+        return true;
+    }
+
+    void completeDrift() {
+        if (event == null || !event.finished() || tickets <= 0) throw new IllegalStateException("Invalid finish");
+        credits += event.creditsWon();
+        xp += event.xpWon();
+        level = levelFor(xp, thresholds);
+        tickets--;
+        save();
+    }
+
+    public DriftEvent event() { return event; }
     static int levelFor(int xp, int[] thresholds) {
         int result = 1;
         while (result < thresholds.length && xp > thresholds[result]) ++result;
@@ -136,6 +159,8 @@ public final class PlayerProgress {
     public String notification() { return notice; }
     public float gaugeFraction() { return gallons / tankSize; }
     public float fuelSeconds() { return fuelSeconds; }
-    public boolean lowFuel() { return fuelSeconds <= 1; }
+    public boolean lowFuel() {
+        return fuelSeconds <= 1 && (event == null || (!event.active() && !event.finished()));
+    }
     public int refuelCost() { return refuelCost; }
 }

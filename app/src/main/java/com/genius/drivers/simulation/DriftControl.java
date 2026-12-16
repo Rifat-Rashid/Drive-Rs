@@ -8,7 +8,7 @@ final class DriftControl {
     private final Damper yawFilter = new Damper();
     private int memory, switchFrames;
     private float timeClear;
-    float gauge, pressure, inertia, duration, score, currentScore, lastScore, bestScore;
+    float increment, gauge, pressure, inertia, duration, score, currentScore, lastScore, bestScore;
     float lateral, longitudinal;
     int direction, counterSteering, recovery;
     boolean active;
@@ -18,6 +18,7 @@ final class DriftControl {
     }
 
     void step(DriverState s, DrivingBody body, int rightRear, float frameDelta) {
+        increment = 0;
         boolean wasActive = active;
         float omega = body.out.wy;
         float ability = s.car.driftAbility;
@@ -39,9 +40,9 @@ final class DriftControl {
             if (s.brake > 0.9f) gauge += DT * 10 * ability * f.brakeScale * s.forwardSlip;
             if (s.handbrake > 0.75f) gauge += DT * 20 * ability * s.forwardSlip;
         }
-        float increment = DT * pressure + DT * inertia;
-        gauge = Math.min(s.car.maxDriftGauge, gauge + increment);
-        if ((increment > 0.01f || wasActive) && s.throttle > 0.5f && gauge >= 0.5f) {
+        float gaugeDelta = DT * pressure + DT * inertia;
+        gauge = Math.min(s.car.maxDriftGauge, gauge + gaugeDelta);
+        if ((gaugeDelta > 0.01f || wasActive) && s.throttle > 0.5f && gauge >= 0.5f) {
             gauge += DT * s.throttle * ability;
         }
         if (gauge > DT * f.driftDamperTime) gauge -= DT * f.driftDamperTime;
@@ -61,6 +62,7 @@ final class DriftControl {
                 } else exit(s);
             }
             float earned = ability * s.rearSlip;
+            this.increment = earned;
             score += earned;
             currentScore += earned;
             if (s.brakingByHand() || s.brake > 0.5f) recovery = 0;

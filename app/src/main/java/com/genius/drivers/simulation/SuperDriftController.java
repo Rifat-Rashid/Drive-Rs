@@ -106,6 +106,7 @@ public final class SuperDriftController {
     public float steerAngle() { return driver.steerAngle; }
     public boolean drifting() { return driver.drift.active; }
     public float driftGauge() { return driver.drift.gauge; }
+    public float driftIncrement() { return driver.drift.increment; }
     public float driftScore() { return driver.drift.score; }
     public float currentDriftScore() { return driver.drift.currentScore; }
     public float lastDriftScore() { return driver.drift.lastScore; }

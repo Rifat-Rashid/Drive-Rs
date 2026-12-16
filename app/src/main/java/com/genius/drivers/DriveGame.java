@@ -9,8 +9,11 @@ import com.genius.drivers.simulation.*;
 import com.genius.drivers.world.DriveView;
 import com.genius.drivers.ui.DriveHud;
 import com.genius.drivers.ui.Garage;
+import com.genius.drivers.ui.EventMap;
+import com.genius.drivers.progression.DriftEvent;
 import com.genius.drivers.audio.EngineAudio;
 import com.genius.drivers.progression.PlayerProgress;
+import com.genius.drivers.vehicles.PaintShop;
 import com.genius.drivers.traffic.TrafficSystem;
 import com.genius.drivers.surfaces.SurfaceSystem;
 
@@ -33,6 +36,9 @@ final class DriveGame extends ApplicationAdapter {
     private PhysicsBench bench;
     private EngineAudio audio;
     private Garage garage;
+    private PaintShop paint;
+    private EventMap map;
+    private DriftEvent event;
     private JsonValue vehicles;
     private int selected;
     private SuperDriftController.Mode mode;
@@ -68,7 +74,10 @@ final class DriveGame extends ApplicationAdapter {
         hud = new DriveHud();
         progress = new PlayerProgress(run==null ? save : null);
         hud.setProgress(progress);
-        garage = new Garage();
+        paint = new PaintShop(save,progress);
+        garage = new Garage(paint);
+        event = progress.event();
+        map = new EventMap(progress);
         choosing = run==null;
         loadVehicle(selected);
         if (run!=null) log = new RunLog(config.count);
@@ -106,6 +115,8 @@ final class DriveGame extends ApplicationAdapter {
             String origin = "road".equals(run) || "manual".equals(run) || "highway".equals(run) ? "spawn.json" : "roundabout.json";
             spawn = new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
+        paint.select(vehicle.getString("id"));
+        renderer.setPaint(paint.material);
         renderer.setVehicle(config,GEOMETRY,vehicle.getString("mesh"));
         reset();
         if (choosing) for (int i=0;i<100;i++) scene.step(command);
@@ -161,9 +172,41 @@ final class DriveGame extends ApplicationAdapter {
                 return;
             }
         }
+        if ((!paused || map.visible() || event.finished()) && !flat) {
+            switch (map.input(scene.state())) {
+                case MAP: audio.pause(); break;
+                case CLOSE: paused=false; audio.resume(); break;
+                case TRAVEL:
+                    if (event.mapSpawn(spawn)) reset();
+                    audio.resume();
+                    break;
+                case ENTER:
+                    if (event.start(scene.state())) {
+                        event.spawn(spawn);
+                        reset();
+                    }
+                    break;
+                case DISMISS:
+                    event.dismiss();
+                    paused=false;
+                    if (!progress.lowFuel()) audio.resume();
+                    break;
+                default: break;
+            }
+            if (map.visible()) {
+                map.draw(scene.state());
+                return;
+            }
+            if (event.finished()) {
+                renderer.draw(scene.state(),command,driver.brake(),trafficEnabled);
+                map.draw(scene.state());
+                return;
+            }
+        }
         if (!paused && Gdx.input.justTouched() && Gdx.input.getY()<Gdx.graphics.getWidth()*.052f &&
                 Math.abs(Gdx.input.getX()/(float)Gdx.graphics.getWidth()-.137f)<.019f) {
             audio.pause();
+            event.abort();
             progress.save();
             choosing=true;
             return;
@@ -182,23 +225,26 @@ final class DriveGame extends ApplicationAdapter {
         if (paused) {
             if (Gdx.input.justTouched()) { paused=false; audio.resume(); }
         } else if (view.pausePressed) { paused=true; audio.pause(); }
-        else if (view.resetPressed) reset();
+        else if (view.resetPressed) { event.abort(); reset(); }
         if (!paused) {
             accumulator+=delta;
             while (accumulator>=VehiclePhysics.STEP) {
-                advance();
                 accumulator -= VehiclePhysics.STEP;
+                advance();
+                if (event.finished()) break;
+                if (event.needsRecovery() && event.recover(spawn)) reset();
             }
             driver.update(delta);
             effects.update(delta,driver);
             audio.update(driver,delta,effects);
             progress.update(delta);
-            if (progress.lowFuel()) audio.pause();
+            if (progress.lowFuel() || event.finished()) audio.pause();
             view.update(renderer.camera,scene.state(),delta);
         }
         renderer.draw(scene.state(), command, driver.brake(),trafficEnabled);
         effects.draw(renderer.camera);
         hud.draw(view,driver,paused);
+        if (!flat && !paused) map.draw(scene.state());
         if (log!=null) log.frame(step);
     }
 
@@ -244,6 +290,7 @@ final class DriveGame extends ApplicationAdapter {
         if (bench!=null) { bench.dispose(); return; }
         if (log!=null) log.dispose();
         progress.save();
+        map.dispose();
         hud.dispose();
         garage.dispose();
         audio.dispose();

@@ -7,6 +7,7 @@ import com.badlogic.gdx.graphics.glutils.ShapeRenderer;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.utils.*;
 import com.genius.drivers.physics.VehicleState;
+import com.genius.drivers.vehicles.PaintShop;
 import com.genius.drivers.simulation.SuperDriftController.Mode;
 
 public final class Garage implements Disposable {
@@ -20,7 +21,11 @@ public final class Garage implements Disposable {
     private float width;
     private float angle;
 
-    public Garage() {
+    private final PaintShop paint;
+    private static final int COLUMNS=9, PITCH=42, SIDE=COLUMNS*PITCH;
+
+    public Garage(PaintShop paint) {
+        this.paint=paint;
         font.getRegion().getTexture().setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
     }
 
@@ -28,9 +33,25 @@ public final class Garage implements Disposable {
         if (!Gdx.input.justTouched()) return Action.NONE;
         float x=Gdx.input.getX()/(float)Gdx.graphics.getWidth();
         float y=Gdx.input.getY()/(float)Gdx.graphics.getHeight();
+        if (paint.open) {
+            float dx=x*width-(width-SIDE-30), dy=y*720-168;
+            if (y>.84f) {
+                if (x<.3f) paint.close();
+                else if (x*width>=width-245) paint.buy();
+            } else if (dx>=0 && dx<SIDE && dy>=-48 && dy<0) {
+                paint.metal=dx>SIDE/2f;
+            } else if (dx>=0 && dx<SIDE && dy>=0 && dy<PITCH*10) {
+                paint.preview((int)(dy/PITCH)*COLUMNS+(int)(dx/PITCH));
+            }
+            return Action.NONE;
+        }
+        if (y>.84f && Math.abs(x-.5f)<.09f) {
+            paint.open=true;
+            return Action.NONE;
+        }
         if (y<.23f && Math.abs(x-.31f)<.064f) return Action.PREVIOUS;
         if (y<.23f && Math.abs(x-.69f)<.064f) return Action.NEXT;
-        if (y>.77f && x>.76f) return Action.DRIVE;
+        if (y>.84f && x*width>=width-245) return Action.DRIVE;
         if (y>.77f && x<.28f) return Action.MODE;
         return Action.NONE;
     }
@@ -65,22 +86,58 @@ public final class Garage implements Disposable {
         ui.rect(0,610,width,110);
         ui.rect(0,0,width,118);
         ui.setColor(.02f,.025f,.035f,.68f);
-        for (int i=0;i<3;i++) ui.rect(width-286,488-i*57,286,48);
+        if (!paint.open) {
+            for (int i=0;i<3;i++) ui.rect(width-286,488-i*57,286,48);
+            ui.rect(width*.41f,17,width*.18f,83);
+        } else {
+            float left=width-SIDE-30;
+            ui.rect(left-13,119,SIDE+26,484);
+            ui.setColor(.04f,.58f,.82f,1);
+            ui.rect(left+(paint.metal ? SIDE/2f : 0),562,SIDE/2f,36);
+            int i=0;
+            for (PaintShop.Finish finish:paint.options()) {
+                float x=left+i%COLUMNS*PITCH, y=552-i/COLUMNS*PITCH;
+                if (finish==paint.current() || (finish.stock && paint.current().stock)) {
+                    ui.setColor(Color.WHITE);
+                    ui.rect(x,y-PITCH,PITCH,PITCH);
+                }
+                ui.setColor(finish.color[0],finish.color[1],finish.color[2],1);
+                ui.rect(x+3,y-PITCH+3,PITCH-6,PITCH-6);
+                if (finish.stock) {
+                    ui.setColor(.08f,.09f,.1f,1);
+                    ui.rectLine(x+8,y-8,x+PITCH-8,y-PITCH+8,3);
+                }
+                i++;
+            }
+        }
         ui.setColor(.04f,.68f,.93f,.95f);
         ui.rect(width-245,17,210,83);
         ui.setColor(white);
-        for (int sign : new int[]{-1,1}) {
+        if (!paint.open) for (int sign : new int[]{-1,1}) {
             float c=width*(.5f+.19f*sign);
             ui.rectLine(c-10*sign,643,c+10*sign,665,8);
             ui.rectLine(c-10*sign,687,c+10*sign,665,8);
         }
-        ui.triangle(width-89,38,width-89,79,width-51,58);
+        if (!paint.open) ui.triangle(width-89,38,width-89,79,width-51,58);
         ui.end();
         batch.setProjectionMatrix(projection);
         batch.begin();
         label("GARAGE",38,677,21,white,Align.left);
         label(car.getString("name").toUpperCase(java.util.Locale.ROOT),width/2,694,28,white,Align.center);
         label("OWNED",width/2,646,15,cyan,Align.center);
+        if (paint.open) {
+            float left=width-SIDE-30;
+            label("CR "+paint.credits(),width-36,679,20,white,Align.right);
+            label("PAINT",left+SIDE*.25f,588,17,white,Align.center);
+            label("METALLIC",left+SIDE*.75f,588,17,white,Align.center);
+            label("<   BACK",38,71,21,white,Align.left);
+            label(paint.current().stock?"STOCK":paint.current().name,width/2,73,22,white,Align.center);
+            String buy=paint.owned()?"APPLIED":(paint.cost()<=paint.credits()?"BUY  ":"NEED  ")+paint.cost()+" CR";
+            label(buy,width-140,68,18,white,Align.center);
+            batch.end();
+            return;
+        }
+        label("PAINT",width/2,71,21,white,Align.center);
         label("BHP",width-265,521,17,white,Align.left);
         label("WEIGHT",width-265,464,17,white,Align.left);
         label("DRIVETRAIN",width-265,407,17,white,Align.left);

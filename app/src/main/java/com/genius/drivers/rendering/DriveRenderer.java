@@ -7,6 +7,7 @@ import com.badlogic.gdx.math.*;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.*;
 import com.genius.drivers.traffic.TrafficSystem;
+import com.genius.drivers.vehicles.PaintShop.Material;
 
 public final class DriveRenderer implements Disposable {
     public final PerspectiveCamera camera = new PerspectiveCamera(60,1,1);
@@ -15,6 +16,9 @@ public final class DriveRenderer implements Disposable {
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
     private VehicleConfig vehicle;
     private Geometry car;
+    private Material paint;
+
+    public void setPaint(Material material) { paint=material; }
     private final WorldStream world;
     private final Sky sky = new Sky();
     private final ShaderProgram shader;
@@ -92,6 +96,7 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformf("u_front",front);
         shader.setUniformf("u_brake",braking);
         shader.setUniformi("u_tex",0);
+        shader.setUniformi("u_paint",0);
         shader.setUniformMatrix("u_model",identity);
         for (Geometry tile : world.visible) for (Geometry.Part part : tile.parts) {
             if (!camera.frustum.boundsInFrustum(part.bounds)) continue;
@@ -109,6 +114,13 @@ public final class DriveRenderer implements Disposable {
                 trafficMount[i]=bindWheels(actor.config,models[i]);
             }
             vehicle(other,actor.config,actor.command,models[i],trafficMount[i],actor.brake);
+        }
+        if (paint!=null) {
+            shader.setUniformi("u_paint",paint.layered ? 2 : 1);
+            shader.setUniform3fv("u_base",paint.base,0,3);
+            shader.setUniform3fv("u_inner",paint.inner,0,3);
+            shader.setUniform3fv("u_outer",paint.outer,0,3);
+            shader.setUniformf("u_finish",paint.glossIn,paint.glossOut,paint.metallic,paint.highlight);
         }
         vehicle(s,vehicle,input,car,mounts,braking);
         gl.glDisable(GL20.GL_CULL_FACE);

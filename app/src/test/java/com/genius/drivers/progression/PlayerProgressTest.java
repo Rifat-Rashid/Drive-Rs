@@ -88,15 +88,33 @@ public final class PlayerProgressTest {
         assertTrue(p.lowFuel());
     }
 
-    @Test public void paidBalanceAndPersonalRecordsSurviveReload() {
+    static Preferences memory() {
         Map<String,Object> saved = new HashMap<>();
-        Preferences preferences = (Preferences) Proxy.newProxyInstance(Preferences.class.getClassLoader(),
+        return (Preferences) Proxy.newProxyInstance(Preferences.class.getClassLoader(),
                 new Class<?>[] {Preferences.class}, (proxy, method, args) -> {
                     String name = method.getName();
                     if (name.startsWith("get")) return saved.getOrDefault(args[0], args[1]);
                     if (name.startsWith("put")) saved.put((String) args[0], args[1]);
                     return proxy;
                 });
+    }
+
+    @Test public void creditChargeRejectsInvalidPricesAndOverdrafts() {
+        Preferences preferences = memory();
+        PlayerProgress p = new PlayerProgress(preferences, RULES);
+        assertFalse(p.spendCredits(0));
+        assertFalse(p.spendCredits(-500));
+        assertFalse(p.spendCredits(5001));
+        assertEquals(5000, p.credits());
+        assertTrue(p.spendCredits(500));
+        assertEquals(4500, new PlayerProgress(preferences, RULES).credits());
+        assertTrue(p.spendCredits(4500));
+        assertFalse(p.spendCredits(1));
+        assertEquals(0, new PlayerProgress(preferences, RULES).credits());
+    }
+
+    @Test public void paidBalanceAndPersonalRecordsSurviveReload() {
+        Preferences preferences = memory();
         PlayerProgress p = new PlayerProgress(preferences, RULES);
         VehicleState state = new VehicleState(4);
         p.beginDrive("car", state);
