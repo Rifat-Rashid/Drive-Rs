@@ -20,7 +20,7 @@ uniform vec3 u_eye;
 uniform vec4 u_flash;
 uniform vec2 u_origin;
 uniform vec4 u_scale;
-uniform sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
+uniform highp sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
 uniform bool u_garage, u_room, u_city;
 uniform bool u_enhanced;
 uniform vec4 u_foliageRange;
@@ -478,24 +478,28 @@ float footprint(vec2 point) {
     return length(outside)-.36;
 }
 out vec4 result;
-vec3 terrain(vec2 world) {
-    vec2 uv = (world-u_origin)*.001 + vec2(0.,1.);
-    vec4 w = texture(u_weights, (uv*511.+.5)/512.);
-    // Stable top pair after bilinear mask filtering. Later channels win ties.
-    int a = w.g>=w.r ? 1 : 0;
-    int b = 1-a;
-    for (int i=2; i<4; i++) {
-        if (w[i]>=w[a]) { b=a; a=i; }
-        else if (w[i]>=w[b]) b=i;
-    }
-    vec4 pair = vec4(0.);
-    pair[a] = w[a];
-    pair[b] = w[b];
-    pair /= max(w[a]+w[b],.001);
-    return texture(u_ground0,world*u_scale.x).rgb * pair.x
-         + texture(u_ground1,world*u_scale.y).rgb * pair.y
-         + texture(u_ground2,world*u_scale.z).rgb * pair.z
-         + texture(u_ground3,world*u_scale.w).rgb * pair.w;
+// Both terrain passes use the same two strongest filtered mask channels.
+vec3 terrain(vec2 p) {
+    vec2 st=p*.001+vec2(0.,1.);
+    vec4 w=texture(u_weights,(st*511.+.5)/512.);
+    // Count the layers ahead of each channel. Later channels win ties.
+    vec3 beatR=step(w.rrr,w.gba);
+    vec2 beatG=step(w.gg,w.ba);
+    float beatB=step(w.b,w.a);
+    vec4 rank=vec4(dot(beatR,vec3(1.)), 1.-beatR.x+beatG.x+beatG.y,
+                   2.-beatR.y-beatG.x+beatB, 3.-beatR.z-beatG.y-beatB);
+    vec4 pair=w*step(rank,vec4(1.));
+    pair/=max(dot(pair,vec4(1.)),.001);
+    // Use the weighted footprint for both layers. Differentiating the
+    // selected UVs would pick a coarser mip wherever the ranking changes.
+    float density=dot(pair,u_scale);
+    vec2 dx=dFdx(p)*density, dy=dFdy(p)*density;
+    vec3 c=vec3(0.);
+    if (pair.x>0.) c+=textureGrad(u_ground0,p*u_scale.x,dx,dy).rgb*pair.x;
+    if (pair.y>0.) c+=textureGrad(u_ground1,p*u_scale.y,dx,dy).rgb*pair.y;
+    if (pair.z>0.) c+=textureGrad(u_ground2,p*u_scale.z,dx,dy).rgb*pair.z;
+    if (pair.w>0.) c+=textureGrad(u_ground3,p*u_scale.w,dx,dy).rgb*pair.w;
+    return c;
 }
 
 // The five nonempty faces of the room probe. A one-texel apron handles cube seams.
@@ -640,7 +644,7 @@ void main() {
     vec4 sampleColor, detail;
     vec3 n=normalize(normal);
     if (pavement) n=roadSurface(n,detail,sampleColor);
-    else sampleColor = ground ? vec4(terrain((u_eye-ray).xz),1.) : texture(u_tex,tex);
+    else sampleColor = ground ? vec4(terrain((u_eye.xz-u_origin)-ray.xz),1.) : texture(u_tex,tex);
     vec4 albedo = ground ? sampleColor : sampleColor * tint;
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
     // When both tree levels are available, hand off coverage from the mesh to
@@ -665,7 +669,7 @@ void main() {
         n = normalize(n*sqrt(max(0.,1.-dot(xy,xy))) + tangent*xy.x + bitangent*xy.y);
     }
     vec3 v = normalize(ray);
-    vec3 diffuse = linearRGB(albedo.rgb);
+    vec3 diffuse = ground ? albedo.rgb : linearRGB(albedo.rgb);
     bool painted = (u_mode & 4)!=0 && u_paint!=0;
     float gloss = floorSurface ? wet.a : (u_mode & 4096)!=0 ? .83 : 1.;
     if (painted) {
