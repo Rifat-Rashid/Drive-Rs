@@ -39,7 +39,7 @@ vec4 receding(vec2 p) {
         foam=max(foam,power*band);
     }
     // R is the waterline, G the draining film, B the slowly drying high-water
-    // mark. A stores foam deposited by tire contact this frame and earlier.
+    // mark. A stores the foam left by wet tires, bumpers and sills.
     return vec4(level,max(old.xy,vec2(level)),foam);
 }
 
@@ -74,6 +74,14 @@ void main() {
     slope += .64*ripple(p*(.1*u_bumpTiling.y)+u_bumpSpeed01.zw*motion);
     slope += .36*ripple(p*(.1*u_bumpTiling.z)+u_bumpSpeed23.xy*motion);
     slope *= (1.2+.42*u_sky.y)*(1.-.62*smoothstep(45.,380.,distanceToEye));
+    // Break reflections along the sides of the contact wake. The wash buffer
+    // has two texels per metre and stores the actual wet parts of the hull.
+    float wake=distanceToEye<85. ? wash(p).a : 0.;
+    if (wake>.005) {
+        vec2 spread=vec2(wash(p-vec2(.35,0.)).a-wash(p+vec2(.35,0.)).a,
+                         wash(p-vec2(0.,.35)).a-wash(p+vec2(0.,.35)).a);
+        slope+=spread*(.38*wake)+wake*1.35*(textureLod(u_detail,p*.17-motion,1.).rg-.485);
+    }
     vec3 n = normalize(vec3(normal.x,max(.14,normal.y),normal.z)+vec3(slope.x,0.,-slope.y));
     float incidence = clamp(dot(view,n),0.,1.);
     vec3 ray = reflect(-view,n);
@@ -99,7 +107,6 @@ void main() {
     vec3 color = body*(1.-through-reflection)+sky*reflection+glint;
     // A broken edge in the last handspan of water. The displaced height and
     // bed depth locate it, so wave crests offshore never acquire a white rim.
-    float wake=distanceToEye<85. ? wash(p).a : 0.;
     if ((depth<.31 || wake>.005) && distanceToEye<185.) {
         vec2 q=p*.19+vec2(.04,-.021)*u_clock;
         vec2 froth=textureLod(u_detail,q,1.).rg-.485;

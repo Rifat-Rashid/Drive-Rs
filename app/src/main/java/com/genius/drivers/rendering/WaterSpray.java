@@ -14,6 +14,7 @@ import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.VehicleConfig;
 import com.genius.drivers.physics.VehicleState;
+import com.genius.drivers.physics.Waterline;
 
 /** Enhanced sea spray in simulation metres. One batch for the broken sheets and
  * individual drops, plus short tire sweeps stamped directly into the water. */
@@ -25,12 +26,40 @@ final class WaterSpray implements Disposable {
     private final Vector3 point=new Vector3(), right=new Vector3(), center=new Vector3();
     private final Vector3 velocity=new Vector3(), previous=new Vector3();
     private boolean valid;
-    private static final class Wheel {
-        boolean armed, sheltered;
-        float carry, burst, strength, startX, startZ, endX, endZ;
+    private static class Contact {
+        float last=Float.NaN,rate,rise,foamCarry,strength,startX,startZ,endX,endZ;
+        boolean struck;
+
+        void clear() {
+            last=Float.NaN;
+            rate=rise=foamCarry=strength=0;
+            struck=false;
+        }
+        void foam(float x,float z,float power) {
+            if (strength==0) {
+                startX=x;
+                startZ=z;
+            }
+            strength=Math.max(strength,power);
+            endX=x;
+            endZ=z;
+        }
     }
+    private static final class Wheel extends Contact {
+        boolean armed, sheltered;
+        float carry,burst;
+
+        @Override void clear() {
+            super.clear();
+            carry=burst=0;
+        }
+    }
+    private VehicleConfig model;
+    private Waterline hull;
+    private Contact[] outline;
+    private final Vector3 outward=new Vector3();
     private Wheel[] wheels;
-    // One sweep per wheel from the first to the last wet sample of a display frame.
+    // Wheel sweeps take precedence, then the wet sections of the car perimeter.
     private final float[] sweeps=new float[20*4], strengths=new float[20];
 
     static final class Drop {
@@ -53,8 +82,9 @@ final class WaterSpray implements Disposable {
         valid=false;
         if (wheels!=null) for (Wheel w:wheels) {
             w.armed=w.sheltered=false;
-            w.burst=w.carry=w.strength=0;
+            w.clear();
         }
+        if (outline!=null) for (Contact c:outline) c.clear();
     }
 
     private static float unit(float f) { return Math.max(0,Math.min(1,f)); }
@@ -62,7 +92,11 @@ final class WaterSpray implements Disposable {
     void step(Shoreline sea,VehicleState s,VehicleConfig car,float dt) {
         impact=0;
         if (!(dt>0) || !Float.isFinite(dt)) return;
-        if (wheels==null || wheels.length!=car.count) {
+        if (model!=car) {
+            model=car;
+            hull=new Waterline(car);
+            outline=new Contact[hull.count()];
+            for (int i=0;i<outline.length;i++) outline[i]=new Contact();
             wheels=new Wheel[car.count];
             for (int i=0;i<wheels.length;i++) wheels[i]=new Wheel();
             reset();
@@ -73,15 +107,18 @@ final class WaterSpray implements Disposable {
         pose.set(s.qx,s.qy,s.qz,s.qw);
         pose.transform(right.set(Vector3.X));
         pose.transform(center.set(car.comX,car.comY,car.comZ)).add(previous);
+        boolean beach=false;
+        float waveWeight=unit((9f-(float)Math.sqrt(s.vx*s.vx+s.vz*s.vz))/6f);
         for (int i=0;i<wheels.length;i++) {
             Wheel w=wheels[i];
             if (s.grounded[i]) {
                 w.sheltered=s.hitLayer[i]!=9;
                 if (w.sheltered) {
                     w.armed=false;
-                    w.carry=w.burst=0;
+                    w.clear();
                     continue;
                 }
+                beach=true;
                 point.set(s.hitX[i],s.hitY[i],s.hitZ[i]);
             } else {
                 // Wheel bottom during free fall. Match the suspension pose in DriveRenderer.
@@ -96,9 +133,86 @@ final class WaterSpray implements Disposable {
             velocity.set(s.wx,s.wy,s.wz).crs(point.x-center.x,point.y-center.y,point.z-center.z)
                     .add(s.vx,s.vy,s.vz);
             float surface=sea.nearWater(point.y) ? sea.height(point.x,point.z) : Float.NEGATIVE_INFINITY;
-            contact(w,surface,car.radius[i],Math.signum(car.wheelX[i]),dt);
+            float side=Math.signum(car.wheelX[i]);
+            contact(w,surface,car.radius[i],side,dt);
+            if (s.grounded[i] && waveWeight>0) {
+                outward.set(right).scl(side);
+                wave(w,surface,2*car.radius[i],waveWeight*.68f,dt);
+            } else w.last=Float.NaN;
         }
+        // Sample the sills and bumpers even when the wheels are already underwater.
+        // At speed the existing wheel fans take over. Never hit an undersea road.
+        if (beach && waveWeight>0 && 1-2*(s.qx*s.qx+s.qz*s.qz)>.35f) {
+            int count=outline.length;
+            for (int i=0;i<count;i++) {
+                int a=(i+count-1)%count,b=(i+1)%count;
+                pose.transform(point.set(hull.x(i),hull.bottom,hull.z(i))).add(previous);
+                float surface=sea.nearWater(point.y) ? sea.height(point.x,point.z) : Float.NEGATIVE_INFINITY;
+                pose.transform(outward.set(hull.z(b)-hull.z(a),0,hull.x(a)-hull.x(b)));
+                outward.y=0;
+                outward.nor();
+                wave(outline[i],surface,hull.top-hull.bottom,waveWeight,dt);
+            }
+        } else for (Contact c:outline) c.clear();
         valid=true;
+    }
+
+    // The moving surface supplies the impulse, even with zero wheel speed. Track
+    // rise in metres rather than a depth threshold that could fire every frame.
+    private void wave(Contact c,float surface,float height,float weight,float dt) {
+        float last=c.last;
+        c.last=surface;
+        if (!valid || !Float.isFinite(surface) || !Float.isFinite(last)) {
+            c.rate=c.rise=0;
+            c.struck=false;
+            return;
+        }
+        float change=surface-last;
+        c.rate+=(Math.max(-3,Math.min(3,change/dt))-c.rate)*unit(dt/.055f);
+        c.rise=Math.max(0,c.rise+change);
+        if (c.rate<-.075f) {
+            c.struck=false;
+            c.rise=0;
+        }
+        float depth=surface-point.y;
+        if (depth<=.012f || depth>=height) return;
+        float exposure=unit((height-depth)/.23f);
+        float x=point.x+.12f*outward.x,z=point.z+.12f*outward.z;
+        // A receding wave leaves turbulent foam against the panels without
+        // throwing a second burst. Do not build a ring in motionless water.
+        float wash=unit(Math.abs(c.rate)*2.5f)*weight*exposure;
+        if (wash>.06f) c.foam(x,z,.74f*wash);
+        if (c.rate<.065f || c.rise<.022f) return;
+        float power=weight*exposure*(float)Math.sqrt(unit((c.rate-.045f)/1.05f));
+        if (power<.045f) return;
+        int count=0;
+        if (!c.struck) {
+            c.struck=true;
+            count=(int)(4+9*power);
+            impact=Math.max(impact,.74f*power);
+        }
+        c.foamCarry+=dt*power*52f;
+        count+=(int)c.foamCarry;
+        c.foamCarry-=(int)c.foamCarry;
+        c.foam(x,z,unit(1.6f*power));
+        for (int i=0;i<count && live<CAPACITY;i++) {
+            Drop d=drops[live++];
+            boolean mist=random.nextFloat()<.38f;
+            float along=(random.nextFloat()-.5f)*.78f;
+            float kick=.25f+power*(.75f+1.65f*random.nextFloat());
+            d.x=x-outward.z*along;
+            d.z=z+outward.x*along;
+            d.surface=surface;
+            d.y=surface+.045f;
+            d.vx=kick*outward.x-1.65f*along*outward.z;
+            d.vz=kick*outward.z+1.65f*along*outward.x;
+            d.vy=1.05f+power*(2.3f+random.nextFloat()*3.05f);
+            d.size=mist ? (.085f+.105f*random.nextFloat())*(.9f+.67f*power) : .008f+.015f*random.nextFloat();
+            d.opacity=mist ? .29f+.125f*power : .76f;
+            d.seed=(mist ? 1 : -1)*(.01f+.98f*random.nextFloat());
+            d.age=0;
+            d.life=(mist ? .27f : .37f)+power*(.12f+.30f*random.nextFloat());
+        }
     }
 
     private void contact(Wheel wheel,float surface,float radius,float side,float dt) {
@@ -133,13 +247,7 @@ final class WaterSpray implements Disposable {
         wheel.carry-=(int)wheel.carry;
         float power=contact*unit(.10f+energy*(.30f+.40f*wet)+.65f*wheel.burst);
         float strength=unit(.9f*drive+.7f*wheel.burst);
-        if (wheel.strength==0) {
-            wheel.startX=point.x;
-            wheel.startZ=point.z;
-        }
-        wheel.strength=Math.max(wheel.strength,strength);
-        wheel.endX=point.x;
-        wheel.endZ=point.z;
+        wheel.foam(point.x,point.z,strength);
         for (int i=0;i<count && live<CAPACITY;i++) emit(surface,radius,side,power);
     }
 
@@ -183,10 +291,13 @@ final class WaterSpray implements Disposable {
         }
     }
 
-    void stamp(ShaderProgram shader) {
-        int count=0;
-        if (wheels!=null) for (Wheel w:wheels) {
+    private int collect(Contact[] points,int count) {
+        if (points!=null) for (Contact w:points) {
             if (w.strength<=0) continue;
+            if (count==strengths.length) {
+                w.strength=0;
+                continue;
+            }
             int offset=4*count;
             sweeps[offset]=w.startX;
             sweeps[offset+1]=w.startZ;
@@ -195,6 +306,11 @@ final class WaterSpray implements Disposable {
             strengths[count++]=w.strength;
             w.strength=0;
         }
+        return count;
+    }
+
+    void stamp(ShaderProgram shader) {
+        int count=collect(outline,collect(wheels,0));
         shader.setUniformi("u_wheelCount",count);
         if (count>0) {
             shader.setUniform4fv("u_sweep[0]",sweeps,0,count*4);

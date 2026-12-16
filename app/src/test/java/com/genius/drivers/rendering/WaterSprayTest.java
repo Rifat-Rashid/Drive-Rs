@@ -33,6 +33,62 @@ public final class WaterSprayTest {
         spray.step(sea,state,car,.01f);
     }
 
+    private static Shoreline waves() {
+        float[][] waves={{.42f,0,0,0},{1,0,0,1},{0,1,1,0},
+                {0,0,0,0},{(float)Math.PI,0,0,0},{0,0,0,0}};
+        return new Shoreline(new float[]{0,9,0},new float[]{100,100},new float[]{1,1,1},waves);
+    }
+
+    @Test public void parkedTiresReactToSuccessiveCrestsButNeverToFallingWater() {
+        Shoreline water=waves();
+        state.hitY[1]=10; // Landward wheel stays dry.
+        int hits=0;
+        for (int i=0;i<400;i++) {
+            water.advance(null,.01f);
+            spray.step(water,state,car,.01f);
+            if (spray.impact>0) {
+                hits++;
+                assertTrue(i%200<50);
+                assertTrue(spray.live>0);
+                for (int j=0;j<spray.live;j++) {
+                    assertTrue(spray.drops[j].x<0);
+                    assertTrue(spray.drops[j].vx<0);
+                }
+            }
+            if (i%200==135) assertEquals(0,spray.live);
+        }
+        assertEquals(2,hits);
+    }
+
+    @Test public void hullDeflectsACrestAboveSubmergedWheelsAndIgnoresTunnels() {
+        VehicleConfig body=VehicleConfig.read(new JsonReader().parse(
+                "{physics:{mass:1000,com:[0,0,0],drag:0,angularDrag:0,wheels:["+wheel(-1)+","+wheel(1)
+                +"],hull:[-1,-0.2,-2,1,-0.2,-2,1,-0.2,2,-1,-0.2,2,0,0.5,0]}}"));
+        state.hitY[0]=state.hitY[1]=8;
+        Shoreline water=waves();
+        for (int i=0;i<24;i++) {
+            water.advance(null,.01f);
+            spray.step(water,state,body,.01f);
+        }
+        int left=0,right=0,front=0,rear=0;
+        for (int i=0;i<spray.live;i++) {
+            WaterSpray.Drop d=spray.drops[i];
+            if (d.x< -1 && d.vx<0) left++;
+            if (d.x>1 && d.vx>0) right++;
+            if (d.z>2 && d.vz>0) front++;
+            if (d.z< -2 && d.vz<0) rear++;
+        }
+        assertTrue(left>0 && right>0 && front>0 && rear>0);
+        spray.reset();
+        state.hitLayer[0]=state.hitLayer[1]=15;
+        for (int i=0;i<210;i++) {
+            water.advance(null,.01f);
+            spray.step(water,state,body,.01f);
+            assertEquals(0,spray.impact,0);
+            assertEquals(0,spray.live);
+        }
+    }
+
     @Test public void theFirstWheelAloneThrowsAnOutwardFanAndTriggersOneHit() {
         state.vz=11.5f;
         step();
