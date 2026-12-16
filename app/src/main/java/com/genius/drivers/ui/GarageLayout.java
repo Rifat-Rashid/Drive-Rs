@@ -16,6 +16,10 @@ final class GarageLayout {
 
     static float paintTop(float height) { return height/2-392; }
 
+    static boolean buyHit(float x,float y,float width) {
+        return Math.abs(x-width/2)<180 && y>=877 && y<971;
+    }
+
     static int swatch(float x,float y,float height,float scroll,int count) {
         float dx=x-PAINT_X,dy=y-paintTop(height);
         if (dx<0 || dx>=2*PITCH || dy<0 || dy>=PANEL) return -1;

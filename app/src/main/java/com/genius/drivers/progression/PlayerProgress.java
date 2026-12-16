@@ -53,6 +53,7 @@ public final class PlayerProgress {
     private final int refuelCost, dailyTickets;
     private final DriftEvent[] courses;
     private DriftEvent event;
+    private CircuitRace circuit;
     private int credits, gold, xp, level, tickets;
     private float x, y, z;
     private float totalMiles, driveMiles, bestDrift, noticeSeconds;
@@ -273,6 +274,32 @@ public final class PlayerProgress {
         save();
     }
 
+    public boolean enterRace(CircuitRace race) {
+        refreshTickets();
+        if (race==null || circuit!=null || race.active() || race.finished() ||
+                level<race.levelRequired() || (tickets<=0 && gold<=0)) return false;
+        circuit=race;
+        return true;
+    }
+
+    public boolean inRace() { return circuit!=null; }
+
+    public void leaveRace() { circuit=null; }
+
+    public boolean finishRace(CircuitRace race,int mode) {
+        if (race==null || circuit!=race || !race.finished() || mode<0 || mode>2) return false;
+        refreshTickets();
+        if (tickets>0) --tickets;
+        else if (gold>0) --gold;
+        else throw new IllegalStateException("Missing circuit entry");
+        credits+=race.credits(mode);
+        xp+=race.xp();
+        level=levelFor(xp,thresholds);
+        circuit=null;
+        save();
+        return true;
+    }
+
     public DriftEvent event() { return event; }
     public int eventCount() { return courses.length; }
     public DriftEvent event(int index) { return courses[index]; }
@@ -303,7 +330,7 @@ public final class PlayerProgress {
     public float gaugeFraction() { return gallons / tankSize; }
     public float fuelSeconds() { return fuelSeconds; }
     public boolean lowFuel() {
-        return fuelSeconds <= 1 && (event == null || (!event.active() && !event.finished()));
+        return circuit==null && fuelSeconds <= 1 && (event == null || (!event.active() && !event.finished()));
     }
     public int refuelCost() { return refuelCost; }
 }

@@ -18,6 +18,7 @@ final class ShowroomLights implements Disposable {
     private final float white=data.getFloat("colourWhiteBlend");
     private final Pixmap pixels=new Pixmap(width,height,Pixmap.Format.RGBA8888);
     private final Texture texture;
+    private final ShowroomProbe probe;
     private final Random random=new Random();
     private final boolean stagger=random.nextBoolean(), pulse=random.nextBoolean();
     private final float[][] palette=new float[data.require("palette").size][];
@@ -35,6 +36,7 @@ final class ShowroomLights implements Disposable {
         }
         fill(false);
         texture=new Texture(new PixmapTextureData(pixels,pixels.getFormat(),false,false,true));
+        probe=new ShowroomProbe(width,height,data.getFloat("gridSpacing"),data.getFloat("gridY"),pixels);
     }
 
     private static float ease(float t) {
@@ -56,6 +58,9 @@ final class ShowroomLights implements Disposable {
 
     void bind(ShaderProgram shader) {
         elapsed+=Gdx.graphics.getDeltaTime();
+        // Both the probe update and palette switch use three seconds in this room.
+        probe.bind(9,pixels,elapsed>=period);
+        shader.setUniformi("u_probe",9);
         if (elapsed>=period) {
             elapsed=0;
             System.arraycopy(dst,0,src,0,src.length);
@@ -80,6 +85,7 @@ final class ShowroomLights implements Disposable {
     }
 
     @Override public void dispose() {
+        probe.dispose();
         texture.dispose();
         pixels.dispose();
     }

@@ -81,6 +81,30 @@ public final class CircuitRaceTest {
         assertArrayEquals(expected, pose, 1e-4f);
     }
 
+    @Test public void gridLateralUsesPathLookaheadAndPreservesLocalHeading() {
+        float[] local = new float[4], forward = new float[4];
+        float distance = race.gridDistance(1);
+        race.sample(distance, 0, local);
+        race.sample(distance + .1f * race.lengthMetres(), 0, forward);
+        race.grid(1, .5f, pose);
+        float dx = forward[0] - local[0], dz = forward[2] - local[2];
+        assertEquals(0, dx * (pose[0] - local[0]) + dz * (pose[2] - local[2]), .002f);
+        assertEquals(4, Math.hypot(pose[0] - local[0], pose[2] - local[2]), .0001);
+        assertEquals(local[3], pose[3], 0);
+        assertEquals(-4, race.initialOffset(1), 0);
+    }
+
+    @Test public void archOriginAndOrientationFollowTheFinalGate() {
+        race.goalPose(pose);
+        float angle=(float)(-Math.PI/48);
+        assertEquals(240*Math.sin(angle),pose[0],.0001);
+        assertEquals(-.5,pose[1],.0001);
+        assertEquals(240*Math.cos(angle),pose[2],.0001);
+        assertEquals(Math.cos(1.5*angle),pose[3],.0001);
+        assertEquals(0,pose[4],.0001);
+        assertEquals(-Math.sin(1.5*angle),pose[5],.0001);
+    }
+
     @Test public void introDoesNotAdvanceTheRaceClock() {
         assertTrue(race.introPose(pose));
         assertEquals(4, pose[1], 0);
@@ -149,6 +173,29 @@ public final class CircuitRaceTest {
         assertEquals(0, race.credits(0));
     }
 
+    @Test public void opponentRecoveryAtGoalCountsOnlyAfterCheckedLap() {
+        positionGrid();
+        race.begin();
+        float finish = race.lengthMetres() * 95 / 96;
+        for (float d = race.gridDistance(1); d < finish - 3; d += 4) {
+            place(1, d);
+            race.step(.1f, cars);
+        }
+        place(1, finish - 3);
+        for (int i = 0; i < 80; i++) race.step(.1f, cars);
+        assertTrue(race.recover(1, pose));
+        assertEquals(1, race.lap(1));
+        cars[1].x = pose[0];
+        cars[1].y = pose[1] + 2;
+        cars[1].z = pose[2];
+        race.step(.01f, cars);
+        race.step(.01f, cars);
+        assertEquals(2, race.lap(1));
+        assertFalse(race.finished(1));
+        assertFalse(race.finished());
+        assertEquals(0, race.credits(2));
+    }
+
     private void driveToPlace(int finishingPlace) {
         race.begin();
         for (int tick = 0; tick < 1200 && race.active(); tick++) {
@@ -167,6 +214,63 @@ public final class CircuitRaceTest {
         race.begin();
         race.step(1, cars);
         assertEquals(time, race.elapsed(), 0);
+    }
+
+    private static PlayerProgress player(int tickets,int gold) {
+        return new PlayerProgress(null,new JsonReader().parse(
+                "{schemaVersion:1,credits:5000,gold:"+gold+",tickets:"+tickets+",thresholds:[423,872,1347],"
+                + "gauges:{car:{starter:true,fuelTankSize:1,currentFuelLevel:1,milesPerGallon:4}},"
+                + "fuelSeconds:360,refuelCost:1000,notificationSeconds:1}"));
+    }
+
+    @Test public void abortingAndFinishingTheWrongRaceCannotSpendOrPay() {
+        PlayerProgress p=player(1,1);
+        assertTrue(p.enterRace(race));
+        assertFalse(p.enterRace(new CircuitRaceTest().race));
+        assertFalse(p.finishRace(race,1));
+        assertEquals(1,p.tickets());
+        p.leaveRace();
+        driveToPlace(1);
+        assertFalse(p.enterRace(race));
+        assertTrue(p.enterRace(new CircuitRaceTest().race));
+        assertFalse(p.finishRace(race,2));
+        assertEquals(5000,p.credits());
+        assertEquals(0,p.xp());
+        assertEquals(1,p.tickets());
+        assertEquals(1,p.gold());
+    }
+
+    @Test public void validRacePaysExactlyOnceAndUsesTicketsBeforeGold() {
+        PlayerProgress p=player(1,1);
+        assertTrue(p.enterRace(race));
+        driveToPlace(2);
+        assertFalse(p.finishRace(race,3));
+        assertTrue(p.inRace());
+        assertTrue(p.finishRace(race,1));
+        assertFalse(p.inRace());
+        assertFalse(p.finishRace(race,1));
+        assertEquals(0,p.tickets());
+        assertEquals(1,p.gold());
+        assertEquals(7410,p.credits());
+        assertEquals(300,p.xp());
+        CircuitRaceTest second=new CircuitRaceTest();
+        assertTrue(p.enterRace(second.race));
+        second.driveToPlace(1);
+        assertTrue(p.finishRace(second.race,2));
+        assertEquals(0,p.gold());
+        assertEquals(10130,p.credits());
+        assertEquals(700,p.xp());
+        assertFalse(p.enterRace(new CircuitRaceTest().race));
+    }
+
+    @Test public void fuelPromptIsDeferredUntilLeavingTheTrack() {
+        PlayerProgress p=player(1,0);
+        p.update(361);
+        assertTrue(p.lowFuel());
+        assertTrue(p.enterRace(race));
+        assertFalse(p.lowFuel());
+        p.leaveRace();
+        assertTrue(p.lowFuel());
     }
 
     @Test public void twoLapsDetermineFinishRewardsAcrossAllPlaceBands() {

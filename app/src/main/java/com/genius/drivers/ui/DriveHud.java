@@ -150,6 +150,7 @@ public final class DriveHud implements Disposable {
         strip(99 * scale, 14 * scale, 238 * scale, 80 * scale, PANEL);
         shapes.setColor(CYAN);
         shapes.rect(0, height - 113*scale, 238*scale*progress.levelProgress(), 14*scale);
+        if (progress.inRace()) return;
         strip(123, 26, 126, 42, PINK);
         strip(153, 26, 81, 72, PANEL);
         strip(180, 26, 81, 72, PANEL);
@@ -181,6 +182,7 @@ public final class DriveHud implements Disposable {
                 2, height - 85*scale, 21*scale, WHITE, Align.left);
         text(label("").append(progress.xp()).append(" / ").append(progress.nextLevelXp()),
                 2, height - 106*scale, 11*scale, WHITE, Align.left);
+        if (progress.inRace()) return;
         text(label("CR ").append(progress.credits()), 4, height - 136, 20, WHITE, Align.left);
         text(label("").append(progress.gold()), 70, height - 166, 19, WHITE, Align.left);
         text("ONE", 27, height - 194, 9, INK);

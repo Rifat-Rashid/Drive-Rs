@@ -13,6 +13,7 @@ final class Powertrain {
     final float topSpeed, horsepower;
     private final float[] speeds;
     private boolean stoppedReversing;
+    private boolean circuitRacer, holdNeutral;
     private Action action = Action.NEUTRAL;
     private float horsepowerOutput;
     private int cooldown;
@@ -93,6 +94,13 @@ final class Powertrain {
         }
     }
 
+    /** The racer control system blocks pedal-triggered reverse, including during obstacle avoidance. */
+    void raceTransmission(DriverState state, boolean holdNeutral, boolean requestDrive) {
+        circuitRacer = true;
+        this.holdNeutral = holdNeutral;
+        if (requestDrive && gear < 0) shift(0, state);
+    }
+
     /** The engine reads the last filtered pedals and motion sample, before this tick's filtering. */
     void step(DriverState s) {
         float t = s.throttle;
@@ -105,7 +113,8 @@ final class Powertrain {
         else if (b > 0.001f && b > t && gear != -1) action = Action.BRAKING;
         else if (t < 0.001f && b < 0.001f) action = Action.NEUTRAL;
 
-        if (action == Action.BRAKING && b > 0.1f && forwardSpeed < 5 && gear != -1) {
+        if (holdNeutral) gear = 0;
+        if (!circuitRacer && action == Action.BRAKING && b > 0.1f && forwardSpeed < 5 && gear != -1) {
             stoppedReversing = false;
             shift(-1, s);
         } else if (action == Action.REVERSING) {
@@ -180,7 +189,7 @@ final class Powertrain {
     }
 
     private void shift(int target, DriverState s) {
-        if (changingMillis > 0 || ((gear == 1 || gear == 2) && s.donuts > s.car.donutThreshold)) return;
+        if (holdNeutral || changingMillis > 0 || ((gear == 1 || gear == 2) && s.donuts > s.car.donutThreshold)) return;
         gear = target;
         if (gear == -1) {
             action = Action.REVERSING;

@@ -44,6 +44,10 @@ public final class SuperDriftController {
         driver.mode = mode;
     }
 
+    void setRaceTransmission(boolean holdNeutral, boolean requestDrive) {
+        driver.engine.raceTransmission(driver, holdNeutral, requestDrive);
+    }
+
     /** Signed steering, positive to the right. All three pedal axes range from 0 to 1. */
     public void setInput(float steer, float throttle, float brake, float handbrake) {
         driver.rawSteering = clamp(steer, -1, 1);

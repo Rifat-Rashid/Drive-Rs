@@ -7,6 +7,7 @@ import com.badlogic.gdx.math.*;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.*;
 import com.genius.drivers.traffic.TrafficSystem;
+import com.genius.drivers.simulation.RaceField;
 import com.genius.drivers.vehicles.PaintShop.Material;
 
 public final class DriveRenderer implements Disposable {
@@ -26,7 +27,10 @@ public final class DriveRenderer implements Disposable {
     private Material paint;
 
     public void setPaint(Material material) { paint=material; }
-    private final WorldStream world;
+    private WorldStream world;
+    private CircuitScene circuit;
+    private RaceField field;
+    private final java.util.Set<String> wheelImages=new java.util.HashSet<>();
     private final Sky sky = new Sky();
     private final ShaderProgram shader;
     private final Cubemap outdoors = ReflectionMap.open("local/reflections/world.cube");
@@ -51,9 +55,11 @@ public final class DriveRenderer implements Disposable {
         vehicle = config;
         car = new Geometry(base,file);
         mounts = bindWheels(vehicle,car);
+        wheelImages.clear();
+        for (Geometry.Part p:car.parts) if (p.mount!=0 && !p.name.isEmpty()) wheelImages.add(p.name);
     }
 
-    private static int[] bindWheels(VehicleConfig vehicle,Geometry car) {
+    static int[] bindWheels(VehicleConfig vehicle,Geometry car) {
         int[] mounts = new int[vehicle.count + 1];
         for (Geometry.Part part : car.parts) {
             if (part.mount==0) continue;
@@ -70,14 +76,33 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void bind(VehiclePhysics scene) {
-        world.bind(scene);
+        if (world!=null) world.bind(scene);
+        if (scene==null && circuit!=null) {
+            field=null;
+            circuit.dispose();
+            circuit=null;
+            world=new WorldStream(traffic);
+        }
+    }
+
+    public void circuit(String root,VehiclePhysics scene) {
+        if (world!=null) world.dispose();
+        world=null;
+        circuit=new CircuitScene(root,scene);
+    }
+
+    public boolean loadTrack() { return circuit.load(); }
+    public boolean loadCompetitors(RaceField racers) {
+        if (!circuit.preload(racers)) return false;
+        field=racers;
+        return true;
     }
 
     public boolean stream(float x,float z) {
-        return world.update(x,z);
+        return circuit!=null || world.update(x,z);
     }
 
-    public boolean belowMap(float y) { return world.belowMap(y); }
+    public boolean belowMap(float y) { return circuit!=null?circuit.belowMap(y):world.belowMap(y); }
 
     public void resize(int w, int h) {
         camera.viewportWidth = w;
@@ -202,7 +227,7 @@ public final class DriveRenderer implements Disposable {
             for (int pass=0; pass<3; pass++) {
                 if (pass==2) gl.glDisable(GL20.GL_CULL_FACE);
                 TerrainMaterial bound=null;
-                for (Geometry tile : world.visible) for (Geometry.Part part : tile.parts) {
+                for (Geometry tile : circuit==null?world.visible:circuit.visible) for (Geometry.Part part : tile.parts) {
                     int group = (part.flags&1)!=0 ? 2 : part.terrain!=null ? 1 : 0;
                     if (pass!=group || !camera.frustum.boundsInFrustum(part.bounds)) continue;
                     if (part.terrain!=null && part.terrain!=bound) {
@@ -226,17 +251,27 @@ public final class DriveRenderer implements Disposable {
             }
             vehicle(other,actor.config,actor.command,models[i],trafficMount[i],actor.brake);
         }
-        if (paint!=null) {
-            shader.setUniformi("u_paint",paint.layered ? 2 : 1);
-            shader.setUniform3fv("u_base",paint.base,0,3);
-            shader.setUniform3fv("u_inner",paint.inner,0,3);
-            shader.setUniform3fv("u_outer",paint.outer,0,3);
-            shader.setUniformf("u_finish",paint.glossIn,paint.glossOut,paint.metallic,paint.highlight);
+        if (field!=null) for (RaceField.Actor actor:field.actors) {
+            VehicleState other=actor.state;
+            if (!camera.frustum.sphereInFrustum(other.x,other.y,-other.z,6)) continue;
+            CircuitScene.Car model=circuit.models.get(actor.vehicle.getString("id"));
+            paint(model.paint);
+            vehicle(other,actor.config,actor.command,model.mesh,model.mounts,actor.driver.brake());
         }
+        paint(paint);
         vehicle(s,vehicle,input,car,mounts,braking);
         if (home) showcase.drawLights(camera,carPose,light.hour);
         gl.glDisable(GL20.GL_CULL_FACE);
         gl.glDisable(GL20.GL_DEPTH_TEST);
+    }
+
+    private void paint(Material material) {
+        if (material==null) { shader.setUniformi("u_paint",0); return; }
+        shader.setUniformi("u_paint",material.layered ? 2 : 1);
+        shader.setUniform3fv("u_base",material.base,0,3);
+        shader.setUniform3fv("u_inner",material.inner,0,3);
+        shader.setUniform3fv("u_outer",material.outer,0,3);
+        shader.setUniformf("u_finish",material.glossIn,material.glossOut,material.metallic,material.highlight);
     }
 
     private void vehicle(VehicleState s, VehicleConfig vehicle, DriveCommand input, Geometry car,
@@ -262,7 +297,7 @@ public final class DriveRenderer implements Disposable {
                 gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
             }
             shader.setUniformMatrix("u_model", transform);
-            render(part,part.flags);
+            render(part,part.flags|(showroom!=null && (part.mount!=0 || wheelImages.contains(part.name)) ? 1024 : 0));
         }
         gl.glDisable(GL20.GL_BLEND);
         gl.glDepthMask(true);
@@ -286,6 +321,7 @@ public final class DriveRenderer implements Disposable {
         if (hangar!=null) hangar.dispose();
         for (Geometry geometry:models) if (geometry!=null) geometry.dispose();
         traffic.close();
-        world.dispose();
+        if (world!=null) world.dispose();
+        if (circuit!=null) circuit.dispose();
     }
 }

@@ -11,7 +11,7 @@ uniform vec2 u_origin;
 uniform vec4 u_scale;
 uniform sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
 uniform bool u_garage, u_room;
-uniform sampler2D u_grid;
+uniform sampler2D u_grid, u_probe;
 uniform vec4 u_gridSpec;
 uniform vec3 u_roomSun, u_roomTint, u_spot, u_spotDir;
 uniform vec4 u_roomPower, u_roomFog;
@@ -53,7 +53,46 @@ vec3 terrain(vec2 world) {
          + texture(u_ground3,world*u_scale.w).rgb * pair.w;
 }
 
-vec3 gridLight(vec3 point, vec3 n, vec3 v, out vec3 spec) {
+// The five nonempty faces of the room probe. A one-texel apron handles cube seams.
+vec3 fixtureReflection(vec3 r) {
+    if (r.y<=0.) return vec3(0.);
+    vec3 a = abs(r);
+    float face;
+    vec2 coord;
+    if (a.y>=max(a.x,a.z)) {
+        face = 4.;
+        coord = r.xz/a.y;
+    } else if (a.x>=a.z) {
+        face = r.x>0. ? 0. : 1.;
+        coord = r.zy/a.x;
+    } else {
+        face = r.z>0. ? 2. : 3.;
+        coord = r.xy/a.z;
+    }
+    vec2 size=vec2(textureSize(u_probe,0));
+    vec2 uv = (coord*.5+.5)*(size.y-2.)+1.;
+    uv.x += face*size.y;
+    vec4 sampleLight = textureLod(u_probe,uv/size,0.);
+    return linearRGB(sampleLight.rgb) * u_reflect;
+}
+
+// Mobile GGX with perceptual roughness as input.
+float highlight(vec3 n,vec3 v,vec3 l,float rough) {
+    vec3 h = v+l;
+    h *= inversesqrt(max(.001,dot(h,h)));
+    float nh = max(0.,dot(n,h));
+    float lh = max(0.,dot(l,h));
+    float a = rough*rough;
+    float d = 1.00001+nh*nh*(a*a-1.);
+    return clamp(a*a / (d*d * max(.1,lh*lh) * (4.*a+2.))-.0001,0.,100.);
+}
+
+float attenuation(float d2,float range) {
+    float q = d2/(range*range);
+    return (1.-smoothstep(.8,1.,q))/(1.+25.*q);
+}
+
+vec3 gridLight(vec3 point, vec3 n, vec3 v, float rough, out vec3 spec) {
     // Four surrounding fixtures, with the grid in the scene's positive-Z frame.
     vec2 size = vec2(textureSize(u_grid,0));
     vec2 at = point.xz * vec2(1.,-1.)/u_gridSpec.x + size*.5;
@@ -67,15 +106,67 @@ vec3 gridLight(vec3 point, vec3 n, vec3 v, out vec3 spec) {
         vec3 delta = vec3(dxz.x,u_gridSpec.y-point.y,dxz.y);
         float d2 = max(.0001,dot(delta,delta));
         vec3 L = delta*inversesqrt(d2);
-        float falloff = max(0.,1.-d2/(u_gridSpec.z*u_gridSpec.z));
         vec4 source = texelFetch(u_grid,ivec2(index),0);
-        vec3 energy = linearRGB(source.rgb) * (source.a*u_gridSpec.w*falloff*falloff/d2);
+        // The room stores intensities in display space. Apply power before converting to linear RGB.
+        vec3 energy = linearRGB(source.rgb * (source.a*u_gridSpec.w)) * attenuation(d2,u_gridSpec.z);
         float facing = max(0.,dot(n,L));
-        float cosine = max(0.,dot(n,normalize(v+L)));
         diffuse += facing*energy;
-        spec += energy*pow(cosine,96.);
+        spec += facing*energy*highlight(n,v,L,rough);
     }
     return diffuse;
+}
+
+vec4 showroom(vec3 n, vec3 v, vec3 base, float red, vec4 wet, float gloss, bool painted) {
+    bool slab = (u_mode & 256)!=0;
+    bool wheel = (u_mode & 1024)!=0;
+    bool glass = (u_mode & 2)!=0;
+    vec3 p = u_eye-ray;
+    float metal = painted ? u_finish.z : slab ? wet.b : 0.;
+    if (wheel) {
+        // Estimate rubber and metal from the available albedo. See the wheel material survey.
+        metal = smoothstep(20./255.,45./255.,red);
+        gloss = mix(131.,204.,metal) * (.711/255.);
+    } else if (!slab && !painted && !glass) gloss = .5;
+    float rough=1.-gloss;
+    vec3 spec;
+    vec3 grid = gridLight(p,n,v,rough,spec);
+    vec3 irradiance = mix(linearRGB(u_wall),linearRGB(n.y>0. ? u_roof : u_floorLight),abs(n.y));
+    vec3 light = irradiance*u_ambient + grid;
+    if (!(slab && n.y<0.)) {
+        vec3 toSpot = u_spot-p;
+        float d2 = max(.0001,dot(toSpot,toSpot));
+        vec3 L = toSpot*inversesqrt(d2);
+        float cone = smoothstep(u_roomPower.z,1.,dot(-L,u_spotDir));
+        vec3 spot = linearRGB(u_roomTint*u_roomPower.y) * (cone * attenuation(d2,u_roomPower.w) * max(0.,dot(n,L)));
+        vec3 sun = linearRGB(u_roomTint*u_roomPower.x) * max(0.,dot(n,u_roomSun));
+        light += sun+spot;
+        spec += spot*highlight(n,v,L,rough)+sun*highlight(n,v,u_roomSun,rough);
+    }
+
+    float k = .96*(1.-metal);
+    vec3 f0 = mix(vec3(.04),base,metal);
+    float grazing=clamp(1.+gloss-k,0.,1.);
+    float edge=pow(1.-clamp(dot(n,v),0.,1.),4.);
+    // Filter flat concrete for the low-resolution probe, retaining the stronger seam normals.
+    vec3 probeNormal = n;
+    if (slab) probeNormal = normalize(mix(normal,n,smoothstep(.04,.1,length(n.xz))));
+    vec3 reflection = fixtureReflection(reflect(-v,probeNormal));
+    vec3 indirect = reflection * mix(f0,vec3(grazing),edge) * (1.-rough*rough*rough*(.6-.08*rough));
+    // Match the observed floor and rim response with the available packed material channels.
+    if (slab && n.y>0.) {
+        spec *= .30;
+        indirect *= .55;
+    }
+    if (wheel) spec *= .2;
+    vec3 sum = base*light*k + spec*f0 + indirect;
+    if (painted) sum = mix(sum,vec3(dot(sum,vec3(.2126,.7152,.0722))),.06);
+    vec3 lit = displayRGB(sum);
+    float alpha = 1.;
+    if (glass) {
+        lit = displayRGB(base*light*.25 + spec*f0 + indirect);
+        alpha = (u_mode & 16)!=0 ? .27843 : tint.a;
+    }
+    return vec4(lit,alpha);
 }
 
 void main() {
@@ -94,7 +185,7 @@ void main() {
     vec3 n = normalize(normal);
     bool slab = (u_mode & 256)!=0;
     bool floorSurface = (u_mode & 64)!=0 || slab;
-    vec4 wet;
+    vec4 wet=vec4(0.);
     if (floorSurface) {
         wet = texture(u_floor,tex);
         vec2 xy = wet.rg*2.-1.;
@@ -106,28 +197,6 @@ void main() {
         n = normalize(n*sqrt(max(0.,1.-dot(xy,xy))) + tangent*xy.x + bitangent*xy.y);
     }
     vec3 v = normalize(ray);
-    vec3 sun = u_room ? u_roomSun : normalize(vec3(0.,.9135,-.4067));
-    float direct = max(0.,dot(n,sun));
-    vec3 ambient = mix(vec3(.114,.125,.133),n.y>0. ? vec3(.212,.227,.259) : vec3(.047,.043,.035),abs(n.y));
-    vec3 light = ambient * .77 + vec3(.764706) * 1.23 * direct;
-    vec3 localSpecular=vec3(0.);
-    if (u_garage) {
-        // Inside the hangar, the roof occludes the directional light.
-        vec3 irradiance = mix(u_wall, n.y>0. ? u_roof : u_floorLight, abs(n.y));
-        light = linearRGB(irradiance) * u_ambient;
-        if (u_room) {
-            vec3 toSpot = u_spot - (u_eye-ray);
-            float d = max(.001,length(toSpot));
-            vec3 L = toSpot/d;
-            float cone = smoothstep(u_roomPower.z,1.,dot(-L,u_spotDir));
-            float range = clamp(1.-d*d/(u_roomPower.w*u_roomPower.w),0.,1.);
-            float spot = cone*range*max(0.,dot(n,L));
-            light += u_roomTint*(u_roomPower.x*direct+u_roomPower.y*spot);
-            light += gridLight(u_eye-ray,n,v,localSpecular);
-            if (slab && n.y<0.) light = gridLight(u_eye-ray,n,v,localSpecular);
-        }
-    }
-    vec3 lit = displayRGB(linearRGB(albedo.rgb) * light);
     vec3 diffuse = linearRGB(albedo.rgb);
     bool painted = (u_mode & 4)!=0 && u_paint!=0;
     float gloss = floorSurface ? wet.a : 1.;
@@ -140,25 +209,41 @@ void main() {
             gloss = mix(u_finish.y,u_finish.x,t);
         }
         diffuse = base;
-        lit = displayRGB(base * light);
     }
     float alpha = 1.;
-    if ((u_mode & 6) != 0 || floorSurface) {
-        float edge = pow(1.-clamp(dot(n,v),0.,1.),4.);
-        float roughness = 1.-gloss;
-        float lod = roughness * (1.7-.7*roughness)*6.;
-        vec3 env = textureLod(u_environment,reflect(-v,n),lod).rgb * (u_garage ? u_reflect : .787);
-        if ((u_mode & 2) != 0) {
-            lit = mix(vec3(.04,.065,.08),displayRGB(env),.28+.47*edge);
-            alpha = u_garage ? ((u_mode & 16)!=0 ? .27843 : tint.a) : .78;
-        } else {
-            float metal = painted ? u_finish.z : floorSurface ? wet.b : 0.;
-            float k = .96 * (1.-metal);
-            vec3 f0 = mix(vec3(.04),diffuse,metal);
-            float grazing = clamp(1.+gloss-k,0.,1.);
-            vec3 indirect = env * mix(f0,vec3(grazing),edge);
-            float glint = u_garage ? 0. : pow(max(0.,dot(n,normalize(v+sun))),96.);
-            lit = displayRGB(diffuse*light*k + indirect + f0*glint + localSpecular);
+    vec3 lit;
+    if (u_room) {
+        vec4 room = showroom(n,v,diffuse,albedo.r,wet,gloss,painted);
+        lit = room.rgb;
+        alpha = room.a;
+    } else {
+        vec3 sun = normalize(vec3(0.,.9135,-.4067));
+        float direct = max(0.,dot(n,sun));
+        vec3 ambient = mix(vec3(.114,.125,.133),n.y>0. ? vec3(.212,.227,.259) : vec3(.047,.043,.035),abs(n.y));
+        vec3 light = ambient * .77 + vec3(.764706) * 1.23 * direct;
+        if (u_garage) {
+            // Inside the hangar, the roof occludes the directional light.
+            vec3 irradiance = mix(u_wall, n.y>0. ? u_roof : u_floorLight, abs(n.y));
+            light = linearRGB(irradiance) * u_ambient;
+        }
+        lit = displayRGB(diffuse * light);
+        if ((u_mode & 6) != 0 || floorSurface) {
+            float edge = pow(1.-clamp(dot(n,v),0.,1.),4.);
+            float roughness = 1.-gloss;
+            float lod = roughness * (1.7-.7*roughness)*6.;
+            vec3 env = textureLod(u_environment,reflect(-v,n),lod).rgb * (u_garage ? u_reflect : .787);
+            if ((u_mode & 2) != 0) {
+                lit = mix(vec3(.04,.065,.08),displayRGB(env),.28+.47*edge);
+                alpha = u_garage ? ((u_mode & 16)!=0 ? .27843 : tint.a) : .78;
+            } else {
+                float metal = painted ? u_finish.z : floorSurface ? wet.b : 0.;
+                float k = .96 * (1.-metal);
+                vec3 f0 = mix(vec3(.04),diffuse,metal);
+                float grazing = clamp(1.+gloss-k,0.,1.);
+                vec3 indirect = env * mix(f0,vec3(grazing),edge);
+                float glint = u_garage ? 0. : pow(max(0.,dot(n,normalize(v+sun))),96.);
+                lit = displayRGB(diffuse*light*k + indirect + f0*glint);
+            }
         }
     }
     if ((u_mode & 8) != 0) lit += vec3(.78,.06,.02)*u_brake;
@@ -169,26 +254,11 @@ void main() {
         float shade = smoothstep(.45,1.4,max(abs(across),abs(along)*.49));
         if (abs(offset.y)<1.2) lit *= .44+.56*shade;
     }
-    float haze = u_garage ? clamp((length(ray)-96.)/288.,0.,1.) : smoothstep(76.,575.,length(ray));
     if (u_room) {
-        if (slab) {
-            vec3 reflected = reflect(-v,n);
-            vec3 point = u_eye-ray;
-            float hit = (u_gridSpec.y-point.y)/reflected.y;
-            if (hit>0.) {
-                vec2 extent = vec2(textureSize(u_grid,0));
-                vec2 grid = (point.xz+reflected.xz*hit)*vec2(1.,-1.)/u_gridSpec.x+extent*.5;
-                vec2 slot = floor(grid+.5);
-                if (all(greaterThanEqual(slot,vec2(0.))) && all(lessThan(slot,extent))) {
-                    vec4 bulb = texelFetch(u_grid,ivec2(slot),0);
-                    float dist = length(grid-slot)*u_gridSpec.x;
-                    lit += bulb.rgb*bulb.a * wet.a * (1.-smoothstep(0.,.5,dist));
-                }
-            }
-        }
         float fog = clamp((length(ray)-u_roomFog.x)/(u_roomFog.y-u_roomFog.x),0.,1.);
         result = vec4(lit*(1.-fog),alpha);
         return;
     }
+    float haze = u_garage ? clamp((length(ray)-96.)/288.,0.,1.) : smoothstep(76.,575.,length(ray));
     result = vec4(mix(lit,u_garage ? vec3(.5) : vec3(.77,.84,.89),haze),alpha);
 }

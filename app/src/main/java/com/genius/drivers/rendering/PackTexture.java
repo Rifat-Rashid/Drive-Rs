@@ -27,7 +27,7 @@ public final class PackTexture implements TextureData {
         if (path.endsWith(".png") && !source.exists()) {
             FileHandle packed=Gdx.files.internal(path.substring(0,path.length()-4)+".webp");
             if ((path.startsWith("local/showcase/") || path.startsWith("local/showroom/")
-                    || path.startsWith("local/racers/")) && !packed.exists()) {
+                    || path.startsWith("local/racers/") || path.startsWith("local/circuits/images/")) && !packed.exists()) {
                 FileHandle candidate=Gdx.files.internal("local/dealer/"+packed.name());
                 if (candidate.exists()) return candidate;
                 candidate=Gdx.files.internal("local/geometry/"+source.name());

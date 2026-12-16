@@ -24,7 +24,7 @@ public final class RaceOpponent {
         this(race, slot, racerName, new Random());
     }
 
-    RaceOpponent(CircuitRace race, int slot, String racerName, Random random) {
+    public RaceOpponent(CircuitRace race, int slot, String racerName, Random random) {
         if (slot <= 0 || slot >= race.fieldSize()) throw new IllegalArgumentException("Opponent slot");
         this.race = race;
         this.slot = slot;

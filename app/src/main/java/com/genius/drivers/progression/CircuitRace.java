@@ -178,10 +178,31 @@ public final class CircuitRace {
     public void grid(int slot, float sample, float[] pose) {
         float offset = gridOffset(slot, sample);
         field[slot].gridOffset = offset;
-        sample(gridDistance(slot), offset, pose);
+        float metres = gridDistance(slot);
+        sample(metres, 0, pose);
+        if (offset == 0) return;
+        // Placement offsets use the direction over a tenth of the path.
+        // The body itself keeps the tangent at the grid point.
+        float[] ahead = new float[4];
+        sample(metres + .1f * length, 0, ahead);
+        float dx = ahead[0] - pose[0], dy = ahead[1] - pose[1], dz = ahead[2] - pose[2];
+        float norm = (float)Math.sqrt(dx*dx + dy*dy + dz*dz);
+        if (norm > 1e-5f) {
+            pose[0] += offset * (dz / norm);
+            pose[2] -= offset * (dx / norm);
+        }
     }
 
-    /** Smoke pairs in driving order. The first and last pair mark start and finish. */
+    /** Goal origin followed by its unit forward vector, in physics coordinates. */
+    public void goalPose(float[] pose) {
+        System.arraycopy(path[finish],0,pose,0,3);
+        pose[1]-=.5f;
+        pose[3]=forwardX;
+        pose[4]=forwardY;
+        pose[5]=forwardZ;
+    }
+
+    /** Candidate pairs in driving order. Only the endpoints are enabled on these tracks. */
     public int markerCount() { return divisions + 1; }
 
     public void markerPose(int marker, boolean right, float[] pose) {
@@ -370,8 +391,12 @@ public final class CircuitRace {
         r.recovery = -1;
         r.reversing = r.stalled = r.outside = r.warning = r.cachedDistance = r.segmentAlpha = 0;
         r.metres = wrap(arc[r.index] - arc[start]);
-        sample(r.metres, 0, pose);
-        r.inGoal = true;
+        float[] p = path[r.index], q = path[next(r.index)];
+        System.arraycopy(p, 0, pose, 0, 3);
+        pose[3] = (float)Math.toDegrees(Math.atan2(q[0] - p[0], q[2] - p[2]));
+        // A stopped opponent can be just outside the trigger at the last waypoint.
+        // Preserve its prior overlap so a real entry still reaches the checkpoint test.
+        if (slot == 0) r.inGoal = true;
         return true;
     }
 

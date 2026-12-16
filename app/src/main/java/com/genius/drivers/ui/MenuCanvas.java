@@ -102,6 +102,35 @@ final class MenuCanvas implements Disposable {
         batch.draw(art.computeIfAbsent(name,k->load(ART+k+".png")),x,height-y-h,w,h);
     }
 
+    void race(String name,float x,float y,float w,float h,float alpha) {
+        race(name,x,y,w,h,alpha,1,1,1);
+    }
+
+    void race(String name,float x,float y,float w,float h,float alpha,float r,float g,float b) {
+        batch.setShader(null);
+        batch.setColor(r,g,b,alpha);
+        batch.draw(art.computeIfAbsent("tracks/"+name,k->load("local/circuits/"+name+".png")),x,height-y-h,w,h);
+    }
+
+    void upgrade(String name,float x,float y,float size,int rgba) {
+        batch.setShader(null);
+        batch.setColor(((rgba>>>24)&255)/255f,((rgba>>>16)&255)/255f,((rgba>>>8)&255)/255f,(rgba&255)/255f);
+        batch.draw(art.computeIfAbsent("parts/"+name,k->load("local/upgrades/"+name+".png")),
+                x,height-y-size,size,size);
+    }
+
+    private NinePatch frame;
+
+    void frame(float x,float y,float w,float h) {
+        if (frame==null) {
+            Texture edge=art.computeIfAbsent("parts/partFrame",k->load("local/upgrades/partFrame.png"));
+            frame=new NinePatch(edge,36,36,36,36);
+        }
+        batch.setShader(null);
+        batch.setColor(1,1,1,1);
+        frame.draw(batch,x,height-y-h,w,h);
+    }
+
     void symbol(String name,float x,float y,float w,float h,float alpha) {
         batch.setShader(null);
         batch.setColor(1,1,1,alpha);

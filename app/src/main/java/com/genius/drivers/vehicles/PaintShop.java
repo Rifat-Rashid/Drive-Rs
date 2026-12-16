@@ -28,6 +28,12 @@ public final class PaintShop {
         }
     }
 
+    public static Material factory(JsonValue definition) {
+        Material result=new Material();
+        result.select(definition,null);
+        return result;
+    }
+
     public static final class Material {
         public float[] base, inner, outer;
         public float glossIn, glossOut, metallic, highlight;
