@@ -65,7 +65,7 @@ final class Accessories implements Disposable {
     boolean replacesWheels() { return rims!=null; }
 
     void drawWheels(ShaderProgram shader,Matrix4 car,VehicleConfig config,VehicleState s,
-                    DriveCommand input,boolean showroom) {
+                    DriveCommand input,boolean showroom,boolean depthOnly) {
         if (rims==null) return;
         if (anchors.length!=config.count) throw new IllegalArgumentException("Wheel mount count");
         for (int i=0;i<config.count;i++) {
@@ -84,8 +84,10 @@ final class Accessories implements Disposable {
             if (mirror && right==null) wheel.rotate(Vector3.Y,180);
             shader.setUniformMatrix("u_model",wheel);
             for (Geometry.Part part:model.parts) {
-                shader.setUniformi("u_mode",part.flags|(showroom?1024:0));
-                part.texture.bind(0);
+                if (!depthOnly) {
+                    shader.setUniformi("u_mode",part.flags|(showroom?1024:0));
+                    part.texture.bind(0);
+                }
                 part.mesh.render(shader,GL20.GL_TRIANGLES);
             }
         }

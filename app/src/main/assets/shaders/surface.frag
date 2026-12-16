@@ -5,7 +5,12 @@ in vec3 normal;
 in vec3 ray;
 in vec4 tint;
 uniform sampler2D u_tex, u_floor;
-uniform highp samplerCube u_environment;
+uniform highp samplerCube u_environment, u_local;
+uniform highp sampler2DShadow u_landscape, u_moving;
+uniform sampler2D u_pavement;
+uniform vec2 u_roadParams;
+uniform float u_capture;
+in vec3 fixedShadow, movingShadow;
 uniform vec3 u_eye;
 uniform vec2 u_origin;
 uniform vec4 u_scale;
@@ -42,18 +47,50 @@ vec3 filmRGB(vec3 color) {
     return displayRGB(color - excess*excess/(excess+.24));
 }
 
-vec3 eveningLight(vec3 n, float sunlight, bool cutout) {
+// Orthographic depth, smooth coverage at both borders, filtered comparison per tap.
+float sunlightAt(highp sampler2DShadow depth, vec3 p, vec2 halfStep) {
+    vec3 edge=abs(p-.5);
+    float border=max(max(edge.x,edge.y),edge.z);
+    if (border>=.5) return 1.;
+    p.z-=.00008;
+    float lit=texture(depth,p+vec3(halfStep,0.))+texture(depth,p-vec3(halfStep,0.));
+    return mix(.5*lit,1.,smoothstep(.35,.49,border));
+}
+
+float daylight() {
+    float scenery=sunlightAt(u_landscape,fixedShadow,vec2(.46/1280.,.36/768.));
+    float vehicles=sunlightAt(u_moving,movingShadow,vec2(.39/768.,-.38/512.));
+    return min(scenery,vehicles);
+}
+
+// Derive tangent and bitangent from each road mesh's UVs, including mirrored islands.
+vec3 roadNormal(vec3 n,vec2 packedXY) {
+    vec3 x=-dFdx(ray), y=-dFdy(ray);
+    vec2 a=dFdx(tex), b=dFdy(tex);
+    vec3 t=x*b.y-y*a.y, v=y*a.x-x*b.x;
+    float det=a.x*b.y-a.y*b.x;
+    if (abs(det)<1e-12) return n;
+    vec2 xy=packedXY*2.-1.;
+    // Padding outside a normal atlas island can encode impossible unit normals.
+    if (dot(xy,xy)>1.15) return n;
+    xy*=u_roadParams.y*sign(det);
+    vec3 slope=t*(xy.x*inversesqrt(max(dot(t,t),1e-22)))
+              +v*(xy.y*inversesqrt(max(dot(v,v),1e-22)));
+    return normalize(n*sqrt(max(.04,1.-dot(xy,xy)))+slope);
+}
+
+vec3 eveningLight(vec3 n, float sunlight, bool cutout, float visibility) {
     vec3 bounce = mix(vec3(.072,.082,.113),vec3(.175,.234,.338),clamp(1.+n.y,0.,1.));
     vec3 sky = mix(bounce,vec3(.423,.507,.630),max(n.y,0.));
     float key = max(0.,.91*sunlight+.09);
     // Thin cutouts transmit part of the backlight.
     if (cutout) key += .36*max(0.,-sunlight);
-    return sky + vec3(1.90,1.20,.535)*key;
+    return sky*mix(.74,1.,visibility) + vec3(1.90,1.20,.535)*key*visibility;
 }
 
 // Add a dielectric top layer over the existing color or metal, using the same
 // environment lookup as the base layer. Gloss controls both coverage and focus.
-vec3 clearcoat(vec3 base, vec3 probe, vec3 r, float edge, float gloss, bool glass) {
+vec3 clearcoat(vec3 base, vec3 probe, vec3 r, float edge, float gloss, bool glass, float visibility) {
     float finish = glass ? 1. : smoothstep(.24,.94,gloss);
     float fresnel = mix(glass ? .195 : .052,.835,edge);
     vec3 source;
@@ -77,7 +114,9 @@ vec3 clearcoat(vec3 base, vec3 probe, vec3 r, float edge, float gloss, bool glas
         float spread = 1.-toward;
         float bloom = 1./(1.+128.*spread);
         float disk = 1./(1.+3300.*spread);
-        source += vec3(1.,.701,.397)*(4.5*bloom*bloom + 52.*disk*disk*finish);
+        // The local probe already contains the lit sky, horizon and nearby geometry.
+        source = mix(source,probe,u_capture);
+        source += vec3(1.,.701,.397)*(4.5*bloom*bloom + 52.*disk*disk*finish)*visibility;
     }
     return mix(base,source,fresnel*finish);
 }
@@ -236,7 +275,7 @@ vec4 showroom(vec3 n, vec3 v, vec3 base, float red, vec4 wet, float gloss, bool 
         vec3 layer = glass ? base*light*.18 + spec*f0 :
                      base*light*k + spec*f0 + indirect*metal;
         layer += vec3(.052,.078,.12)*base*(.5+.5*n.y);
-        vec3 coat = clearcoat(layer,reflection,reflectionRay,edge,gloss,glass);
+        vec3 coat = clearcoat(layer,reflection,reflectionRay,edge,gloss,glass,1.);
         float opacity = glass ? ((u_mode & 16)!=0 ? .27843 : tint.a) : 1.;
         return vec4(filmRGB(coat),opacity);
     }
@@ -262,8 +301,14 @@ void main() {
     bool ground = (u_mode & 32)!=0;
     vec4 sampleColor = ground ? vec4(terrain((u_eye-ray).xz),1.) : texture(u_tex,tex);
     vec4 albedo = ground ? sampleColor : sampleColor * tint;
+    bool pavement = (u_mode & 2048)!=0;
+    vec4 detail;
+    vec3 n=normalize(normal);
+    if (pavement) {
+        detail=texture(u_pavement,tex);
+        n=roadNormal(n,detail.rg);
+    }
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
-    vec3 n = normalize(normal);
     bool slab = (u_mode & 256)!=0;
     bool floorSurface = (u_mode & 64)!=0 || slab;
     vec4 wet=vec4(0.);
@@ -298,6 +343,7 @@ void main() {
         lit = room.rgb;
         alpha = room.a;
     } else if (u_enhanced) {
+        float visibility=1.;
         vec3 light;
         if (u_garage) {
             // Keep the roof's sun occlusion, with cooler skylight on upward faces.
@@ -305,7 +351,8 @@ void main() {
             light = 1.43*linearRGB(irradiance)*u_ambient + vec3(.077,.102,.145)*(.75+.55*n.y);
             light += vec3(.31,.194,.104)*max(0.,dot(n,vec3(.46,.33,.823)));
         } else {
-            light = eveningLight(n,dot(n,sunset),(u_mode & 1)!=0);
+            visibility=daylight();
+            light = eveningLight(n,dot(n,sunset),(u_mode & 1)!=0,visibility);
         }
         vec3 color = light*diffuse;
         if ((u_mode & 6)!=0 || floorSurface) {
@@ -317,6 +364,10 @@ void main() {
             float lod = rough*(1.7-.7*rough)*(floorSurface ? 6. : 4.);
             vec3 r = reflect(-v,n);
             vec3 env = textureLod(u_environment,r,lod).rgb * ((u_garage || u_city) ? u_reflect : .84);
+            if (u_capture>0.) {
+                vec3 local=textureLod(u_local,r,lod).rgb;
+                env=mix(env,linearRGB(local),u_capture);
+            }
             if (glass) {
                 color = vec3(.006,.015,.027) + diffuse*.055;
                 alpha = u_garage ? ((u_mode & 16)!=0 ? .27843 : tint.a) : .78;
@@ -325,12 +376,22 @@ void main() {
                 color = mix(.96*color,diffuse*env,metal);
                 if (floorSurface) color += env*(.04+.51*edge)*gloss;
             }
-            if (!floorSurface) color = clearcoat(color,env,r,edge,gloss,glass);
+            if (!floorSurface) color = clearcoat(color,env,r,edge,gloss,glass,visibility);
+        } else if (pavement) {
+            // Gloss resolves worn asphalt. Marking coverage sharpens the paint highlight.
+            float glossRoad=clamp((1.-detail.b)*u_roadParams.x,0.,1.);
+            float rough=clamp(1.-glossRoad-.13*detail.a,.25,.91);
+            float ndl=max(0.,dot(n,sunset));
+            float grazing=1.-clamp(dot(n,v),0.,1.);
+            float sheen=(.022+.20*glossRoad)*grazing*grazing;
+            color+=vec3(.42,.55,.72)*sheen*mix(.40,1.,visibility);
+            color+=vec3(1.,.62,.30)*(.043+.021*detail.a)
+                *visibility*ndl*highlight(n,v,sunset,rough);
         } else if (!u_garage && (u_mode & 17)==16 && !ground && n.y>.72) {
             // Broad, weak grazing reflection on solid pavement.
             float facing = max(0.,dot(reflect(-v,n),sunset));
             float sheen = smoothstep(.935,1.,facing);
-            color += vec3(.111,.064,.025)*sheen*sheen;
+            color += vec3(.111,.064,.025)*sheen*sheen*visibility;
         }
         lit = filmRGB(color);
     } else {
@@ -373,9 +434,7 @@ void main() {
             if (dot(offset,offset)<36. && n.y>.25) {
                 float proximity = 1.-smoothstep(1.,1.8,abs(offset.y));
                 float contact = 1.-smoothstep(-.17,.49,footprint(offset.xz));
-                float sunShadow = u_garage ? 0. :
-                    1.-smoothstep(-.12,.67,footprint(offset.xz+sunset.xz*1.07));
-                lit *= 1.-proximity*max(vec3(.68*contact),vec3(.43,.35,.25)*sunShadow);
+                lit *= 1.-proximity*.58*contact;
             }
         } else {
             float along = dot(offset.xz,u_front.xz);

@@ -18,6 +18,22 @@ public final class EventMapTest {
         }
     }
 
+    @Test public void startControlMovesClearOfMirrorAndMapButton() {
+        EventMap.Banner banner=new EventMap.Banner();
+        for (float w:new float[]{960,1280,1616}) {
+            banner.set(w,true,true);
+            assertFalse(banner.hit(w-75,687));
+            assertTrue(banner.hit(w-170,600));
+            banner.set(w,true,false);
+            assertTrue(banner.x>=w/2+Math.min(w/1280,1)*160);
+            assertFalse(banner.hit(w/2,670));
+            assertTrue(banner.hit(w-170,670));
+            banner.set(w,false,false);
+            assertTrue(banner.hit(w/2,670));
+            assertFalse(banner.hit(w-170,670));
+        }
+    }
+
     @Test public void displaysTheFirstTickAfterEachMedalCutoff() {
         assertEquals("0:59.99",EventMap.time(5999*.01f));
         assertEquals("1:00.01",EventMap.time(6001*.01f));

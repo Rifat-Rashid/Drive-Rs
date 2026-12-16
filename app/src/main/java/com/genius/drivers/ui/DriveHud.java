@@ -176,9 +176,10 @@ public final class DriveHud implements Disposable {
             }
             text(label("CR ").append(progress.credits()), width/2, height/2 - 17, 23, WHITE);
         } else if (progress.notification() != null) {
-            text(progress.notification(), width/2, height - 120, 22, WHITE);
+            // Long messages also clear the right-hand event panel below the MAP button.
+            text(progress.notification(), width/2, height - 196*scale, 22, WHITE);
         } else if (driver.driftScore() >= 100) {
-            text(label("DRIFT ").append((int) driver.driftScore()), width/2, height - 120, 25, GEAR);
+            text(label("DRIFT ").append((int) driver.driftScore()), width/2, height - 140*scale, 25, GEAR);
         }
     }
 

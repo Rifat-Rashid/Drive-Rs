@@ -53,12 +53,28 @@ public final class EventMap extends InputAdapter implements Disposable {
     private float x(float x) { return left+mapWidth*u(x); }
     private float y(float z) { return bottom+mapHeight*(1-v(z)); }
 
-    private void layout() {
+    // Keep the event control and its hit area together when the mirror occupies the center.
+    static final class Banner {
+        float x,top,w,h;
+        void set(float width,boolean mirror,boolean mapButton) {
+            w=mirror?Math.min(380,width*.35f):460;
+            x=mirror?width-w:(width-w)/2;
+            top=mirror && mapButton?642:720;
+            h=mirror?92:115;
+        }
+        boolean hit(float px,float py) {
+            return px>=x && px<=x+w && py>=top-h && py<=top;
+        }
+    }
+    private final Banner banner=new Banner();
+
+    private void layout(boolean showMinimap,boolean mirror) {
         width=720f*Gdx.graphics.getWidth()/Gdx.graphics.getHeight();
         mapWidth=Math.min(width-340,1248);
         mapHeight=mapWidth*.5f;
         left=(width-320-mapWidth)*.5f;
         bottom=360-mapHeight/2;
+        banner.set(width,mirror,!showMinimap && mapAvailable());
     }
 
     static String time(float seconds) {
@@ -77,7 +93,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         return showMinimap ? dial.hit(px,py,width) : px>width-151 && py>644;
     }
 
-    public Action input(VehicleState state, boolean showMinimap) {
+    public Action input(VehicleState state, boolean showMinimap, boolean mirror) {
         if (Gdx.input.isKeyJustPressed(com.badlogic.gdx.Input.Keys.BACK)) {
             if (open) { open=false; return Action.CLOSE; }
             if (event.finished()) return Action.DISMISS;
@@ -88,7 +104,7 @@ public final class EventMap extends InputAdapter implements Disposable {
             }
         }
         if (!Gdx.input.justTouched()) return Action.NONE;
-        layout();
+        layout(showMinimap,mirror);
         float px=tapX*width/Gdx.graphics.getWidth();
         float py=720-tapY*720f/Gdx.graphics.getHeight();
         if (open) {
@@ -114,7 +130,7 @@ public final class EventMap extends InputAdapter implements Disposable {
             open=true;
             return Action.MAP;
         }
-        if (event.startable(state) && Math.abs(px-width*.5)<230 && py>598)
+        if (event.startable(state) && banner.hit(px,py))
             return Action.ENTER;
         return Action.NONE;
     }
@@ -131,8 +147,8 @@ public final class EventMap extends InputAdapter implements Disposable {
         ui.rect(x,y,w,h);
     }
 
-    public void draw(VehicleState state, boolean showMinimap) {
-        layout();
+    public void draw(VehicleState state, boolean showMinimap, boolean mirror) {
+        layout(showMinimap,mirror);
         projection.setToOrtho2D(0,0,width,720);
         batch.setProjectionMatrix(projection);
         ui.setProjectionMatrix(projection);
@@ -180,7 +196,7 @@ public final class EventMap extends InputAdapter implements Disposable {
             ui.rect(center-150,180,300,70);
         } else {
             if (!showMinimap && mapAvailable()) panel(width-151,653,151,67);
-            if (near || event.active()) panel(center-230,605,460,115);
+            if (near || event.active()) panel(banner.x,banner.top-banner.h,banner.w,banner.h);
         }
         ui.end();
         batch.begin();
@@ -212,7 +228,8 @@ public final class EventMap extends InputAdapter implements Disposable {
         } else {
             if (!showMinimap && mapAvailable()) label("MAP",width-75,698,19,cyan);
             if (near || event.active()) {
-                label(event.name(),center,698,20,Color.WHITE);
+                float mid=banner.x+banner.w/2;
+                label(event.name(),mid,banner.top-banner.h*.19f,mirror?18:20,Color.WHITE);
                 String line;
                 if (event.active()) {
                     if (event.recoverySeconds()>0) line="RETURN TO COURSE   "+(int)Math.ceil(event.recoverySeconds());
@@ -221,7 +238,7 @@ public final class EventMap extends InputAdapter implements Disposable {
                 } else if (!event.eligibleCar()) line="DRIFT CAR REQUIRED";
                 else if (player.tickets()<event.ticketCost()) line="NO TICKETS";
                 else line=event.timed()?"START TIME TRIAL":"START   /   1 TICKET";
-                label(line,center,649,21,cyan);
+                label(line,mid,banner.top-banner.h*.61f,mirror?19:21,cyan);
             }
         }
         batch.end();

@@ -64,12 +64,12 @@ public final class Showcase implements Disposable {
     }
 
     /** Render with the vehicle's opaque pass, before its transparent windows. */
-    public void drawDriver(ShaderProgram shader, Matrix4 carPose) {
+    public void drawDriver(ShaderProgram shader, Matrix4 carPose, boolean depthOnly) {
         if (!occupied) return;
         shader.setUniformMatrix("u_model",world.set(carPose).mul(seat));
-        shader.setUniformi("u_mode",0);
+        if (!depthOnly) shader.setUniformi("u_mode",0);
         for (Geometry.Part part : driver.parts) {
-            part.texture.bind(0);
+            if (!depthOnly) part.texture.bind(0);
             part.mesh.render(shader,GL20.GL_TRIANGLES);
         }
     }

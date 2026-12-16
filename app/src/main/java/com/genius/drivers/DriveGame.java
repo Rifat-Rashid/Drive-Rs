@@ -330,6 +330,7 @@ final class DriveGame extends ApplicationAdapter {
         float delta = Math.min(.1f,Gdx.graphics.getDeltaTime());
         if (!flat && !renderer.stream(scene.state().x,scene.state().z)) reset();
         renderer.enhanced=options.enhancedGraphics();
+        if (!options.mirrorEnabled()) renderer.releaseMirror();
         view.sample();
         boolean back=run==null && Gdx.input.isKeyJustPressed(Input.Keys.BACK);
         if (atHome) {
@@ -429,7 +430,7 @@ final class DriveGame extends ApplicationAdapter {
             else { returnHome(); return; }
         }
         if (city==null && circuit==null && (!paused || map.visible() || event.finished()) && !flat) {
-            EventMap.Action action=map.input(scene.state(),options.minimapEnabled());
+            EventMap.Action action=map.input(scene.state(),options.minimapEnabled(),options.mirrorEnabled());
             event=progress.event();
             switch (action) {
                 case MAP: audio.pause(); break;
@@ -452,12 +453,12 @@ final class DriveGame extends ApplicationAdapter {
                 default: break;
             }
             if (map.visible()) {
-                map.draw(scene.state(),options.minimapEnabled());
+                map.draw(scene.state(),options.minimapEnabled(),options.mirrorEnabled());
                 return;
             }
             if (event.finished()) {
                 renderer.draw(scene.state(),command,driver.brake(),trafficEnabled);
-                map.draw(scene.state(),options.minimapEnabled());
+                map.draw(scene.state(),options.minimapEnabled(),options.mirrorEnabled());
                 return;
             }
         }
@@ -505,16 +506,19 @@ final class DriveGame extends ApplicationAdapter {
             if (circuit==null || !circuit.flyby(renderer.camera)) view.update(renderer.camera,scene.state(),delta);
         }
         if (city!=null) renderer.interpolateProps(accumulator);
-        renderer.draw(scene.state(), command, driver.brake(),trafficEnabled);
+        boolean rear=options.mirrorEnabled() && !flat && !paused && !progress.lowFuel() && !resultReady()
+                && (circuit==null || circuit.racing()) && (city==null || city.driving());
+        renderer.drawDriving(scene.state(),command,driver.brake(),trafficEnabled,rear);
         if (city!=null) city.markers.draw(renderer.camera,scene.state(),paused?0:delta,
                 Math.min(accumulator/VehiclePhysics.STEP,1));
         if (circuit!=null) circuit.drawMarkers(renderer.camera,paused?0:delta);
         effects.draw(renderer.camera);
+        if (rear) renderer.drawMirror();
         if (paused) options.draw(true);
         else hud.draw(view,driver,city!=null || circuit!=null);
         if (city!=null && !paused) city.hud.draw(city.course,progress,mode.ordinal());
         else if (circuit!=null && !paused) circuit.hud.draw(circuit.race,circuit.mode);
-        else if (!flat && !paused) map.draw(scene.state(),options.minimapEnabled());
+        else if (!flat && !paused) map.draw(scene.state(),options.minimapEnabled(),options.mirrorEnabled());
         if (log!=null) log.frame(step);
     }
 

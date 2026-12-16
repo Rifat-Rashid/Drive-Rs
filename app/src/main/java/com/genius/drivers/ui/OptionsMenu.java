@@ -8,13 +8,15 @@ import com.genius.drivers.world.DriveView;
 
 /** The same options are available in the hangar and while driving is paused. */
 public final class OptionsMenu implements Disposable {
-    private static final String[] NAMES={"FRAME RATE","STEERING","SPEED UNITS","MINIMAP","GRAPHICS"};
+    private static final String[] NAMES={"FRAME RATE","STEERING","SPEED UNITS","MINIMAP","GRAPHICS","REAR VIEW"};
     private static final int CLOSE=2*NAMES.length, NONE=-1;
-    private static final String[] VALUES={"60 FPS","120 FPS","ARROWS","TILT","MPH","KM/H","OFF","ON","LEGACY","ENHANCED"};
-    private static final int TOP=-182, STEP=74, LEFT=0, WIDTH=142, GAP=8, HEIGHT=60;
-    private static final int DONE=194, CROSS=-243;
-    private boolean minimap, enhanced;
-    private final MenuCanvas ui=new MenuCanvas();
+    private static final String[] VALUES={"60 FPS","120 FPS","ARROWS","TILT","MPH","KM/H",
+            "OFF","ON","LEGACY","ENHANCED","OFF","ON"};
+    private static final int STEP=74, LEFT=0, WIDTH=142, GAP=8, HEIGHT=60;
+    private static final int HALF_PANEL=100+STEP*NAMES.length/2;
+    private static final int TOP=103-HALF_PANEL, DONE=HALF_PANEL-91, CROSS=42-HALF_PANEL;
+    private boolean minimap, enhanced, mirror;
+    private MenuCanvas ui;
     private final FrameRate rate;
     private final DriveView view;
     private final DriveHud hud;
@@ -27,10 +29,12 @@ public final class OptionsMenu implements Disposable {
         this.save=save;
         minimap=save==null || save.getBoolean("minimap",true);
         enhanced=save!=null && save.getBoolean("enhanced",false);
+        mirror=save==null || save.getBoolean("mirror",true);
     }
 
     public boolean enhancedGraphics() { return enhanced; }
     public boolean minimapEnabled() { return minimap; }
+    public boolean mirrorEnabled() { return mirror; }
 
     private static float scale(float w,float h) { return Math.min(w/1280,h/720); }
 
@@ -46,7 +50,10 @@ public final class OptionsMenu implements Disposable {
 
     public boolean closeRequested() {
         if (!Gdx.input.justTouched()) return false;
-        int cell=hit(Gdx.input.getX(),Gdx.input.getY(),Gdx.graphics.getWidth(),Gdx.graphics.getHeight());
+        return select(hit(Gdx.input.getX(),Gdx.input.getY(),Gdx.graphics.getWidth(),Gdx.graphics.getHeight()));
+    }
+
+    boolean select(int cell) {
         if (cell==CLOSE) return true;
         if (cell==NONE || (cell==1 && !rate.highSupported) || (cell==3 && !view.hasTilt())) return false;
         boolean right=(cell&1)!=0;
@@ -71,6 +78,10 @@ public final class OptionsMenu implements Disposable {
                 enhanced=right;
                 if (save!=null) save.putBoolean("enhanced",right);
                 break;
+            case 5:
+                mirror=right;
+                if (save!=null) save.putBoolean("mirror",right);
+                break;
         }
         if (save!=null) save.flush();
         return false;
@@ -83,19 +94,21 @@ public final class OptionsMenu implements Disposable {
             case 2: return hud.metric;
             case 3: return minimap;
             case 4: return enhanced;
+            case 5: return mirror;
             default: throw new IllegalArgumentException();
         }
     }
 
     public void draw(boolean inDrive) {
+        if (ui==null) ui=new MenuCanvas();
         float w=Gdx.graphics.getWidth(),h=Gdx.graphics.getHeight(),s=scale(w,h);
         float x=w/(2*s),y=h/(2*s);
         ui.begin(2*x,2*y);
         ui.shade(0,0,2*x,2*y,.54f);
-        ui.panel(x-334,y-285,668,570,.93f);
-        ui.text("heading","OPTIONS",x,y-239,38,true,1);
+        ui.panel(x-334,y-HALF_PANEL,668,2*HALF_PANEL,.93f);
+        ui.text("heading","OPTIONS",x,y+CROSS+4,38,true,1);
         ui.image("close",x+263,y+CROSS-21,42,42,1,.85f);
-        ui.strip(x-299,y-201,598,2,.14f,.82f,1,.95f,true);
+        ui.strip(x-299,y+TOP-19,598,2,.14f,.82f,1,.95f,true);
         for(int i=0;i<NAMES.length;i++) {
             float top=y+TOP+i*STEP;
             ui.text("title",NAMES[i],x-292,top+HEIGHT/2,24,false,.95f);
@@ -118,5 +131,5 @@ public final class OptionsMenu implements Disposable {
         ui.end();
     }
 
-    @Override public void dispose() { ui.dispose(); }
+    @Override public void dispose() { if (ui!=null) ui.dispose(); }
 }
