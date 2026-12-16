@@ -29,6 +29,23 @@ final class GarageLayout {
         return i<count ? i : -1;
     }
 
+    static float styleY(int row,float height,float scroll) {
+        return paintTop(height)+64+row*PITCH-scroll;
+    }
+
+    static int styleCell(float x,float y,float height,float scroll,int count) {
+        float top=paintTop(height);
+        if (y<top || y>=top+PANEL) return -1;
+        float dx=x-PAINT_X,dy=y-styleY(0,height,scroll);
+        if (dx<0 || dx>=416 || dy<0 || dx%208>=192 || dy%PITCH>=192) return -1;
+        int index=2*(int)(dy/PITCH)+(int)(dx/208);
+        return index<count?index:-1;
+    }
+
+    static int styleLimit(int count) {
+        return Math.max(0,64+((count+1)/2)*PITCH-8+4-(int)PANEL);
+    }
+
     static int limit(int count) {
         return Math.max(0,((count+1)/2)*PITCH-8-(int)PANEL);
     }

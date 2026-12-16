@@ -14,6 +14,7 @@ import java.util.Map;
 
 /** Per-car performance parts. The preview can change the displayed stats without changing a drive. */
 public final class UpgradeShop {
+    public static final int WHEELS = 15, UNDERGLOW = 18;
     private static final int TURBO = 1, FLYWHEEL = 2, BRAKES = 11, SUSPENSION = 16, WEIGHT = 17;
     private static final int DRIFT = 3;
     // Each successive engine item uses the horsepower and speed accumulated so far.
@@ -23,6 +24,8 @@ public final class UpgradeShop {
     public static final class Part {
         public final int type, level, cost, rgba;
         public final String name;
+        public final JsonValue style, mount, shader;
+        private final String identity;
         private final float hp, mph, weight, rpm, spring, damper, height, brakeTorque, brakePower;
         private final JsonValue turbo;
 
@@ -30,6 +33,8 @@ public final class UpgradeShop {
             type = item.getInt("type");
             level = item.getInt("level");
             name = item.getString("name");
+            identity = Integer.toString(level);
+            style = mount = shader = null;
             cost = (int) (item.getInt("cost") * priceScale);
             int[] color = item.require("color").asIntArray();
             if (level < 0 || level > 5 || cost < 0 || (level == 0) != (cost == 0)
@@ -48,11 +53,37 @@ public final class UpgradeShop {
             brakePower = item.getFloat("brakePower", 0);
             turbo = type == TURBO && level != 0 ? turbos.require(String.valueOf(level)) : null;
         }
+
+        private Part(int category, JsonValue item, JsonValue vehicle, JsonValue effect, float priceScale) {
+            shader = effect;
+            type = category;
+            style = item;
+            mount = vehicle;
+            name = item.getString("name");
+            level = item.getInt("level");
+            cost = (int) (item.getInt("cost") * priceScale);
+            // Several sets share a tier. Their ownership and selection are independent.
+            identity = type == WHEELS ? item.getString("address") : item.getString("key");
+            if (name.isEmpty() || cost < 0 || (level == 0) != (cost == 0)
+                    || (level == 0) != (item.getInt("id") == 0) || (level != 0 && identity.isEmpty()))
+                throw new IllegalArgumentException("Invalid appearance item");
+            if (type == UNDERGLOW) {
+                float[] tint = item.require("tint").asFloatArray();
+                rgba = (Math.round(255 * tint[0]) << 24) | (Math.round(255 * tint[1]) << 16)
+                        | (Math.round(255 * tint[2]) << 8) | Math.round(255 * tint[3]);
+            } else {
+                if (level != 0 && !(item.getFloat("radius") > 0)) throw new IllegalArgumentException("Wheel radius");
+                rgba = -1;
+            }
+            turbo = null;
+            hp = mph = weight = rpm = spring = damper = height = brakeTorque = brakePower = 0;
+        }
     }
 
     private final Preferences store;
     private final PlayerProgress progress;
-    private final JsonValue catalog;
+    private final JsonValue catalog, wheels, underglow;
+    private final Map<Integer, Part> previews = new HashMap<>();
     private final Map<Integer, List<Part>> options = new HashMap<>();
     private final Map<Integer, Part> fitted = new HashMap<>();
     private JsonValue stock, spec;
@@ -61,6 +92,13 @@ public final class UpgradeShop {
     private Build displayed, installed;
 
     public UpgradeShop(Preferences store, PlayerProgress progress, JsonValue catalog) {
+        this(store, progress, catalog, null, null);
+    }
+
+    public UpgradeShop(Preferences store, PlayerProgress progress, JsonValue catalog,
+                       JsonValue wheels, JsonValue underglow) {
+        this.wheels = wheels;
+        this.underglow = underglow;
         if (catalog.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Upgrade data version");
         this.store = store;
         this.progress = progress;
@@ -74,6 +112,7 @@ public final class UpgradeShop {
         prefix = "parts." + id + ".";
         spec = catalog.require("cars").get(id);
         preview = null;
+        previews.clear();
         options.clear();
         fitted.clear();
         if (spec != null && stock.has("upgrade") && !stock.get("upgrade").isNull()) {
@@ -89,20 +128,50 @@ public final class UpgradeShop {
                 }
                 choices.add(item);
             }
+            addStyles(WHEELS, wheels, price);
+            addStyles(UNDERGLOW, underglow, price);
             for (Map.Entry<Integer, List<Part>> entry : options.entrySet()) {
                 int type = entry.getKey();
                 entry.setValue(Collections.unmodifiableList(entry.getValue()));
-                int level = store == null ? 0 : store.getInteger(prefix + type + ".level", 0);
+                String selection = "";
+                if (store != null) {
+                    selection = isStyle(type) ? store.getString(prefix + type + ".selection", "")
+                            : Integer.toString(store.getInteger(prefix + type + ".level", 0));
+                }
                 Part selected = entry.getValue().get(0);
                 if (selected.level != 0) throw new IllegalArgumentException("Missing stock part");
                 for (Part item : entry.getValue()) {
-                    if (item.level == level && owns(item)) selected = item;
+                    if (item.identity.equals(selection) && owns(item)) selected = item;
                 }
                 fitted.put(type, selected);
             }
         }
         displayed = installed = new Build(null);
     }
+
+    public static boolean isStyle(int type) { return type == WHEELS || type == UNDERGLOW; }
+
+    private void addStyles(int type, JsonValue data, float scale) {
+        if (data == null) return;
+        JsonValue car = data.require("cars").require(id);
+        if (!car.getBoolean("available", true)) return;
+        List<Part> items = new ArrayList<>();
+        for (JsonValue entry : data.require("items")) {
+            Part part = new Part(type, entry, car, data.get("shader"), scale);
+            for (Part other : items) if (other.identity.equals(part.identity))
+                throw new IllegalArgumentException("Duplicate appearance item");
+            items.add(part);
+        }
+        options.put(type, items);
+    }
+
+    /** Pending appearance choices coexist only in the showroom. */
+    public Part style(int type, boolean showroom) {
+        Part part = showroom && previews.containsKey(type) ? previews.get(type) : fitted.get(type);
+        return part == null || part.level == 0 ? null : part;
+    }
+
+    public int tokens() { return progress.upgradeTokens(id); }
 
     public boolean editable() {
         return !options.isEmpty() && store != null && progress.owns(id);
@@ -117,23 +186,24 @@ public final class UpgradeShop {
                 && (item.level == 0 || (editable() && store.getBoolean(key(item), false)));
     }
 
-    private String key(Part item) { return prefix + item.type + "." + item.level; }
+    private String key(Part item) { return prefix + item.type + "." + item.identity; }
 
     /** An owned item equips on selection. Unowned items require a separate purchase. */
     public boolean preview(Part item) {
         if (!editable() || item == null || !options(item.type).contains(item)) return false;
         preview = item;
+        if (item.style != null) previews.put(item.type, item);
         if (owns(item)) {
             if (!equipped(item)) fit(item);
             displayed = installed;
         } else {
-            displayed = new Build(item);
+            displayed = item.style != null ? installed : new Build(item);
         }
         return true;
     }
 
     public boolean buy() {
-        if (!editable() || preview == null || owns(preview) || !progress.spendCredits(preview.cost)) {
+        if (!editable() || preview == null || owns(preview) || !progress.spendForUpgrade(id, preview.cost)) {
             return false;
         }
         store.putBoolean(key(preview), true);
@@ -143,8 +213,15 @@ public final class UpgradeShop {
 
     private void fit(Part item) {
         fitted.put(item.type, item);
-        store.putInteger(prefix + item.type + ".level", item.level).flush();
+        if (item.style != null) store.putString(prefix + item.type + ".selection", item.identity);
+        else store.putInteger(prefix + item.type + ".level", item.level);
+        store.flush();
         displayed = installed = new Build(null);
+    }
+
+    public void leaveShowroom() {
+        close();
+        previews.clear();
     }
 
     public void close() {
@@ -159,9 +236,20 @@ public final class UpgradeShop {
     public String upgradedClass() { return displayed.performanceClass; }
 
     /** Only installed, purchased parts affect the independent physics and handling configuration. */
-    public JsonValue apply() {
+    public JsonValue apply() { return buildVehicle(true); }
+
+    /** The preview meshes are fitted to the stock wheel anchors in the selection room. */
+    public JsonValue showroomVehicle() { return buildVehicle(false); }
+
+    private JsonValue buildVehicle(boolean fitWheels) {
         JsonValue vehicle = copy(stock);
         if (!editable()) return vehicle;
+        Part wheels = style(WHEELS, false);
+        if (fitWheels && wheels != null) {
+            vehicle.addChild("wheelUpgrade", copy(wheels.style));
+            float radius = wheels.style.getFloat("radius");
+            for (JsonValue wheel : vehicle.require("physics").require("wheels")) put(wheel, "radius", radius);
+        }
         Build build = installed;
         if (build.count == 0) return vehicle;
         JsonValue upgrade = vehicle.require("upgrade");

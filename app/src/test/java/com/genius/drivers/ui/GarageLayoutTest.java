@@ -4,6 +4,22 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class GarageLayoutTest {
+    @Test public void accessoryScrollIncludesEveryCellAndRejectsGaps() {
+        assertEquals(140,GarageLayout.styleLimit(8));
+        assertEquals(340,GarageLayout.styleLimit(9));
+        float h=1080;
+        for (int i=0;i<9;i++) {
+            float scroll=i<5?0:340;
+            float x=80+i%2*208;
+            float y=GarageLayout.styleY(i/2,h,scroll);
+            assertEquals(i,GarageLayout.styleCell(x+92,y+96,h,scroll,9));
+            assertEquals(-1,GarageLayout.styleCell(x+195,y+96,h,scroll,9));
+            assertEquals(-1,GarageLayout.styleCell(x+92,y+194,h,scroll,9));
+        }
+        assertEquals(-1,GarageLayout.styleCell(172,146,h,340,9));
+        assertEquals(-1,GarageLayout.styleCell(379,778,h,340,9));
+    }
+
     @Test public void wrapsAtBothEndsOfCatalog() {
         assertEquals(30,GarageLayout.neighbour(0,-1,31));
         assertEquals(0,GarageLayout.neighbour(30,1,31));

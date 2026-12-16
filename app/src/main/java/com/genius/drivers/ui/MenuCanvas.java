@@ -138,6 +138,12 @@ final class MenuCanvas implements Disposable {
                 x,height-y-size,size,size);
     }
 
+    void accessory(String path,float x,float y,int rgba) {
+        batch.setShader(null);
+        batch.setColor(((rgba>>>24)&255)/255f,((rgba>>>16)&255)/255f,((rgba>>>8)&255)/255f,(rgba&255)/255f);
+        batch.draw(art.computeIfAbsent(path,MenuCanvas::load),x,height-y-160,160,160);
+    }
+
     private NinePatch frame;
 
     void frame(float x,float y,float w,float h) {

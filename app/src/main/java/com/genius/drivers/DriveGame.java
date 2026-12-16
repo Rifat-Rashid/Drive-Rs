@@ -29,7 +29,7 @@ final class DriveGame extends ApplicationAdapter {
     private VehiclePhysics scene;
     private SuperDriftController driver;
     private DriveCommand command;
-    private VehicleConfig config;
+    private VehicleConfig config, showroomConfig;
     private DriveRenderer renderer;
     private DriveHud hud;
     private final FrameRate refresh;
@@ -104,7 +104,9 @@ final class DriveGame extends ApplicationAdapter {
         paint = new PaintShop(save,progress);
         if (run==null) {
             music=new MenuMusic(save);
-            parts=new UpgradeShop(save,progress,reader.parse(Gdx.files.internal("local/upgrades/upgrades.json")));
+            parts=new UpgradeShop(save,progress,reader.parse(Gdx.files.internal("local/upgrades/upgrades.json")),
+                    reader.parse(Gdx.files.internal("local/wheels/wheels.json")),
+                    reader.parse(Gdx.files.internal("local/underglow/underglow.json")));
             garage = new Garage(paint,progress,music,parts);
         }
         event = progress.event();
@@ -139,6 +141,7 @@ final class DriveGame extends ApplicationAdapter {
         }
         if (vehicle.getInt("schemaVersion")!=1) throw new IllegalArgumentException("Vehicle data version");
         config = VehicleConfig.read(vehicle);
+        showroomConfig=vehicle.has("wheelUpgrade")?VehicleConfig.read(parts.showroomVehicle()):null;
         driver = new SuperDriftController(HandlingConfig.read(vehicle),config);
         driver.setMode(mode);
         command = new DriveCommand(config);
@@ -154,12 +157,17 @@ final class DriveGame extends ApplicationAdapter {
         renderer.setPaint(loaner && paint.available() ? PaintShop.factory(vehicle.get("paint"))
                 : paint.available()?paint.material:null);
         renderer.setVehicle(config,offer?"local/dealer/":GEOMETRY,vehicle.getString("mesh"),vehicle.getString("id"));
+        renderer.accessories(loaner?null:parts,false);
         startScene();
         Gdx.app.log("Drive","Ready "+vehicle.getString("name")+" wheels="+config.count+" mass="+config.mass);
     }
 
+    private VehicleConfig sceneConfig() {
+        return choosing && !atHome && showroomConfig!=null ? showroomConfig : config;
+    }
+
     private void startScene() {
-        scene = new VehiclePhysics(config);
+        scene = new VehiclePhysics(sceneConfig());
         flat = choosing || "flat".equals(run) || "turn".equals(run) || "drift".equals(run);
         trafficEnabled = !flat && !"road".equals(run) && !"manual".equals(run);
         if (city!=null) {
@@ -205,8 +213,9 @@ final class DriveGame extends ApplicationAdapter {
         audio.reset();
         command.reset(config);
         float clearance = 0;
-        for (int i=0; i<config.count; i++)
-            clearance=Math.max(clearance,config.radius[i]-config.wheelY[i]+config.suspensionDistance[i]);
+        VehicleConfig body=sceneConfig();
+        for (int i=0; i<body.count; i++)
+            clearance=Math.max(clearance,body.radius[i]-body.wheelY[i]+body.suspensionDistance[i]);
         scene.reset(spawn[0],spawn[1]+clearance,spawn[2],spawn[3]);
         if (!flat && !renderer.stream(spawn[0],spawn[2])) throw new IllegalStateException("Start outside world");
         boolean owned = progress.beginDrive(vehicles.get(selected).getString("id"),scene.state());
@@ -232,13 +241,16 @@ final class DriveGame extends ApplicationAdapter {
             progress.leaveCity();
         }
         progress.save();
+        boolean returning=atHome;
+        boolean parked=choosing && !atHome && showroomConfig!=null;
+        atHome=true;
         boolean reload=garage.takeChanges();
         if (fromCity || activeCar!=selected || reload) {
             choosing=true;
             loadVehicle(activeCar);
-        } else if (!choosing) changeScene(true);
-        boolean returning=atHome;
-        atHome=true;
+        } else if (!choosing || parked) changeScene(true);
+        parts.leaveShowroom();
+        renderer.accessories(parts,false);
         home.enter();
         if (!returning) music.enter(false);
     }
@@ -327,7 +339,12 @@ final class DriveGame extends ApplicationAdapter {
                 switch (home.input(delta)) {
                     case OPTIONS: homeOptions=true; break;
                     case WORLD: drive(); return;
-                    case GARAGE: music.enter(true); garage.enter(); atHome=false; return;
+                    case GARAGE:
+                        music.enter(true);
+                        garage.enter();
+                        atHome=false;
+                        if (showroomConfig!=null) changeScene(true);
+                        return;
                     case COURSE: selectCourse(); return;
                     default: break;
                 }
@@ -359,6 +376,7 @@ final class DriveGame extends ApplicationAdapter {
             }
             if (choosing) {
                 String current=vehicles.get(selected).getString("id");
+                renderer.accessories(parts,true);
                 renderer.drawShowroom(scene.state(),command,garage.yaw(),garage.pitch());
                 garage.draw(current);
                 return;

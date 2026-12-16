@@ -271,6 +271,111 @@ public final class SuperDriftControllerTest {
         assertEquals(1.2f, out.sidewaysStiffness[1], EPS);
     }
 
+    @Test public void stockPreservesFactoryOffRoadWheelsAndRoadSetReplacesThem() {
+        for (HandlingConfig.Wheel wheel : config.wheels) wheel.SPECIAL_OFFROAD_WHEEL = true;
+        config.applyWheelUpgrade(null);
+        config.applyWheelUpgrade(new JsonReader().parse("null"));
+        config.applyWheelUpgrade(new JsonReader().parse("{id:0}"));
+        for (HandlingConfig.Wheel wheel : config.wheels) assertTrue(wheel.SPECIAL_OFFROAD_WHEEL);
+        config.applyWheelUpgrade(new JsonReader().parse("{id:1,drift:false,offRoad:false,replace:false,"
+                + "friction:[0.1,0.1,0.1,0.1,0.2,0.2,0.2,0.2]}"));
+        for (HandlingConfig.Wheel wheel : config.wheels) assertFalse(wheel.SPECIAL_OFFROAD_WHEEL);
+        DriverState s = new DriverState(config);
+        WheelControl wheels = new WheelControl(config, geometry);
+        wheels.surface(0, 0.82f, true, true, false);
+        wheels.step(s, state, body());
+        assertArrayEquals(new float[]{1.3f, 1.3f, 1.1f, 1.1f}, out.sidewaysStiffness, EPS);
+        assertArrayEquals(new float[]{1.5f, 1.5f, 1.2f, 1.2f}, out.forwardStiffness, EPS);
+        wheels.step(s, state, body());
+        assertEquals(1.3f * 0.82f, out.sidewaysStiffness[0], EPS);
+    }
+
+    @Test public void replacementGripComparesEachForwardEndpointBeforeInterpolation() {
+        HandlingConfig.Controller c = config.controller;
+        c.useInterpolatedDriftFriction = true;
+        c.minRearForwardFriction = 0.9f;
+        c.maxRearForwardFriction = 2f;
+        c.minFrontForwardFriction = 0.8f;
+        c.maxFrontForwardFriction = 1.5f;
+        config.applyWheelUpgrade(new JsonReader().parse("{id:4,drift:true,offRoad:false,replace:true,"
+                + "friction:[0.5,0.9,0.75,1.2,0.9,1.5,0.9,1.5]}"));
+        DriverState s = new DriverState(config);
+        WheelControl wheels = new WheelControl(config, geometry);
+        wheels.step(s, state, body());
+        assertArrayEquals(new float[]{1.6f, 1.6f, 1.6f, 1.6f}, out.forwardStiffness, EPS);
+        s.drift.gauge = 0.975f;
+        wheels.step(s, state, body());
+        assertArrayEquals(new float[]{0.975f, 0.975f, 0.7f, 0.7f}, out.sidewaysStiffness, EPS);
+        assertArrayEquals(new float[]{1.25f, 1.25f, 1.3f, 1.3f}, out.forwardStiffness, EPS);
+        s.drift.gauge = 1.95f;
+        wheels.step(s, state, body());
+        assertArrayEquals(new float[]{0.75f, 0.75f, 0.5f, 0.5f}, out.sidewaysStiffness, EPS);
+        assertArrayEquals(new float[]{0.9f, 0.9f, 1f, 1f}, out.forwardStiffness, EPS);
+    }
+
+    @Test public void offRoadWheelsIgnoreSlopeAndGroundDragButStillRespondToWater() {
+        for (HandlingConfig.Wheel wheel : config.wheels) {
+            wheel.steepHillAngle = 40f;
+            wheel.steepHillFrictionScale = wheel.waterFrictionScale = 0.5f;
+            wheel.steepHillDrag = 0.1f;
+        }
+        config.applyWheelUpgrade(new JsonReader().parse("{id:5,drift:false,offRoad:true,replace:false,"
+                + "friction:[0,0,0,0,0,0,0,0]}"));
+        DriverState s = new DriverState(config);
+        WheelControl wheels = new WheelControl(config, geometry);
+        s.tiltAngle = 60f;
+        s.mph = 40f;
+        state.vz = 10;
+        wheels.surface(0, 0.82f, true, false, false);
+        wheels.step(s, state, body());
+        wheels.surface(0, 0.5f, true, false, true);
+        wheels.step(s, state, body());
+        assertEquals(1.2f, out.sidewaysStiffness[0], EPS);
+        assertEquals(1.3f, out.forwardStiffness[0], EPS);
+        assertEquals(10f, out.vz, EPS);
+        wheels.step(s, state, body());
+        assertEquals(0.6f, out.sidewaysStiffness[0], EPS);
+        assertEquals(0.65f, out.forwardStiffness[0], EPS);
+        assertEquals(9.999f, out.vz, EPS);
+    }
+
+    @Test public void driftWheelsEnableDonutsAndLowerTheSlipThreshold() {
+        config.upgrade = new HandlingConfig.Upgrade();
+        config.controller.maxDonuts = 1;
+        config.drift.driftWheelUpgradeScale = 2;
+        assertFalse(canStartDonut());
+        assertEquals(0f, handbrakeGauge(0.7f), EPS);
+        config.applyWheelUpgrade(new JsonReader().parse("{id:3,drift:true,offRoad:false,replace:false,"
+                + "friction:[-0.2,-0.2,-0.2,-0.2,0.1,0.1,0.1,0.1]}"));
+        assertTrue(canStartDonut());
+        assertEquals(0f, handbrakeGauge(0.65f), EPS);
+        assertEquals(0.163f, handbrakeGauge(0.7f), EPS);
+        assertEquals(0.8f, config.controller.maxRearSideFriction, EPS);
+        assertEquals(1f, config.controller.driftAbility, EPS);
+    }
+
+    private boolean canStartDonut() {
+        DriverState s = new DriverState(config);
+        s.groundedCount = 4;
+        s.steering = s.absSteering = s.throttle = 1;
+        new BodyControl(config, geometry).step(s, state, body(), 2);
+        return s.donut;
+    }
+
+    private float handbrakeGauge(float forwardSlip) {
+        DriverState s = new DriverState(config);
+        s.handbrake = 1;
+        s.forwardSlip = forwardSlip;
+        s.drift.step(s, body(), 2, 0.01f);
+        return s.drift.gauge;
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void wheelUpgradeRequiresAllFrictionEndpoints() {
+        config.applyWheelUpgrade(new JsonReader().parse("{id:3,drift:true,offRoad:false,replace:false,"
+                + "friction:[-0.2,-0.2,0.1,0.1]}"));
+    }
+
     @Test public void upshiftUsesNewRatioAndPriorSpeedCut() {
         DriverState s = new DriverState(config);
         s.engine.gear = 1;

@@ -249,7 +249,24 @@ public final class PlayerProgress {
         return 500;
     }
 
-    /** Commit the selected in-game item and its price together after an explicit purchase tap. */
+    public int upgradeTokens(String id) {
+        return preferences == null || !owns(id) ? 0 : Math.max(0, preferences.getInteger("tokens." + id, 0));
+    }
+
+    /** Called by the per-car parts shop. Tokens and credits cannot be combined. */
+    public boolean spendForUpgrade(String id, int cost) {
+        if (cost <= 0 || !owns(id) || preferences == null) return false;
+        int tokens = upgradeTokens(id);
+        if (tokens >= cost) preferences.putInteger("tokens." + id, tokens - cost);
+        else if (credits >= cost) {
+            credits -= cost;
+            preferences.putInteger("credits", credits);
+        } else return false;
+        // The shop flushes the payment, ownership and selection together.
+        preferences.putInteger("upgradesPurchased", preferences.getInteger("upgradesPurchased", 0) + 1);
+        return true;
+    }
+
     public boolean spendCredits(int cost) {
         if (cost <= 0 || credits < cost) return false;
         credits -= cost;

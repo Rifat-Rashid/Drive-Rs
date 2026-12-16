@@ -138,8 +138,9 @@ public final class Garage implements Disposable {
                 float gain=.002f*60*dt*20;
                 panX-=(Gdx.input.getX()-prevX)*gain;
                 panY-=(Gdx.input.getY()-prevY)*gain;
-            } else if (drag && paint.open && startX*ratio<=495) {
-                scroll=MathUtils.clamp(initialScroll+(startY-y)*ratio,0,limit(paint.options().size()));
+            } else if (drag && (paint.open || UpgradeShop.isStyle(category)) && startX*ratio<=495) {
+                int max=paint.open?limit(paint.options().size()):styleLimit(parts.options(category).size());
+                scroll=MathUtils.clamp(initialScroll+(startY-y)*ratio,0,max);
             }
             prevX=Gdx.input.getX();
             prevY=Gdx.input.getY();
@@ -190,6 +191,7 @@ public final class Garage implements Disposable {
                 if (parts.options(1).isEmpty()) message("ENGINE UNAVAILABLE");
                 else engine=true;
             } else if (item>0 && item<4) openParts(item==1?11:item==2?16:17);
+            else if (item==4 || item==5) openParts(item==4?UpgradeShop.WHEELS:UpgradeShop.UNDERGLOW);
             else if (item==6 || item==7) {
                 if (paint.editable()) {
                     upgrades=false;
@@ -202,7 +204,8 @@ public final class Garage implements Disposable {
             return Action.NONE;
         }
         if (category!=0) {
-            int key=swatch(dx,dy-96,h,0,parts.options(category).size());
+            int count=parts.options(category).size();
+            int key=UpgradeShop.isStyle(category)?styleCell(dx,dy,h,scroll,count):swatch(dx,dy-96,h,0,count);
             if (key>=0 && dy<paintTop(h)+720) {
                 UpgradeShop.Part part=parts.options(category).get(key);
                 boolean fit=parts.owns(part) && !parts.equipped(part);
@@ -226,6 +229,7 @@ public final class Garage implements Disposable {
         if (!parts.editable() || parts.options(type).isEmpty()) { message("PARTS UNAVAILABLE"); return; }
         engine=upgrades=false;
         category=type;
+        scroll=0;
     }
 
     private boolean wantsPart() {
@@ -258,7 +262,7 @@ public final class Garage implements Disposable {
         ui.strip(0,257,399,44,.04f,.58f,.87f,.6f,false);
         ui.shade(0,307,279,44,.60f);
         ui.text("wide","CR  "+player.credits(),4,227,44,false,.84f);
-        ui.text("wide","TOKENS: 0",6,279,32,false,.84f);
+        ui.text("wide","TOKENS: "+parts.tokens(),6,279,32,false,.84f);
         ui.image("gold",7,317,46,30,1,1);
         ui.text("wide",Integer.toString(player.gold()),65,328,43,false,.86f);
 
@@ -342,6 +346,8 @@ public final class Garage implements Disposable {
                 else ui.symbol("upgrade"+i,x,y,256,256,1);
                 ui.text("title",names[i],x+128,y+18,22.5f,true,.95f);
             }
+        } else if (UpgradeShop.isStyle(category)) {
+            stylePanel(h,top);
         } else if (category!=0) {
             ui.panel(72,top,420,720,.78f);
             String name=category<=10 ? ENGINE[category-1] : PARTS[category==11?1:category==16?2:3];
@@ -390,6 +396,39 @@ public final class Garage implements Disposable {
             ui.text("title",paint.metal?"METALLIC PAINT":"PAINT",282,top+26,32,true,1);
         }
         ui.end();
+    }
+
+    private void stylePanel(float h,float top) {
+        boolean wheel=category==UpgradeShop.WHEELS;
+        ui.panel(72,top,420,PANEL,.78f);
+        ui.end();
+        float scale=Gdx.graphics.getWidth()/WIDTH;
+        Gdx.gl.glEnable(GL20.GL_SCISSOR_TEST);
+        Gdx.gl.glScissor(0,Math.round((h-top-PANEL)*scale),Gdx.graphics.getWidth(),Math.round(PANEL*scale));
+        ui.begin(WIDTH,h);
+        int index=0;
+        for (UpgradeShop.Part part:parts.options(category)) {
+            float x=PAINT_X+index%2*208, y=styleY(index/2,h,scroll);
+            index++;
+            if (y+192<top || y>top+PANEL) continue;
+            boolean selected=parts.current()==part;
+            int color=part.rgba;
+            if (selected) {
+                ui.panel(x-5,y-5,202,202,1,1,1,1);
+                ui.panel(x,y,192,192,(color>>>24)/255f,((color>>>16)&255)/255f,((color>>>8)&255)/255f,1);
+            }
+            String path=(wheel?"local/wheels/":"local/underglow/")+part.style.getString("icon");
+            ui.accessory(path,x+16,y+16,color);
+            ui.shade(x+8,y+6,176,32,.44f);
+            ui.shade(x+8,y+153,176,33,.44f);
+            ui.upgrade("partFrame",x,y,192,selected?-1:color);
+            ui.text("title",part.name,x+96,y+22,26,true,.96f);
+            ui.text("title",parts.owns(part)?"Owned":"cr"+part.cost,x+96,y+170,30,true,1,1,.84f,.16f);
+        }
+        ui.end();
+        Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
+        ui.begin(WIDTH,h);
+        ui.text("title",PARTS[wheel?4:5],282,top+26,32,true,1);
     }
 
     @Override public void dispose() { ui.dispose(); }

@@ -58,6 +58,100 @@ public final class UpgradeShopTest {
         shop.select(stock);
     }
 
+    private void addAppearance() {
+        JsonReader reader=new JsonReader();
+        JsonValue wheels=reader.parse("{cars:{a:{},b:{},locked:{}},items:["
+                + "{id:0,level:0,name:Stock,cost:0,address:\"\",radius:0},"
+                + "{id:1,level:3,name:One,cost:3000,address:first,radius:0.33},"
+                + "{id:2,level:3,name:Two,cost:3000,address:second,radius:0.41}]}");
+        JsonValue glow=reader.parse("{cars:{a:{},b:{},locked:{}},items:["
+                + "{id:0,level:0,name:Stock,key:original,cost:0,tint:[1,1,1,1]},"
+                + "{id:1,level:1,name:Teal,key:teal,cost:2000,tint:[0,0.8,1,1]}]}");
+        shop=new UpgradeShop(save,player,list,wheels,glow);
+        shop.select(stock);
+    }
+
+    @Test public void combinedPreviewsNeverChangeTheInstalledCar() {
+        addAppearance();
+        assertTrue(shop.preview(offer(15)));
+        shop.close();
+        assertTrue(shop.preview(offer(18)));
+        assertSame(offer(15),shop.style(15,true));
+        assertSame(offer(18),shop.style(18,true));
+        assertNull(shop.style(18,false));
+        assertFalse(shop.apply().has("wheelUpgrade"));
+        assertEquals(10000,player.credits());
+        shop.leaveShowroom();
+        assertNull(shop.style(15,true));
+        assertNull(shop.style(18,true));
+        assertFalse(shop.buy());
+    }
+
+    @Test public void sameTierWheelsHaveSeparateOwnershipAndStockResetRestoresPhysics() {
+        addAppearance();
+        buy(15);
+        assertFalse(shop.buy());
+        Part other=shop.options(15).get(2);
+        assertFalse(shop.owns(other));
+        assertTrue(shop.preview(other));
+        assertEquals("first",shop.apply().get("wheelUpgrade").getString("address"));
+        assertTrue(shop.buy());
+        assertEquals(4000,player.credits());
+        shop.select(stock);
+        assertTrue(shop.owns(offer(15)));
+        assertEquals("second",shop.apply().get("wheelUpgrade").getString("address"));
+        for (JsonValue w:shop.apply().get("physics").get("wheels")) assertEquals(.41f,w.getFloat("radius"),EPS);
+        assertEquals("--",shop.upgradedClass());
+        assertTrue(shop.preview(shop.options(15).get(0)));
+        shop.select(stock);
+        assertFalse(shop.apply().has("wheelUpgrade"));
+        assertFalse(stock.get("physics").get("wheels").get(0).has("radius"));
+        assertTrue(shop.preview(offer(15)));
+        assertEquals(4000,player.credits());
+        assertEquals(2,save.getInteger("upgradesPurchased",0));
+    }
+
+    @Test public void wheelsCombineWithOtherPartsAndRemainSpecificToOwnedCar() {
+        addAppearance();
+        buy(15);
+        buy(18);
+        buy(16);
+        shop.select(vehicle("b"));
+        assertFalse(shop.owns(offer(15)));
+        assertEquals(4800,offer(15).cost);
+        assertFalse(shop.apply().has("wheelUpgrade"));
+        shop.select(vehicle("locked"));
+        assertFalse(shop.preview(offer(18)));
+        shop.select(stock);
+        JsonValue result=shop.apply();
+        assertTrue(result.has("wheelUpgrade"));
+        assertEquals(.12f,result.get("physics").get("wheels").get(0).getFloat("travel"),EPS);
+        assertEquals(.33f,result.get("physics").get("wheels").get(0).getFloat("radius"),EPS);
+        JsonValue parked=shop.showroomVehicle();
+        assertFalse(parked.has("wheelUpgrade"));
+        assertEquals(.12f,parked.get("physics").get("wheels").get(0).getFloat("travel"),EPS);
+        assertFalse(parked.get("physics").get("wheels").get(0).has("radius"));
+        assertSame(offer(18),shop.style(18,false));
+        assertEquals(0x00ccffff,offer(18).rgba);
+    }
+
+    @Test public void tokensMustCoverAnEntirePurchaseAndTakePriority() {
+        addAppearance();
+        save.putInteger("tokens.a",3200);
+        buy(15);
+        assertEquals(200,shop.tokens());
+        assertEquals(10000,player.credits());
+        buy(18);
+        assertEquals(200,shop.tokens());
+        assertEquals(8000,player.credits());
+        assertTrue(player.spendCredits(5150));
+        assertTrue(shop.preview(shop.options(15).get(2)));
+        assertFalse(shop.buy());
+        assertEquals(2850,player.credits());
+        assertEquals(200,shop.tokens());
+        assertEquals("first",shop.apply().get("wheelUpgrade").getString("address"));
+    }
+
     private Part offer(int category) { return shop.options(category).get(1); }
 
     private void buy(int category) {

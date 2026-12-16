@@ -9,6 +9,7 @@ import com.genius.drivers.physics.*;
 import com.genius.drivers.traffic.TrafficSystem;
 import com.genius.drivers.simulation.RaceField;
 import com.genius.drivers.vehicles.PaintShop.Material;
+import com.genius.drivers.vehicles.UpgradeShop;
 
 public final class DriveRenderer implements Disposable {
     public final PerspectiveCamera camera = new PerspectiveCamera(60,1,1);
@@ -18,6 +19,7 @@ public final class DriveRenderer implements Disposable {
     private VehicleConfig vehicle;
     private Geometry car, hangar;
     private final Showcase showcase=new Showcase();
+    private final Accessories equipment=new Accessories();
     private Showroom showroom;
     private Texture floor;
     private String floorAlbedo;
@@ -25,6 +27,8 @@ public final class DriveRenderer implements Disposable {
     private MenuLight light;
     private long lastMinute=Long.MIN_VALUE;
     private Material paint;
+
+    public void accessories(UpgradeShop shop,boolean preview) { equipment.select(shop,preview); }
 
     public void setPaint(Material material) { paint=material; }
     private WorldStream world;
@@ -205,6 +209,7 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformf("u_eye",camera.position);
         shader.setUniformf("u_body",eye.set(camera.position).sub(position));
         shader.setUniformf("u_front",front);
+        equipment.bind(shader,rotation);
         shader.setUniformf("u_brake",braking);
         shader.setUniformi("u_garage",garage?1:0);
         shader.setUniformi("u_room",showroom!=null?1:0);
@@ -311,8 +316,13 @@ public final class DriveRenderer implements Disposable {
         Coordinates.vector(position,s.x,s.y,s.z);
         Coordinates.rotation(rotation,s.qx,s.qy,s.qz,s.qw);
         carPose.set(position,rotation);
-        if (car==this.car) showcase.drawDriver(shader,carPose);
+        boolean player=car==this.car;
+        if (player) {
+            showcase.drawDriver(shader,carPose);
+            equipment.drawWheels(shader,carPose,vehicle,s,input,showroom!=null);
+        }
         for (Geometry.Part part : car.parts) {
+            if (player && part.mount!=0 && equipment.replacesWheels()) continue;
             transform.set(carPose);
             if (part.mount!=0) {
                 int i = mounts[part.mount];
@@ -340,6 +350,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     @Override public void dispose() {
+        equipment.dispose();
         showcase.dispose();
         if (showroom!=null) showroom.dispose();
         if (floor!=null) floor.dispose();

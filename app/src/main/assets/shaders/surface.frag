@@ -33,6 +33,9 @@ vec3 displayRGB(vec3 c) {
     return mix(12.92*c,1.055*pow(max(c,vec3(0.)),vec3(1./2.4))-.055,step(.0031308,c));
 }
 uniform float u_brake;
+uniform bool u_neon;
+uniform highp mat4 u_projector;
+uniform vec4 u_neonShape, u_neonColor;
 uniform vec3 u_body;
 uniform vec3 u_front;
 out vec4 result;
@@ -259,6 +262,18 @@ void main() {
         float across = dot(offset.xz,vec2(-u_front.z,u_front.x));
         float shade = smoothstep(.45,1.4,max(abs(across),abs(along)*.49));
         if (abs(offset.y)<1.2) lit *= .44+.56*shade;
+    }
+    if (u_neon && (u_mode & 2)==0) {
+        // Project onto opaque receivers while their world positions are available.
+        vec3 q = abs((u_projector*vec4(u_body-ray,1.)).xyz);
+        float m = max(max(q.x,q.y),q.z);
+        if (m<=.5) {
+            float r = length(q);
+            float k = m+pow(max(0.,(r-m)*u_neonShape.x),u_neonShape.y);
+            float d = 2.*mix(k,r,u_neonShape.z);
+            float a = smoothstep(0.,1.,(1.-min(1.,pow(d,u_neonShape.w)))*u_neonColor.a);
+            lit = displayRGB(mix(linearRGB(lit),linearRGB(u_neonColor.rgb),a));
+        }
     }
     if (u_room) {
         float fog = clamp((length(ray)-u_roomFog.x)/(u_roomFog.y-u_roomFog.x),0.,1.);

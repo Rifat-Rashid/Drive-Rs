@@ -2,7 +2,7 @@ package com.genius.drivers.simulation;
 
 import com.badlogic.gdx.utils.JsonValue;
 
-/** Stock driving parameters, grouped by component. Parsing is outside the fixed-step loop. */
+/** Driving parameters, grouped by component. Parsing is outside the fixed-step loop. */
 public final class HandlingConfig {
     final Controller controller = new Controller();
     final Engine engine = new Engine();
@@ -34,8 +34,39 @@ public final class HandlingConfig {
             config.turbo = new Turbo();
             config.turbo.read(vehicle.get("turbo"));
         }
+        config.applyWheelUpgrade(vehicle.get("wheelUpgrade"));
         config.validate();
         return config;
+    }
+
+    /** Resolve the fitted set once, before drift interpolation, contact modifiers and damping. */
+    void applyWheelUpgrade(JsonValue item) {
+        if (item == null || item.isNull() || item.getInt("id") == 0) return;
+        float[] f = item.require("friction").asFloatArray();
+        if (f.length != 8) throw new IllegalArgumentException("Expected four wheel friction ranges");
+        for (float endpoint : f) {
+            if (!Float.isFinite(endpoint)) throw new IllegalArgumentException("Invalid wheel friction");
+        }
+        boolean replace = item.getBoolean("replace");
+        boolean offRoad = item.getBoolean("offRoad");
+        Controller c = controller;
+        c.driftWheelsActive = item.getBoolean("drift");
+        if (upgrade != null && c.driftWheelsActive) upgrade.driftWheels = true;
+        for (Wheel wheel : wheels) wheel.SPECIAL_OFFROAD_WHEEL = offRoad;
+        c.minRearSideFriction = replace ? f[0] : c.minRearSideFriction + f[0];
+        c.maxRearSideFriction = replace ? f[1] : c.maxRearSideFriction + f[1];
+        c.minFrontSideFriction = replace ? f[2] : c.minFrontSideFriction + f[2];
+        c.maxFrontSideFriction = replace ? f[3] : c.maxFrontSideFriction + f[3];
+        c.minRearForwardFriction = forwardGrip(c.minRearForwardFriction, f[4], replace);
+        c.maxRearForwardFriction = forwardGrip(c.maxRearForwardFriction, f[5], replace);
+        c.minFrontForwardFriction = forwardGrip(c.minFrontForwardFriction, f[6], replace);
+        c.maxFrontForwardFriction = forwardGrip(c.maxFrontForwardFriction, f[7], replace);
+    }
+
+    private static float forwardGrip(float base, float fitted, boolean replace) {
+        if (!replace) return base + fitted;
+        // The bonus belongs to the fitted endpoint even when it remains below the original.
+        return fitted > base ? fitted : fitted + 0.1f;
     }
 
     private void validate() {
