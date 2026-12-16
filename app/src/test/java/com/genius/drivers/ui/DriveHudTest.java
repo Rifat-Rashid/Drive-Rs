@@ -9,6 +9,15 @@ import com.genius.drivers.world.DriveView.Control;
 import org.junit.Test;
 
 public final class DriveHudTest {
+    @Test public void refuelButtonRespectsItsBoundsAtBothAspectRatios() {
+        assertTrue(DriveHud.insideRefuel(640, 335, 1280, 720));
+        assertFalse(DriveHud.insideRefuel(640, 117, 1280, 720));
+        assertFalse(DriveHud.insideRefuel(1002, 335, 1280, 720));
+        assertTrue(DriveHud.insideRefuel(1212, 498, 2424, 1080));
+        assertFalse(DriveHud.insideRefuel(2240, 691, 2424, 1080));
+        assertFalse(DriveHud.insideRefuel(1212, 678, 2424, 1080));
+    }
+
     @Test public void controlsKeepTheirReferenceAnchors() {
         for (Control c : Control.values()) {
             assertEquals(1, c.canvas().scale(1280, 720), 0);

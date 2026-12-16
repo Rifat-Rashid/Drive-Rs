@@ -107,6 +107,8 @@ public final class SuperDriftController {
     public boolean drifting() { return driver.drift.active; }
     public float driftGauge() { return driver.drift.gauge; }
     public float driftScore() { return driver.drift.score; }
+    public float currentDriftScore() { return driver.drift.currentScore; }
+    public float lastDriftScore() { return driver.drift.lastScore; }
     public float bestDriftScore() { return driver.drift.bestScore; }
     public float throttle() { return driver.throttle; }
     public float brake() { return driver.brake; }

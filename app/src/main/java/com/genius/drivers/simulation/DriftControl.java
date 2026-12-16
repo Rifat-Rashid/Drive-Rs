@@ -8,7 +8,7 @@ final class DriftControl {
     private final Damper yawFilter = new Damper();
     private int memory, switchFrames;
     private float timeClear;
-    float gauge, pressure, inertia, duration, score, currentScore, bestScore;
+    float gauge, pressure, inertia, duration, score, currentScore, lastScore, bestScore;
     float lateral, longitudinal;
     int direction, counterSteering, recovery;
     boolean active;
@@ -130,6 +130,7 @@ final class DriftControl {
         yawFilter.value = inertia;
         recovery = s.car.driftRecoveryMax;
         bestScore = Math.max(bestScore, currentScore);
+        lastScore = currentScore;
         currentScore = 0;
         if (!s.brakingByHand() && s.brake < 0.5f) gauge *= 0.5f;
     }

@@ -11,6 +11,7 @@ import com.badlogic.gdx.math.MathUtils;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Disposable;
+import com.genius.drivers.progression.PlayerProgress;
 import com.genius.drivers.simulation.SuperDriftController;
 import com.genius.drivers.world.DriveView;
 import com.genius.drivers.world.DriveView.Canvas;
@@ -24,17 +25,40 @@ public final class DriveHud implements Disposable {
     private static final Color GEAR = Color.valueOf("ffe360");
     private static final Color RED = Color.valueOf("ff3631");
     private static final Color CYAN = Color.valueOf("55dbff");
+    private static final Color PANEL = Color.valueOf("091522a0");
+    private static final Color PINK = Color.valueOf("ef498cdd");
+    private static final Color GOLD = Color.valueOf("ffc54e");
+    private static final Color INK = Color.valueOf("5a320a");
+    private static final float REFUEL_WIDTH = 720, REFUEL_HEIGHT = 205, REFUEL_OFFSET = 25;
     private static final String[] MARKS = {"0","1","2","3","4","5","6","7","8","9","10"};
     private final Matrix4 projection = new Matrix4();
     private final ShapeRenderer shapes = new ShapeRenderer(4096);
     private final SpriteBatch batch = new SpriteBatch();
     private final BitmapFont font = new BitmapFont();
     private final StringBuilder speed = new StringBuilder(4);
+    private final StringBuilder label = new StringBuilder(40);
+    private PlayerProgress progress;
     private float width, height;
 
     public DriveHud() {
         font.setUseIntegerPositions(false);
         font.getRegion().getTexture().setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+    }
+
+    public void setProgress(PlayerProgress progress) {
+        this.progress = progress;
+    }
+
+    public boolean tapRefuel(int x, int y) {
+        return progress != null && progress.lowFuel()
+                && insideRefuel(x, y, Gdx.graphics.getWidth(), Gdx.graphics.getHeight())
+                && progress.refuelWithCredits();
+    }
+
+    static boolean insideRefuel(float x, float y, float w, float h) {
+        float scale = Canvas.INSTRUMENTS.scale(w, h);
+        return Math.abs(x - w/2) < REFUEL_WIDTH * scale/2
+                && Math.abs(y - h/2 + REFUEL_OFFSET * scale) < REFUEL_HEIGHT * scale/2;
     }
 
     public void draw(DriveView view, SuperDriftController driver, boolean paused) {
@@ -59,6 +83,7 @@ public final class DriveHud implements Disposable {
             shapes.rect(0, 0, width, height);
         } else {
             dial(dialX, dialY, driver);
+            if (progress != null) drawProgressPanels();
         }
         shapes.end();
         batch.setProjectionMatrix(projection);
@@ -68,8 +93,73 @@ public final class DriveHud implements Disposable {
             text("Tap to resume", width / 2, height / 2 - 25, 17, CYAN);
         } else {
             readout(dialX, dialY, driver);
+            if (progress != null) drawProgressText(driver);
         }
         batch.end();
+    }
+
+    private void strip(float top, float size, float solid, float fade, Color color) {
+        shapes.setColor(color);
+        shapes.rect(0, height-top-size, solid, size);
+        shapes.rect(solid, height-top-size, fade, size, color, Color.CLEAR, Color.CLEAR, color);
+    }
+
+    private void drawProgressPanels() {
+        float scale = height / Canvas.HEIGHT;
+        strip(71 * scale, 28 * scale, 254 * scale, 85 * scale, PANEL);
+        strip(99 * scale, 14 * scale, 238 * scale, 80 * scale, PANEL);
+        shapes.setColor(CYAN);
+        shapes.rect(0, height - 113*scale, 238*scale*progress.levelProgress(), 14*scale);
+        strip(123, 26, 126, 42, PINK);
+        strip(153, 26, 81, 72, PANEL);
+        strip(180, 26, 81, 72, PANEL);
+        shapes.setColor(GOLD);
+        shapes.rect(13, height-173, 30, 5);
+        shapes.triangle(13, height-168, 19, height-158, 43, height-168);
+        shapes.triangle(19, height-158, 37, height-158, 43, height-168);
+        shapes.rect(4, height-204, 47, 21);
+        shapes.setColor(GEAR);
+        shapes.rect(9, height-202, 37, 17);
+        shapes.rect(19, height-162, 18, 3);
+        if (!progress.lowFuel()) return;
+        shapes.setColor(.03f, .045f, .065f, .66f);
+        shapes.rect(width/2 - 468, height/2 - 165, 936, 432);
+        shapes.setColor(0, 0, 0, .48f);
+        shapes.rect(width/2 - 468, height/2 + 187, 936, 80);
+        shapes.rect((width-REFUEL_WIDTH)/2, (height-REFUEL_HEIGHT)/2 + REFUEL_OFFSET,
+                REFUEL_WIDTH, REFUEL_HEIGHT);
+    }
+
+    private StringBuilder label(String prefix) {
+        label.setLength(0);
+        return label.append(prefix);
+    }
+
+    private void drawProgressText(SuperDriftController driver) {
+        float scale = height / Canvas.HEIGHT;
+        text(label("LV: ").append(progress.level()).append(" XP: ").append(progress.xp()),
+                2, height - 85*scale, 21*scale, WHITE, Align.left);
+        text(label("").append(progress.xp()).append(" / ").append(progress.nextLevelXp()),
+                2, height - 106*scale, 11*scale, WHITE, Align.left);
+        text(label("CR ").append(progress.credits()), 4, height - 136, 20, WHITE, Align.left);
+        text(label("").append(progress.gold()), 70, height - 166, 19, WHITE, Align.left);
+        text("ONE", 27, height - 194, 9, INK);
+        text(label("").append(progress.tickets()), 70, height - 193, 19, WHITE, Align.left);
+        if (progress.lowFuel()) {
+            text("OUT OF GAS!", width/2, height/2 + 244, 27, CYAN);
+            text("PLEASE REFUEL", width/2, height/2 + 210, 27, WHITE);
+            if (progress.credits() >= progress.refuelCost()) {
+                text(label("REFUEL WITH ").append(progress.refuelCost()).append(" CREDITS!"),
+                        width/2, height/2 + 55, 32, CYAN);
+            } else {
+                text("NOT ENOUGH CREDITS", width/2, height/2 + 55, 30, WHITE);
+            }
+            text(label("CR ").append(progress.credits()), width/2, height/2 - 17, 23, WHITE);
+        } else if (progress.notification() != null) {
+            text(progress.notification(), width/2, height - 120, 22, WHITE);
+        } else if (driver.driftScore() >= 100) {
+            text(label("DRIFT ").append((int) driver.driftScore()), width/2, height - 120, 25, GEAR);
+        }
     }
 
     private void beginCanvas(Canvas canvas) {
@@ -210,11 +300,15 @@ public final class DriveHud implements Disposable {
     }
 
     private void text(CharSequence value, float x, float y, float height, Color color) {
+        text(value, x, y, height, color, Align.center);
+    }
+
+    private void text(CharSequence value, float x, float y, float height, Color color, int align) {
         font.getData().setScale(height * font.getData().scaleY / font.getCapHeight());
         font.setColor(0, 0, 0, .79f);
-        font.draw(batch, value, x + 1, y + height / 2 - 1, 0, Align.center, false);
+        font.draw(batch, value, x + 1, y + height / 2 - 1, 0, align, false);
         font.setColor(color);
-        font.draw(batch, value, x, y + height / 2, 0, Align.center, false);
+        font.draw(batch, value, x, y + height / 2, 0, align, false);
     }
 
     private void outline(float x, float y, float w, float h, float r, float stroke) {
