@@ -96,10 +96,13 @@ public final class DriveRenderer implements Disposable {
     public void setPaint(Material material) { paint=material; }
     private WorldStream world;
     private CloseFoliage foliage;
+    private Highlands highlands;
+    private Boolean reliefAvailable;
     static final float WORLD_FAR=610f, DETAIL_SCALE=1.10f;
     // Extend only the forward open-world horizon. Near vegetation and the
     // short-range mirror retain their own visibility budgets.
     static final float HORIZON_GAIN=1.05f, WORLD_SCALE=DETAIL_SCALE*HORIZON_GAIN;
+    // The full-detail streaming budget is independent of the distant terrain.
     static final float ENHANCED_FAR=WORLD_FAR*WORLD_SCALE;
     private CircuitScene circuit;
     private CourseProps barriers,items;
@@ -373,8 +376,15 @@ public final class DriveRenderer implements Disposable {
     public void drawDriving(VehicleState s,DriveCommand input,float braking,boolean showTraffic,boolean showMirror) {
         if (hangar!=null) { hangar.dispose(); hangar=null; }
         if (floor!=null) { floor.dispose(); floor=null; }
+        if (enhanced && world!=null && reliefAvailable==null) reliefAvailable=Highlands.available();
+        boolean extended=enhanced && world!=null && testStraight==null && Boolean.TRUE.equals(reliefAvailable);
+        if (extended && highlands==null) highlands=new Highlands();
+        if (!extended && highlands!=null) {
+            highlands.dispose();
+            highlands=null;
+        }
         if (world!=null) {
-            float far=enhanced ? ENHANCED_FAR : WORLD_FAR;
+            float far=extended ? Highlands.FAR : enhanced ? ENHANCED_FAR : WORLD_FAR;
             if (camera.far!=far) {
                 camera.far=far;
                 camera.update();
@@ -483,6 +493,8 @@ public final class DriveRenderer implements Disposable {
         equipment.bind(shader,rotation);
         shader.setUniformf("u_brake",braking);
         shader.setUniformi("u_enhanced",enhanced?1:0);
+        boolean extended=!rear && !garage && highlands!=null;
+        shader.setUniformf("u_terrainRange",extended ? Highlands.FAR : 0);
         shader.setUniformi("u_resolve",resolve?1:0);
         shader.setUniformi("u_garage",garage?1:0);
         shader.setUniformi("u_room",showroom!=null?1:0);
@@ -563,6 +575,7 @@ public final class DriveRenderer implements Disposable {
                 for (Geometry tile : circuit==null?world.visible:circuit.visible) for (Geometry.Part part : tile.parts) {
                     int group = (part.flags&1)!=0 ? 2 : part.terrain!=null ? 1 : 0;
                     if (pass!=group || !camera.frustum.boundsInFrustum(part.bounds)) continue;
+                    if (extended && !insideDetailRange(camera.position,part.bounds)) continue;
                     if (lighting!=null && !lighting.select(part)) continue;
                     if (part.terrain!=null && part.terrain!=bound) {
                         bound=part.terrain;
@@ -581,6 +594,11 @@ public final class DriveRenderer implements Disposable {
                     else if (lighting!=null && lighting.pavement(part.name,shader)) flags|=2048;
                     render(part,flags,lighting==null?null:lighting.range);
                 }
+            }
+            if (extended) {
+                gl.glEnable(GL20.GL_CULL_FACE);
+                highlands.draw(camera,shader);
+                gl.glDisable(GL20.GL_CULL_FACE);
             }
             if (near) foliage.draw(camera,shader,world);
             if (circuit==null && world!=null) world.objects.draw(camera,enhanced?1-.67f*weather.night:1);
@@ -614,6 +632,13 @@ public final class DriveRenderer implements Disposable {
         if (resolve && cockpit.active) cockpit.glass(post.resolved(),weather.rain,s);
         if (lighting!=null) lighting.drawRain(camera,s.vx,s.vy,-s.vz);
         gl.glDisable(GL20.GL_DEPTH_TEST);
+    }
+
+    // Enlarging the camera for mountains must not submit entire distant town blocks.
+    static boolean insideDetailRange(Vector3 eye,com.badlogic.gdx.math.collision.BoundingBox bounds) {
+        float x=MathUtils.clamp(eye.x,bounds.min.x,bounds.max.x);
+        float z=MathUtils.clamp(eye.z,bounds.min.z,bounds.max.z);
+        return Vector2.dst2(eye.x,eye.z,x,z)<=ENHANCED_FAR*ENHANCED_FAR;
     }
 
     private boolean visible(VehicleState s,Camera camera) {
@@ -731,6 +756,7 @@ public final class DriveRenderer implements Disposable {
 
     @Override public void dispose() {
         cockpit.dispose();
+        if (highlands!=null) highlands.dispose();
         if (foliage!=null) foliage.dispose();
         if (flames!=null) flames.dispose();
         if (testStraight!=null) testStraight.dispose();

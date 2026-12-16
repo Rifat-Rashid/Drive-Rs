@@ -17,6 +17,8 @@ out vec3 ray;
 out vec3 panel;
 out vec4 tint;
 uniform highp int u_mode;
+uniform vec2 u_origin;
+uniform highp sampler2D u_ground0;
 uniform vec2 u_wind; // one turn per weather cycle, strength
 uniform int u_bendCount;
 uniform vec4 u_bendBounds;
@@ -84,6 +86,23 @@ vec3 inWind(vec3 p) {
     return wind;
 }
 void main() {
+    if ((u_mode & 536870912)!=0) {
+        // Shared 500 m tile. Consecutive texels are 7.8125 m apart in the
+        // original height field. Reverse simulation Z into the camera frame.
+        vec2 xz=u_origin+a_position.xy;
+        vec2 grid=(xz*vec2(1.,-1.)+vec2(5000.,3000.))*.128;
+        vec4 field=texelFetch(u_ground0,ivec2(round(grid)),0);
+        float y=dot(field.rg,vec2(510.,255./128.))-16.;
+        vec2 slope=(field.ba*255.-128.)*vec2(1.,-1.)/127.;
+        normal=vec3(slope.x,sqrt(max(0.,1.-dot(slope,slope))),slope.y);
+        tex=grid/vec2(1280.,896.);
+        vec3 p=vec3(xz.x,y,xz.y);
+        // Keep the overlapping coarse surface under the detailed ground.
+        p.y-=12.*(1.-smoothstep(490.,652.,distance(p,u_eye)));
+        ray=u_eye-p;
+        gl_Position=u_viewProjection*vec4(p,1.);
+        return;
+    }
     vec4 world = u_model * vec4(a_position, 1.);
     tex = a_texCoord0;
     if (u_enhanced && !u_garage) {

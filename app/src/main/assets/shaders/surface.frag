@@ -26,6 +26,7 @@ uniform bool u_garage, u_room, u_city;
 uniform bool u_enhanced;
 uniform vec4 u_foliageRange;
 uniform float u_worldScale;
+uniform float u_terrainRange;
 uniform vec3 u_citySun, u_cityDir, u_cityFog;
 uniform vec2 u_cityRange;
 uniform float u_cityPower;
@@ -314,13 +315,22 @@ vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
     float density = (u_city ? .00056 : .00135) + .003*u_weather.y + .005*u_weather.z;
     float air = max(0.,distanceToEye/max(1.,u_worldScale)-14.)*density;
     if (fog<1.) color = valleyFog(color,v,distanceToEye,horizon);
-    color=mix(color,horizon,(air+fog)/(1.+air));
+    if (u_terrainRange>0.) {
+        // Keep the low coastal haze but let the high slopes rise above it.
+        float ridge=smoothstep(20.,185.,u_eye.y-v.y*distanceToEye);
+        float storm=.68*u_weather.y+.32*u_weather.z;
+        float optical=max(0.,distanceToEye-45.)*(.00085+.0026*storm)*(1.-.46*ridge);
+        horizon=mix(horizon,mix(u_haze,u_zenith,.23),.48*ridge*(1.-u_night));
+        float end=smoothstep(u_terrainRange*.68,u_terrainRange-32.,distanceToEye);
+        color=mix(color,horizon,(optical+end)/(1.+optical));
+    } else color=mix(color,horizon,(air+fog)/(1.+air));
     if (u_shaftScale.x>0.) {
         // Stop in front of this surface. A single filtered lookup interpolates
         // adjacent camera rays, and the ramp interpolates depth along this ray.
         vec4 beam=texture(u_grid,gl_FragCoord.xy*u_shaftScale);
         vec4 ramp=clamp(distanceToEye*.1-vec4(0.,1.,2.,3.),0.,1.);
         float energy=dot(beam,ramp-vec4(ramp.yzw,0.));
+        if (u_terrainRange>0.) energy*=1.-u_night;
         color+=max(vec3(0.),1.-color)*u_scatter*(.38*energy);
     }
     return color;
@@ -690,7 +700,50 @@ vec4 showroom(vec3 n, vec3 v, vec3 base, float red, vec4 wet, float gloss, bool 
     return vec4(lit,alpha);
 }
 
+// Soft, cool light on the open slopes. The warm low sun is below the
+// horizon at night, but the shape of the rock is still readable.
+vec3 ridgeLight(vec3 n,float altitude) {
+    float moon=max(0.,dot(n,vec3(-.70,.56,.44)));
+    return vec3(.155,.228,.355)*moon*moon*u_night*smoothstep(15.,80.,altitude);
+}
+
+vec3 distantRock(vec3 p,vec3 n) {
+    // The filtered terrain map carries the painted colours. Project rock
+    // detail on all three axes so vertical faces don't turn into streaks.
+    vec3 w=n*n;
+    w*=w;
+    w/=dot(w,vec3(1.));
+    vec3 a=texture(u_weights,p.zy*.026).rgb;
+    vec3 b=texture(u_weights,p.xz*.021).rgb;
+    vec3 c=texture(u_weights,p.xy*.026).rgb;
+    vec3 grain=(a*w.x+b*w.y+c*w.z)*2.38;
+    return mix(vec3(1.),clamp(grain*grain,.32,2.2),.42+.54*(1.-n.y));
+}
+
 void main() {
+    if ((u_mode & 536870912)!=0) {
+        float meters=length(ray);
+        if (meters<490. || meters>=u_terrainRange) discard;
+        vec3 n=normalize(normal);
+        vec3 diffuse=linearRGB(texture(u_tex,tex).rgb);
+        vec3 p=u_eye-ray;
+        diffuse*=distantRock(p,n);
+        vec3 light=outdoorLight(n,dot(n,u_sunDirection),false,1.);
+        light=light*mix(vec3(1.),vec3(.19,.25,.39),u_night)+ridgeLight(n,p.y);
+        vec3 lit=filmRGB(diffuse*light);
+        lit+=vec3(.013,.023,.038)*(1.-lit)*(1.-lit);
+        result=vec4(atmosphere(lit,ray/meters,meters,1.),0.);
+        return;
+    }
+    if (u_terrainRange>0. && (u_mode & 16)!=0 && dot(ray,ray)>490.*490.) {
+        // Keep the existing reach of roads and trees. Fade them into the
+        // terrain before the outer row of streamed objects can unload.
+        if (dot(ray,ray)>652.*652.) discard;
+        if ((u_mode & 32)==0) {
+            float threshold=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
+            if (threshold<smoothstep(490.,652.,length(ray))) discard;
+        }
+    }
     if ((u_mode & 128)!=0) {
         result = texture(u_tex,vec2(tex.x,.5+(.5-tex.y)/.502552));
         return;
@@ -845,6 +898,8 @@ void main() {
         }
         if (!u_garage) {
             color *= mix(vec3(1.),vec3(.19,.25,.39),u_night);
+            if (ground && u_terrainRange>0. && u_night>0.)
+                color+=diffuse*ridgeLight(n,u_eye.y-ray.y)*smoothstep(160.,420.,length(ray));
             vec3 receiver = pavement ? mix(normal,n,.32) : n;
             if (u_headlights>0.) color += headlamps(receiver,diffuse);
             if (u_night>0.) color+=vec3(3.5,1.76,.65)*streetEmission()*u_night;
