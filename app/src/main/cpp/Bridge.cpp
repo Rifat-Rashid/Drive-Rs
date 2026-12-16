@@ -38,16 +38,33 @@ void writeState(JNIEnv* env, Vehicle& vehicle, jfloatArray out) {
     vehicle.snapshot(snapshot.data());
     env->SetFloatArrayRegion(out, 0, length, snapshot.data());
 }
+
+jsize packetCount(JNIEnv* env, Vehicle& owner, jobjectArray packets) {
+    const auto count = static_cast<jsize>(owner.memberCount());
+    if (!packets || env->GetArrayLength(packets) != count)
+        throw std::invalid_argument("Vehicle count mismatch");
+    return count;
+}
+
+void writeFleet(JNIEnv* env, Vehicle& owner, jobjectArray states) {
+    const jsize count = packetCount(env, owner, states);
+    for (jsize i = 0; i < count; ++i) {
+        auto out = static_cast<jfloatArray>(env->GetObjectArrayElement(states, i));
+        writeState(env, owner.member(i), out);
+        env->DeleteLocalRef(out);
+    }
+}
 } // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_genius_drivers_physics_VehiclePhysics_create(JNIEnv* env, jclass, jfloatArray config,
+Java_com_genius_drivers_physics_VehiclePhysics_create(JNIEnv* env, jclass, jlong owner, jfloatArray config,
                                                       jfloatArray geometry) {
     jlong handle = 0;
     checked(env, [&] {
         const auto data = floats(env, config);
         const auto shapes = floats(env, geometry);
-        auto* scene = new Vehicle(data.data(), data.size(), shapes.data(), shapes.size());
+        auto* scene = owner ? new Vehicle(get(owner), data.data(), data.size(), shapes.data(), shapes.size())
+                            : new Vehicle(data.data(), data.size(), shapes.data(), shapes.size());
         handle = reinterpret_cast<jlong>(scene);
     });
     return handle;
@@ -94,12 +111,12 @@ Java_com_genius_drivers_physics_VehiclePhysics_attachMesh(JNIEnv* env, jclass, j
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_detachMesh(JNIEnv* env, jclass, jlong scene,
-                                                         jint handle, jfloatArray state) {
+                                                         jint handle, jobjectArray states) {
     bool removed = false;
     checked(env, [&] {
         auto& vehicle = get(scene);
         removed = vehicle.removeRoad(handle);
-        if (removed) writeState(env, vehicle, state);
+        if (removed) writeFleet(env, vehicle, states);
     });
     return removed;
 }
@@ -117,15 +134,22 @@ Java_com_genius_drivers_physics_VehiclePhysics_resetBody(JNIEnv* env, jclass, jl
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_simulate(JNIEnv* env, jclass, jlong scene,
-                                                        jfloatArray input, jfloatArray state) {
+                                                        jobjectArray inputs, jobjectArray states) {
     checked(env, [&] {
-        auto& vehicle = get(scene);
-        const jsize length = CommandBase + WheelCommand * vehicle.wheels();
-        if (!input || env->GetArrayLength(input) != length) throw std::invalid_argument("Command size");
+        auto& owner = get(scene);
+        const jsize count = packetCount(env, owner, inputs);
         std::array<float, CommandBase + WheelCommand * MaxWheels> command;
-        env->GetFloatArrayRegion(input, 0, length, command.data());
-        vehicle.step(command.data());
-        writeState(env, vehicle, state);
+        for (jsize i = 0; i < count; ++i) {
+            auto& car = owner.member(i);
+            const jsize length = CommandBase + WheelCommand * car.wheels();
+            auto input = static_cast<jfloatArray>(env->GetObjectArrayElement(inputs, i));
+            if (!input || env->GetArrayLength(input) != length) throw std::invalid_argument("Command size");
+            env->GetFloatArrayRegion(input, 0, length, command.data());
+            env->DeleteLocalRef(input);
+            car.setCommand(command.data());
+        }
+        owner.advance();
+        writeFleet(env, owner, states);
     });
 }
 

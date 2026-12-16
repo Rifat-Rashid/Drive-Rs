@@ -4,6 +4,7 @@
 #include <PxPhysicsAPI.h>
 #include <android/log.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <limits>
 #include <mutex>
@@ -44,7 +45,7 @@ struct Log final : PxErrorCallback {
     }
 };
 
-// Process-wide SDK. Every vehicle owns an independent scene and query buffers.
+// Process-wide SDK. Multiple independent scenes can each simulate a fleet.
 struct Sdk {
     PxDefaultAllocator allocator;
     Log log;
@@ -132,14 +133,46 @@ using Surface = std::unique_ptr<PxRigidStatic, Release>;
 
 } // namespace
 
+struct Vehicle::Scene {
+    Sdk& engine = sdk();
+    PxScene* physics;
+    std::vector<Surface> planes;
+    std::unordered_map<int, Surface> roads;
+    std::vector<Vehicle*> members;
+    std::vector<PxVehicleWheels*> wheels;
+    std::vector<PxVehicleWheelQueryResult> wheelResults;
+
+    Scene() {
+        PxSceneDesc desc(engine.physics->getTolerancesScale());
+        desc.gravity = PxVec3(0, -9.81f, 0);
+        desc.bounceThresholdVelocity = 2.f;
+        desc.cpuDispatcher = engine.dispatcher;
+        desc.filterShader = simulationFilter;
+        physics = engine.physics->createScene(desc);
+        require(physics, "Could not create scene");
+    }
+
+    ~Scene() {
+        roads.clear();
+        planes.clear();
+        physics->release();
+    }
+
+    Surface addSurface(const PxGeometry& geometry, const PxTransform& pose, unsigned layer) {
+        Surface actor(engine.physics->createRigidStatic(pose));
+        require(actor != nullptr, "Invalid surface pose");
+        attach(*actor, geometry, *engine.ground, layer, true);
+        physics->addActor(*actor);
+        return actor;
+    }
+};
+
 struct Vehicle::World {
     Sdk& engine = sdk();
-    PxScene* scene = nullptr;
     PxRigidDynamic* body = nullptr;
     PxVehicleNoDrive* vehicle = nullptr;
     PxBatchQuery* query = nullptr;
-    std::vector<Surface> planes;
-    std::unordered_map<int, Surface> roads;
+    std::array<float, CommandBase + WheelCommand * MaxWheels> command{};
     unsigned count = 0;
     Tire tires[MaxWheels]{};
     float wheelY[MaxWheels]{};
@@ -151,20 +184,12 @@ struct Vehicle::World {
         if (query) query->release();
         if (vehicle) vehicle->free();
         if (body) body->release();
-        roads.clear();
-        planes.clear();
-        if (scene) scene->release();
     }
 
     void createBody(const float* data, const float* shapes, size_t shapeLength);
     void configureWheels(const float* data);
-    Surface addSurface(const PxGeometry& geometry, const PxTransform& pose, unsigned layer) {
-        Surface actor(engine.physics->createRigidStatic(pose));
-        require(actor != nullptr, "Invalid surface pose");
-        attach(*actor, geometry, *engine.ground, layer, true);
-        scene->addActor(*actor);
-        return actor;
-    }
+    void applyCommand();
+    void invalidateContacts(const PxRigidStatic* actor);
 };
 
 void Vehicle::World::createBody(const float* data, const float* p, size_t length) {
@@ -220,7 +245,6 @@ void Vehicle::World::createBody(const float* data, const float* p, size_t length
     body->setMaxAngularVelocity(14.f);
     body->setMaxDepenetrationVelocity(10.f);
     body->setSolverIterationCounts(6, 1);
-    scene->addActor(*body);
 }
 
 void Vehicle::World::configureWheels(const float* data) {
@@ -280,7 +304,14 @@ void Vehicle::World::configureWheels(const float* data) {
 }
 
 Vehicle::Vehicle(const float* data, size_t length, const float* shapes, size_t shapeLength)
-        : world(std::make_unique<World>()) {
+        : Vehicle(std::make_shared<Scene>(), data, length, shapes, shapeLength) {}
+
+Vehicle::Vehicle(Vehicle& owner, const float* data, size_t length, const float* shapes, size_t shapeLength)
+        : Vehicle(owner.scene, data, length, shapes, shapeLength) {}
+
+Vehicle::Vehicle(std::shared_ptr<Scene> shared, const float* data, size_t length, const float* shapes,
+                 size_t shapeLength)
+        : scene(std::move(shared)), world(std::make_unique<World>()) {
     finite(data, length);
     finite(shapes, shapeLength);
     require(length >= ConfigBase && data[0] > 0 && data[1] >= 0 && data[2] >= 0 &&
@@ -290,31 +321,35 @@ Vehicle::Vehicle(const float* data, size_t length, const float* shapes, size_t s
     w.count = static_cast<unsigned>(data[9]);
     require(length == ConfigBase + w.count * WheelConfig, "Wheel count mismatch");
 
-    PxSceneDesc scene(w.engine.physics->getTolerancesScale());
-    scene.gravity = PxVec3(0, -9.81f, 0);
-    scene.bounceThresholdVelocity = 2.f;
-    scene.cpuDispatcher = w.engine.dispatcher;
-    scene.filterShader = simulationFilter;
-    w.scene = w.engine.physics->createScene(scene);
-    require(w.scene, "Could not create scene");
     w.createBody(data, shapes, shapeLength);
+    scene->physics->addActor(*w.body);
     w.configureWheels(data);
     PxBatchQueryDesc batch(w.count, 0, 0);
     batch.queryMemory.userRaycastResultBuffer = w.rays;
     batch.queryMemory.userRaycastTouchBuffer = w.hits;
     batch.queryMemory.raycastTouchBufferSize = w.count;
     batch.preFilterShader = wheelFilter;
-    w.query = w.scene->createBatchQuery(batch);
+    w.query = scene->physics->createBatchQuery(batch);
     require(w.query, "Could not create suspension query");
+    scene->members.push_back(this);
 }
 
-Vehicle::~Vehicle() = default;
+Vehicle::~Vehicle() {
+    auto& members = scene->members;
+    members.erase(std::find(members.begin(), members.end(), this));
+    // Drop cached pointers to the outgoing body's wheel buffers.
+    scene->wheels.clear();
+    scene->wheelResults.clear();
+}
+
 unsigned Vehicle::wheels() const { return world->count; }
+size_t Vehicle::memberCount() const { return scene->members.size(); }
+Vehicle& Vehicle::member(size_t index) { return *scene->members.at(index); }
 
 void Vehicle::addPlane(float height) {
     require(std::isfinite(height), "Invalid plane height");
     auto pose = PxTransformFromPlaneEquation(PxPlane(0, 1, 0, -height));
-    world->planes.push_back(world->addSurface(PxPlaneGeometry(), pose, 0));
+    scene->planes.push_back(scene->addSurface(PxPlaneGeometry(), pose, 0));
 }
 
 RoadMesh::RoadMesh(const float* xyz, size_t floats, const uint32_t* indices, size_t count) {
@@ -349,25 +384,27 @@ int Vehicle::addMesh(const RoadMesh& road, int layer) {
     static std::atomic<uint64_t> nextId{1};
     const auto id = nextId.fetch_add(1, std::memory_order_relaxed);
     require(id <= std::numeric_limits<int>::max(), "Road handles exhausted");
-    world->roads.emplace(int(id), world->addSurface(PxTriangleMeshGeometry(road.mesh),
+    scene->roads.emplace(int(id), scene->addSurface(PxTriangleMeshGeometry(road.mesh),
                                                     PxTransform(PxIdentity), layer));
     return int(id);
 }
 
 bool Vehicle::removeRoad(int handle) {
-    auto& w = *world;
-    auto entry = w.roads.find(handle);
-    if (entry == w.roads.end()) return false;
+    auto entry = scene->roads.find(handle);
+    if (entry == scene->roads.end()) return false;
     // All query results belong to the last completed step. Invalidate the
     // affected contacts before releasing the actor and its exclusive shape.
-    const auto* actor = entry->second.get();
-    for (unsigned i = 0; i < w.count; ++i) {
-        if (w.results[i].tireContactActor == actor) w.results[i] = PxWheelQueryResult();
-        if (w.rays[i].hasBlock && w.rays[i].block.actor == actor) w.rays[i] = PxRaycastQueryResult{};
-        if (w.hits[i].actor == actor) w.hits[i] = PxRaycastHit{};
-    }
-    w.roads.erase(entry);
+    for (auto* car : scene->members) car->world->invalidateContacts(entry->second.get());
+    scene->roads.erase(entry);
     return true;
+}
+
+void Vehicle::World::invalidateContacts(const PxRigidStatic* actor) {
+    for (unsigned i = 0; i < count; ++i) {
+        if (results[i].tireContactActor == actor) results[i] = PxWheelQueryResult();
+        if (rays[i].hasBlock && rays[i].block.actor == actor) rays[i] = PxRaycastQueryResult{};
+        if (hits[i].actor == actor) hits[i] = PxRaycastHit{};
+    }
 }
 
 void Vehicle::reset(float x, float y, float z, float heading) {
@@ -380,37 +417,60 @@ void Vehicle::reset(float x, float y, float z, float heading) {
 }
 
 void Vehicle::step(const float* command) {
-    World& w = *world;
-    finite(command, CommandBase + WheelCommand * w.count);
+    setCommand(command);
+    advance();
+}
+
+void Vehicle::setCommand(const float* command) {
+    const size_t length = CommandBase + WheelCommand * wheels();
+    finite(command, length);
+    std::copy_n(command, length, world->command.begin());
+}
+
+void Vehicle::World::applyCommand() {
     if (command[6] != 0) {
-        w.body->setLinearVelocity(vec(command + 7));
-        w.body->setAngularVelocity(vec(command + 10));
+        body->setLinearVelocity(vec(command.data() + 7));
+        body->setAngularVelocity(vec(command.data() + 10));
     }
-    const PxVec3 force = vec(command);
-    const PxVec3 torque = vec(command + 3);
-    if (!force.isZero()) w.body->addForce(force);
-    if (!torque.isZero()) w.body->addTorque(torque);
-    for (unsigned i = 0; i < w.count; ++i) {
-        const float* c = command + CommandBase + WheelCommand * i;
+    const PxVec3 force = vec(command.data());
+    const PxVec3 torque = vec(command.data() + 3);
+    if (!force.isZero()) body->addForce(force);
+    if (!torque.isZero()) body->addTorque(torque);
+    for (unsigned i = 0; i < count; ++i) {
+        const float* c = command.data() + CommandBase + WheelCommand * i;
         const float angle = std::clamp(c[0], -360.f, 360.f);
-        w.vehicle->setSteerAngle(i, std::fabs(angle) < 1e-5f ? 0.f : (angle / 360.f) * 2.f * PxPi);
-        w.vehicle->setDriveTorque(i, c[1]);
-        w.vehicle->setBrakeTorque(i, c[2]);
-        w.tires[i].longitudinal.stiffness = c[3];
-        w.tires[i].lateral.stiffness = c[4];
-        auto& sim = w.vehicle->mWheelsSimData;
+        vehicle->setSteerAngle(i, std::fabs(angle) < 1e-5f ? 0.f : (angle / 360.f) * 2.f * PxPi);
+        vehicle->setDriveTorque(i, c[1]);
+        vehicle->setBrakeTorque(i, c[2]);
+        tires[i].longitudinal.stiffness = c[3];
+        tires[i].lateral.stiffness = c[4];
+        auto& sim = vehicle->mWheelsSimData;
         auto wheel = sim.getWheelData(i);
         if (wheel.mDampingRate != c[5]) {
             wheel.mDampingRate = c[5];
             sim.setWheelData(i, wheel);
         }
     }
-    PxVehicleWheels* vehicles[] = {w.vehicle};
-    PxVehicleSuspensionRaycasts(w.query, 1, vehicles, w.count, w.rays);
-    PxVehicleWheelQueryResult batch{w.results, w.count};
-    PxVehicleUpdates(Step, w.scene->getGravity(), *w.engine.pairs, 1, vehicles, &batch);
-    w.scene->simulate(Step);
-    w.scene->fetchResults(true);
+}
+
+void Vehicle::advance() {
+    require(scene->members.front() == this, "Only the scene owner can advance physics");
+    const auto count = static_cast<PxU32>(memberCount());
+    scene->wheels.resize(count);
+    scene->wheelResults.resize(count);
+    for (PxU32 i = 0; i < count; ++i) {
+        World& w = *member(i).world;
+        w.applyCommand();
+        scene->wheels[i] = w.vehicle;
+        scene->wheelResults[i] = {w.results, w.count};
+        PxVehicleSuspensionRaycasts(w.query, 1, &scene->wheels[i], w.count, w.rays);
+    }
+    // A single solve lets chassis contacts exchange impulses in the same tick.
+    auto& physics = *scene->physics;
+    PxVehicleUpdates(Step, physics.getGravity(), *scene->engine.pairs, count,
+                     scene->wheels.data(), scene->wheelResults.data());
+    physics.simulate(Step);
+    physics.fetchResults(true);
 }
 
 void Vehicle::snapshot(float* out) const {

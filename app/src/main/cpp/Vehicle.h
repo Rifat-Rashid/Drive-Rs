@@ -29,18 +29,28 @@ private:
 class Vehicle final {
 public:
     Vehicle(const float* config, size_t configLength, const float* shapes, size_t shapeLength);
+    Vehicle(Vehicle& owner, const float* config, size_t configLength, const float* shapes, size_t shapeLength);
     ~Vehicle();
     unsigned wheels() const;
+    size_t memberCount() const;
+    Vehicle& member(size_t index);
     void addPlane(float height);
     int addMesh(const float* xyz, size_t floats, const uint32_t* indices, size_t count, int layer);
     int addMesh(const RoadMesh& road, int layer);
     bool removeRoad(int handle);
     void reset(float x, float y, float z, float headingDegrees);
+    void setCommand(const float* command);
+    void advance();
     void step(const float* command);
     void snapshot(float* state) const;
 
 private:
+    struct Scene;
     struct World;
+    Vehicle(std::shared_ptr<Scene> shared, const float* config, size_t configLength,
+            const float* shapes, size_t shapeLength);
+    // The scene outlives every member's body, wheel constraints and query.
+    std::shared_ptr<Scene> scene;
     std::unique_ptr<World> world;
 };
 

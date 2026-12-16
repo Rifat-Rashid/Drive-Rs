@@ -194,6 +194,119 @@ static void testStreaming(const Values& config, const Values& geometry) {
     std::printf("streaming swaps=512 restY=%.5f lowerPlaneY=%.5f\n", rest, state[1]);
 }
 
+static Values coast(const Values& config) {
+    const auto count = static_cast<unsigned>(config[9]);
+    Values input(CommandBase + count * WheelCommand);
+    for (unsigned i = 0; i < count; ++i) {
+        const auto* wheel = config.data() + ConfigBase + i * WheelConfig;
+        auto* command = input.data() + CommandBase + i * WheelCommand;
+        command[3] = wheel[15];
+        command[4] = wheel[20];
+        command[5] = wheel[10];
+    }
+    return input;
+}
+
+// Free fall removes all tire forces and static surfaces from this measurement.
+// The layer-8 control must pass through without any longitudinal impulse.
+static void testMomentum(Values config, const Values& geometry) {
+    config[1] = 0;
+    for (bool collide : {false, true}) {
+        Values body = collide ? geometry : Values{1, 8, 0, 0, 0, 1.6f, .7f, 3.8f};
+        Vehicle first(config.data(), config.size(), body.data(), body.size());
+        Vehicle second(first, config.data(), config.size(), body.data(), body.size());
+        first.reset(0, 20, 0, 0);
+        second.reset(0, 20, 7.f, 0);
+        Values input = coast(config);
+        Values a(StateBase + first.wheels() * WheelState), b(a.size());
+        second.setCommand(input.data());
+        input[6] = 1;
+        input[9] = 15;
+        for (int i = 0; i < 60; ++i) {
+            first.step(input.data());
+            input[6] = input[9] = 0;
+        }
+        first.snapshot(a.data());
+        second.snapshot(b.data());
+        std::printf("freeFall collide=%d firstVZ=%.5f secondVZ=%.5f firstZ=%.5f secondZ=%.5f\n",
+                    int(collide), a[9], b[9], a[2], b[2]);
+        check(std::fabs(a[9] + b[9] - 15.f) < .01f, "Unbalanced collision impulse");
+        if (collide) check(b[9] > 1 && a[2] < b[2], "Chassis collision produced no impulse");
+        else check(std::fabs(b[9]) < .001f && a[2] > b[2], "Ignored layers collided");
+    }
+}
+
+static void testSharedScene(const Values& config, const Values& geometry) {
+    constexpr float road[] = {-50,0,-50, -50,0,50, 50,0,50, 50,0,50, 50,0,-50, -50,0,-50};
+    RoadMesh tile(road, 18);
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        Vehicle player(config.data(), config.size(), geometry.data(), geometry.size());
+        int layer = player.addMesh(tile, 15);
+        auto traffic = std::make_unique<Vehicle>(player, config.data(), config.size(),
+                                                 geometry.data(), geometry.size());
+        Values input = coast(config);
+        Values idle = coast(config);
+        Values a(StateBase + player.wheels() * WheelState), b(a.size());
+        check(player.memberCount() == 2 && &player.member(1) == traffic.get(), "Missing scene member");
+        bool rejected = false;
+        try { traffic->advance(); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected, "Attached vehicle advanced the scene twice");
+        player.reset(0, 1.5f, 0, 0);
+        traffic->reset(0, 1.5f, 7.f, 0);
+        traffic->setCommand(idle.data());
+        for (int i = 0; i < 300; ++i) player.step(input.data());
+        auto verifyContacts = [&](int expected) {
+            player.snapshot(a.data());
+            traffic->snapshot(b.data());
+            for (unsigned i = 0; i < player.wheels(); ++i) {
+                auto offset = StateBase + i * WheelState + 7;
+                check(a[offset] == expected && b[offset] == expected, "Shared mesh contact lifetime");
+            }
+        };
+        verifyContacts(15);
+        check(player.removeRoad(layer), "Shared mesh unload");
+        verifyContacts(-1);
+        player.addMesh(tile, 15);
+        player.step(input.data());
+        verifyContacts(15);
+
+        // Only the rear car receives the initial velocity. The other car
+        // coasts from rest and can gain speed only through chassis contact.
+        input[6] = 1;
+        input[9] = 15;
+        float peak = 0;
+        for (int i = 0; i < 100; ++i) {
+            player.step(input.data());
+            input[6] = input[9] = 0;
+            player.snapshot(a.data());
+            traffic->snapshot(b.data());
+            if (cycle == 0 && (i == 0 || (i + 1) % 20 == 0)) {
+                std::printf("impact tick=%d z=%.4f,%.4f vz=%.4f,%.4f\n", i + 1, a[2], b[2], a[9], b[9]);
+            }
+            check(a[2] < b[2], "Chassis passed through the traffic car");
+            peak = std::max(peak, b[9]);
+        }
+        check(peak > 1 && b[2] > 7.5f, "No momentum transferred to traffic");
+        std::printf("sharedScene=%d victimPeakSpeed=%.5f attackerZ=%.5f victimZ=%.5f\n",
+                    cycle + 1, peak, a[2], b[2]);
+
+        // Remove a middle member, then advance the remaining car independently.
+        Vehicle next(player, config.data(), config.size(), geometry.data(), geometry.size());
+        next.reset(15, 1.5f, 0, 0);
+        traffic.reset();
+        check(player.memberCount() == 2 && &player.member(1) == &next, "Despawn left stale pointers");
+        next.setCommand(idle.data());
+        player.step(input.data());
+        next.snapshot(b.data());
+        check(std::fabs(b[8] + 0.0981f) < .001f, "Shared scene advanced more than one fixed step");
+        next.reset(15, 1.5f, 0, 0);
+        for (int i = 0; i < 200; ++i) player.step(input.data());
+        next.snapshot(b.data());
+        check(b[StateBase + 7] == 15, "Reloaded car lost shared ground");
+    }
+}
+
 int main(int argc, char**) {
     try {
         // A synthetic four-wheel fixture permits testing a clean checkout.
@@ -211,6 +324,8 @@ int main(int argc, char**) {
         testScene(config, shapes, false);
         testScene(config, shapes, true);
         testStreaming(config, shapes);
+        testMomentum(config, shapes);
+        testSharedScene(config, shapes);
         std::puts("PASS");
         return 0;
     } catch (const std::exception& ex) {

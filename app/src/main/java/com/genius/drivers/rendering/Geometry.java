@@ -43,6 +43,7 @@ final class Geometry implements Disposable {
             } catch (IOException e) { throw new IllegalStateException("Cannot read " + file,e); }
         } else bytes=Gdx.files.internal(file).readBytes();
         ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        if (magic==0x31535244) MeshPacking.expand(data);
         if (data.getInt() != magic) throw new IllegalArgumentException("Bad format in " + file);
         return data;
     }

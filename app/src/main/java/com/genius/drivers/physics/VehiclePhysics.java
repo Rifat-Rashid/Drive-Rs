@@ -1,6 +1,8 @@
 package com.genius.drivers.physics;
 
-/** One native scene, driven by the simulation thread. Close when unloading the scene. */
+import java.util.ArrayList;
+
+/** One chassis in a native scene. Its owner advances all cars together on the simulation thread. */
 public final class VehiclePhysics implements AutoCloseable {
     public static final float STEP = 0.01f;
     static {
@@ -8,16 +10,49 @@ public final class VehiclePhysics implements AutoCloseable {
     }
 
     private final VehicleState state;
+    private final VehiclePhysics owner;
+    private final DriveCommand attachedCommand;
+    private final ArrayList<VehiclePhysics> members;
+    private float[][] inputs, outputs;
     private long handle;
 
     public VehiclePhysics(VehicleConfig config) {
+        this(null, config, null);
+    }
+
+    private VehiclePhysics(VehiclePhysics parent, VehicleConfig config, DriveCommand command) {
+        owner = parent == null ? this : parent;
+        attachedCommand = command;
+        members = parent == null ? new ArrayList<>() : parent.members;
         state = new VehicleState(config.count);
-        handle = create(config.parameters, config.shapes);
+        handle = create(parent == null ? 0 : parent.ownerHandle(), config.parameters, config.shapes);
         if (handle == 0) throw new IllegalStateException("Could not initialize PhysX");
+        members.add(this);
+        owner.resizePackets();
+    }
+
+    /**
+     * Add another dynamic chassis to this scene. Reset it to its spawn pose
+     * and fill its retained command before each owner step. Close to despawn.
+     */
+    public synchronized VehiclePhysics addVehicle(VehicleConfig config, DriveCommand command) {
+        if (command.motorTorque.length != config.count) throw new IllegalArgumentException("Wheel count");
+        return new VehiclePhysics(this, config, command);
+    }
+
+    private void resizePackets() {
+        // Native and Java both append vehicles and preserve order on removal.
+        inputs = new float[members.size()][];
+        outputs = new float[members.size()][];
+        for (int i = 0; i < members.size(); ++i) outputs[i] = members.get(i).state.packet;
+    }
+
+    private void decodeStates() {
+        for (int i = 0; i < members.size(); ++i) members.get(i).state.decode();
     }
 
     public synchronized void addPlane(float y) {
-        addPlane(scene(), y);
+        addPlane(ownerHandle(), y);
     }
 
     /**
@@ -69,26 +104,32 @@ public final class VehiclePhysics implements AutoCloseable {
     public synchronized int addRoad(Road road, int layer) {
         synchronized (road) {
             if (road.mesh == 0) throw new IllegalStateException("Road mesh is closed");
-            return attachMesh(scene(), road.mesh, layer);
+            return attachMesh(ownerHandle(), road.mesh, layer);
         }
     }
 
     /** Unload a chunk and clear its wheel contacts. Stale handles are harmless. */
     public synchronized boolean removeRoad(int roadHandle) {
-        if (!detachMesh(scene(), roadHandle, state.packet)) return false;
-        state.decode();
+        if (!detachMesh(ownerHandle(), roadHandle, outputs)) return false;
+        decodeStates();
         return true;
     }
 
-    public synchronized void reset(float x, float y, float z, float headingDegrees) {
-        resetBody(scene(), x, y, z, headingDegrees, state.packet);
-        state.decode();
+    public void reset(float x, float y, float z, float headingDegrees) {
+        synchronized (owner) {
+            resetBody(bodyHandle(), x, y, z, headingDegrees, state.packet);
+            state.decode();
+        }
     }
 
+    /** Integrate every active chassis once, then refresh all snapshots in place. */
     public synchronized void step(DriveCommand command) {
+        long scene = ownerHandle();
         if (command.motorTorque.length != state.rpm.length) throw new IllegalArgumentException("Wheel count");
-        simulate(scene(), command.encode(), state.packet);
-        state.decode();
+        inputs[0] = command.encode();
+        for (int i = 1; i < members.size(); ++i) inputs[i] = members.get(i).attachedCommand.encode();
+        simulate(scene, inputs, outputs);
+        decodeStates();
     }
 
     /** Read on the simulation thread. Updated in place by step() and reset(). */
@@ -96,23 +137,43 @@ public final class VehiclePhysics implements AutoCloseable {
         return state;
     }
 
-    private long scene() {
-        if (handle == 0) throw new IllegalStateException("Physics scene is closed");
+    private long ownerHandle() {
+        if (owner != this) throw new IllegalStateException("Only the scene owner can perform this operation");
+        return bodyHandle();
+    }
+
+    private long bodyHandle() {
+        if (handle == 0) throw new IllegalStateException("Physics vehicle is closed");
         return handle;
     }
 
-    @Override public synchronized void close() {
-        if (handle != 0) destroy(handle);
+    private void release() {
+        destroy(handle);
         handle = 0;
     }
 
-    private static native long create(float[] parameters, float[] shapes);
+    @Override public void close() {
+        synchronized (owner) {
+            if (handle == 0) return;
+            if (this == owner) {
+                for (int i = members.size() - 1; i >= 0; --i) members.get(i).release();
+                members.clear();
+                inputs = outputs = null;
+            } else {
+                release();
+                members.remove(this);
+                owner.resizePackets();
+            }
+        }
+    }
+
+    private static native long create(long owner, float[] parameters, float[] shapes);
     private static native void addPlane(long handle, float y);
     private static native long cookMesh(float[] xyz, int[] indices);
     private static native void freeMesh(long mesh);
     private static native int attachMesh(long handle, long mesh, int layer);
-    private static native boolean detachMesh(long handle, int roadHandle, float[] state);
+    private static native boolean detachMesh(long handle, int roadHandle, float[][] states);
     private static native void resetBody(long handle, float x, float y, float z, float heading, float[] state);
-    private static native void simulate(long handle, float[] command, float[] state);
+    private static native void simulate(long handle, float[][] commands, float[][] states);
     private static native void destroy(long handle);
 }
