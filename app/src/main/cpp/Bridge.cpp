@@ -32,10 +32,10 @@ std::vector<float> floats(JNIEnv* env, jfloatArray data) {
 }
 
 void writeState(JNIEnv* env, Vehicle& vehicle, jfloatArray out) {
-    const jsize length = StateBase + WheelState * vehicle.wheels();
-    if (!out || env->GetArrayLength(out) != length) throw std::invalid_argument("State size");
-    std::array<float, StateBase + WheelState * MaxWheels> snapshot;
-    vehicle.snapshot(snapshot.data());
+    const jsize capacity = stateCapacity(vehicle.wheels());
+    if (!out || env->GetArrayLength(out) != capacity) throw std::invalid_argument("State size");
+    std::array<float, stateCapacity(MaxWheels)> snapshot;
+    const jsize length = vehicle.snapshot(snapshot.data());
     env->SetFloatArrayRegion(out, 0, length, snapshot.data());
 }
 

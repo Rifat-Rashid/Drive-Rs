@@ -70,10 +70,10 @@ final class DriverState {
         }
         absSteering = Math.abs(steering);
         engine.step(this);
-        float time = absSteering < 0.057f ? car.wheelReturnSpeed : car.steerSpeed;
+        float time = absSteering < 0.05f ? car.wheelReturnSpeed : car.steerSpeed;
         if (drift.recovery > 0) time *= 1.2f;
         if (steerLimit > car.maxSteerAngle && !easy()) time *= 2f;
-        steerFilter.follow(steering, tilt ? 0.057f : time, DT);
+        steerFilter.follow(steering, tilt ? 0.05f : time, DT);
         throttle = throttleFilter.follow(accelerate, car.throttleSpeed, DT);
         brake = brakeFilter.follow(rawBrake, car.throttleSpeed, DT);
     }
@@ -136,7 +136,7 @@ final class DriverState {
                 else if (!easy()) target = 0.75f * base;
             }
         }
-        steerLimit = mix(steerLimit, target, 0.057f);
+        steerLimit = mix(steerLimit, target, STEER_EASE);
         steerAngle = steerFilter.value * steerLimit;
     }
 

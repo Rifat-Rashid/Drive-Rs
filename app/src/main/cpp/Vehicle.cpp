@@ -99,9 +99,80 @@ PxFilterFlags simulationFilter(PxFilterObjectAttributes, PxFilterData a,
                                PxFilterObjectAttributes, PxFilterData b,
                                PxPairFlags& flags, const void*, PxU32) {
     if (!(a.word1 & b.word0) || !(b.word1 & a.word0)) return PxFilterFlag::eSUPPRESS;
-    flags = PxPairFlag::eCONTACT_DEFAULT;
+    flags = PxPairFlag::eCONTACT_DEFAULT | PxPairFlag::eNOTIFY_TOUCH_FOUND |
+            PxPairFlag::eNOTIFY_CONTACT_POINTS | PxPairFlag::ePRE_SOLVER_VELOCITY;
     return PxFilterFlag::eDEFAULT;
 }
+
+struct Impacts {
+    struct Entry {
+        PxU32 layer;
+        float impulse, speed;
+    };
+    std::array<Entry, MaxImpacts> entries{};
+    unsigned count = 0;
+    bool overflow = false;
+
+    void clear() { count = 0; overflow = false; }
+
+    void add(const PxShape& other, float impulse, float speed) {
+        if (count == entries.size()) {
+            overflow = true;
+            return;
+        }
+        entries[count++] = {other.getSimulationFilterData().word2, impulse, speed};
+    }
+};
+
+struct Contacts final : PxSimulationEventCallback {
+    // The SDK stores contactCount as a byte. One scratch array serves every
+    // shape pair during synchronous fetchResults, including multi-point hits.
+    std::array<PxContactPairPoint, std::numeric_limits<PxU8>::max()> points;
+
+    static PxVec3 velocity(const PxRigidActor& actor) {
+        const auto* dynamic = actor.is<PxRigidDynamic>();
+        return dynamic ? dynamic->getLinearVelocity() : PxVec3(0.f);
+    }
+
+    static float relativeSpeed(const PxContactPairHeader& header) {
+        // Discrete simulation supplies a single velocity set per actor pair.
+        if (header.extraDataStream && header.extraDataStreamSize) {
+            PxContactPairExtraDataIterator it(header.extraDataStream, header.extraDataStreamSize);
+            if (it.nextItemSet() && it.preSolverVelocity) {
+                const auto* v = it.preSolverVelocity->linearVelocity;
+                return (v[0] - v[1]).magnitude();
+            }
+        }
+        // Contact callbacks run before the simulation results are swapped in.
+        return (velocity(*header.actors[0]) - velocity(*header.actors[1])).magnitude();
+    }
+
+    void onContact(const PxContactPairHeader& header, const PxContactPair* pairs, PxU32 count) override {
+        if (header.flags & (PxContactPairHeaderFlag::eREMOVED_ACTOR_0 |
+                            PxContactPairHeaderFlag::eREMOVED_ACTOR_1)) return;
+        auto* first = static_cast<Impacts*>(header.actors[0]->userData);
+        auto* second = static_cast<Impacts*>(header.actors[1]->userData);
+        const float speed = relativeSpeed(header);
+        for (PxU32 i = 0; i < count; ++i) {
+            const auto& pair = pairs[i];
+            if (!(pair.events & PxPairFlag::eNOTIFY_TOUCH_FOUND) ||
+                (pair.flags & (PxContactPairFlag::eREMOVED_SHAPE_0 | PxContactPairFlag::eREMOVED_SHAPE_1)))
+                continue;
+            const PxU32 n = pair.extractContacts(points.data(), points.size());
+            PxVec3 total(0.f);
+            for (PxU32 j = 0; j < n; ++j) total += points[j].impulse;
+            const float impulse = total.magnitude();
+            if (first) first->add(*pair.shapes[1], impulse, speed);
+            if (second) second->add(*pair.shapes[0], impulse, speed);
+        }
+    }
+
+    void onConstraintBreak(PxConstraintInfo*, PxU32) override {}
+    void onWake(PxActor**, PxU32) override {}
+    void onSleep(PxActor**, PxU32) override {}
+    void onTrigger(PxTriggerPair*, PxU32) override {}
+    void onAdvance(const PxRigidBody* const*, const PxTransform*, PxU32) override {}
+};
 
 PxQueryHitType::Enum wheelFilter(PxFilterData, PxFilterData object,
                                  const void*, PxU32, PxHitFlags&) {
@@ -135,6 +206,7 @@ using Surface = std::unique_ptr<PxRigidStatic, Release>;
 
 struct Vehicle::Scene {
     Sdk& engine = sdk();
+    Contacts contacts;
     PxScene* physics;
     std::vector<Surface> planes;
     std::unordered_map<int, Surface> roads;
@@ -148,6 +220,7 @@ struct Vehicle::Scene {
         desc.bounceThresholdVelocity = 2.f;
         desc.cpuDispatcher = engine.dispatcher;
         desc.filterShader = simulationFilter;
+        desc.simulationEventCallback = &contacts;
         physics = engine.physics->createScene(desc);
         require(physics, "Could not create scene");
     }
@@ -169,6 +242,7 @@ struct Vehicle::Scene {
 
 struct Vehicle::World {
     Sdk& engine = sdk();
+    Impacts impacts;
     PxRigidDynamic* body = nullptr;
     PxVehicleNoDrive* vehicle = nullptr;
     PxBatchQuery* query = nullptr;
@@ -197,6 +271,7 @@ void Vehicle::World::createBody(const float* data, const float* p, size_t length
     const float* end = p + length;
     body = engine.physics->createRigidDynamic(PxTransform(PxIdentity));
     require(body, "Cannot create rigid body");
+    body->userData = &impacts;
     while (p < end) {
         require(end - p >= 3 && p[1] >= 0 && p[1] < 32, "Invalid collider header");
         const float type = p[0];
@@ -411,6 +486,7 @@ void Vehicle::reset(float x, float y, float z, float heading) {
     const PxTransform pose(PxVec3(x, y, z), PxQuat(heading * (PxPi / 180.f), PxVec3(0, 1, 0)));
     require(pose.isValid(), "Invalid reset pose");
     world->vehicle->setToRestState();
+    world->impacts.clear();
     world->body->setGlobalPose(pose);
     world->body->wakeUp();
     std::fill_n(world->results, wheels(), PxWheelQueryResult());
@@ -460,6 +536,7 @@ void Vehicle::advance() {
     scene->wheelResults.resize(count);
     for (PxU32 i = 0; i < count; ++i) {
         World& w = *member(i).world;
+        w.impacts.clear();
         w.applyCommand();
         scene->wheels[i] = w.vehicle;
         scene->wheelResults[i] = {w.results, w.count};
@@ -473,7 +550,7 @@ void Vehicle::advance() {
     physics.fetchResults(true);
 }
 
-void Vehicle::snapshot(float* out) const {
+unsigned Vehicle::snapshot(float* out) const {
     const World& w = *world;
     const PxTransform pose = w.body->getGlobalPose();
     write(out, pose.p);
@@ -500,6 +577,16 @@ void Vehicle::snapshot(float* out) const {
         write(hit + 14, r.tireLongitudinalDir);
         write(hit + 17, r.tireLateralDir);
     }
+    unsigned p = impactOffset(w.count);
+    out[p++] = float(w.impacts.count);
+    out[p++] = w.impacts.overflow ? 1.f : 0.f;
+    for (unsigned i = 0; i < w.impacts.count; ++i) {
+        const auto& impact = w.impacts.entries[i];
+        out[p++] = float(impact.layer);
+        out[p++] = impact.impulse;
+        out[p++] = impact.speed;
+    }
+    return p;
 }
 
 } // namespace drive

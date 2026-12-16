@@ -5,6 +5,12 @@ in vec3 normal;
 in vec3 ray;
 in vec4 tint;
 uniform sampler2D u_tex;
+uniform highp samplerCube u_environment;
+uniform vec3 u_eye;
+uniform vec2 u_origin;
+uniform vec4 u_scale;
+uniform sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
+uniform bool u_garage;
 uniform int u_mode;
 uniform int u_paint;
 uniform vec3 u_base;
@@ -21,15 +27,41 @@ uniform float u_brake;
 uniform vec3 u_body;
 uniform vec3 u_front;
 out vec4 result;
+vec3 terrain(vec2 world) {
+    vec2 uv = (world-u_origin)*.001 + vec2(0.,1.);
+    vec4 w = texture(u_weights, (uv*511.+.5)/512.);
+    // Stable top pair after bilinear mask filtering. Later channels win ties.
+    int a = w.g>=w.r ? 1 : 0;
+    int b = 1-a;
+    for (int i=2; i<4; i++) {
+        if (w[i]>=w[a]) { b=a; a=i; }
+        else if (w[i]>=w[b]) b=i;
+    }
+    vec4 pair = vec4(0.);
+    pair[a] = w[a];
+    pair[b] = w[b];
+    pair /= max(w[a]+w[b],.001);
+    return texture(u_ground0,world*u_scale.x).rgb * pair.x
+         + texture(u_ground1,world*u_scale.y).rgb * pair.y
+         + texture(u_ground2,world*u_scale.z).rgb * pair.z
+         + texture(u_ground3,world*u_scale.w).rgb * pair.w;
+}
+
 void main() {
-    vec4 sampleColor = texture(u_tex, tex);
-    vec4 albedo = sampleColor * tint;
+    bool ground = (u_mode & 32)!=0;
+    vec4 sampleColor = ground ? vec4(terrain((u_eye-ray).xz),1.) : texture(u_tex,tex);
+    vec4 albedo = ground ? sampleColor : sampleColor * tint;
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
     vec3 n = normalize(normal);
     vec3 v = normalize(ray);
-    vec3 sun = normalize(vec3(0.48,0.82,0.32));
-    float direct = max(0., dot(n,sun));
-    vec3 lit = albedo.rgb * (vec3(.47,.5,.56) + max(0.,n.y)*.14 + vec3(.50,.465,.41)*direct);
+    vec3 sun = normalize(vec3(0.,.9135,-.4067));
+    float direct = max(0.,dot(n,sun));
+    vec3 skyLight = u_garage ? vec3(.707547) : vec3(.212,.227,.259);
+    vec3 ambient = mix(vec3(.114,.125,.133),n.y>0. ? skyLight : vec3(.047,.043,.035),abs(n.y));
+    vec3 light = ambient * (u_garage ? 1. : .77)
+        + (u_garage ? vec3(1.,.95686,.83922) : vec3(.764706)) * 1.23 * direct;
+    vec3 lit = displayRGB(linearRGB(albedo.rgb) * light);
+    vec3 diffuse = linearRGB(albedo.rgb);
     bool painted = (u_mode & 4)!=0 && u_paint!=0;
     float gloss = 1.;
     if (painted) {
@@ -40,22 +72,27 @@ void main() {
             base = base * mix(linearRGB(u_outer),linearRGB(u_inner),t) + vec3(t*.2*u_finish.w);
             gloss = mix(u_finish.y,u_finish.x,t);
         }
-        lit = displayRGB(base * (vec3(.47,.5,.56) + max(0.,n.y)*.14 + vec3(.50,.465,.41)*direct));
+        diffuse = base;
+        lit = displayRGB(base * light);
     }
     float alpha = 1.;
     if ((u_mode & 6) != 0) {
-        float edge = pow(1. - clamp(dot(n,v),0.,1.), 3.);
-        float vertical = smoothstep(-.15,.48, reflect(-v,n).y);
-        vec3 sky = mix(vec3(.13,.16,.18), vec3(.64,.78,.90), vertical);
-        float glint = pow(max(0.,dot(n,normalize(v+sun))),96.);
+        float edge = pow(1.-clamp(dot(n,v),0.,1.),4.);
+        float roughness = 1.-gloss;
+        float lod = roughness * (1.7-.7*roughness)*6.;
+        vec3 env = textureLod(u_environment,reflect(-v,n),lod).rgb * (u_garage ? 1. : .787);
         if ((u_mode & 2) != 0) {
-            lit = mix(vec3(.04,.065,.08), sky, .28+.47*edge);
-            alpha = .78;
+            lit = mix(vec3(.04,.065,.08),displayRGB(env),.28+.47*edge);
+            alpha = (u_mode & 16)!=0 && u_garage ? .27843 : .78;
         } else {
-            if (painted) sky *= mix(vec3(1.),u_base,u_finish.z);
-            lit = mix(lit,sky,gloss*(.07+.32*edge));
+            float metal = painted ? u_finish.z : 0.;
+            float k = .96 * (1.-metal);
+            vec3 f0 = mix(vec3(.04),diffuse,metal);
+            float grazing = clamp(1.+gloss-k,0.,1.);
+            vec3 indirect = env * mix(f0,vec3(grazing),edge);
+            float glint = pow(max(0.,dot(n,normalize(v+sun))),96.);
+            lit = displayRGB(diffuse * light * k + indirect + f0 * glint);
         }
-        lit += vec3(1.,.95,.78)*glint;
     }
     if ((u_mode & 8) != 0) lit += vec3(.78,.06,.02)*u_brake;
     if ((u_mode & 16) != 0) {
@@ -65,6 +102,6 @@ void main() {
         float shade = smoothstep(.45,1.4,max(abs(across),abs(along)*.49));
         if (abs(offset.y)<1.2) lit *= .44+.56*shade;
     }
-    float haze = smoothstep(76.,575.,length(ray));
-    result = vec4(mix(lit,vec3(.77,.84,.89),haze),alpha);
+    float haze = u_garage ? clamp((length(ray)-96.)/288.,0.,1.) : smoothstep(76.,575.,length(ray));
+    result = vec4(mix(lit,u_garage ? vec3(.5) : vec3(.77,.84,.89),haze),alpha);
 }

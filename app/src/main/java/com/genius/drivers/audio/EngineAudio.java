@@ -17,14 +17,47 @@ public final class EngineAudio implements Disposable {
     private final EngineMixer mixer;
     private final Thread worker;
     private boolean paused, ready, closed;
+    private boolean fixed, skidding, dirt, nextDirt, water;
+    private float accelerator;
 
     public EngineAudio(String id) {
         FileHandle root = Gdx.files.internal("local/audio");
         JsonValue data = new JsonReader().parse(root.child("engines.json"));
-        mixer = new EngineMixer(root, data, id, new Random());
+        JsonValue effects = new JsonReader().parse(root.child("effects.json"));
+        mixer = new EngineMixer(root, data, id, new Random(), effects);
         worker = new Thread(this::play, "Engine audio");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    public synchronized void reset() {
+        fixed = skidding = dirt = nextDirt = water = false;
+        accelerator = 0;
+        mixer.resetEffects();
+    }
+
+    /** Player contact entry. Supply the other collider layer, impulse in N s, speed in m/s. */
+    public synchronized void impact(int layer, float impulse, float speed) {
+        if (!paused && !closed) mixer.impact(layer, impulse, speed, System.nanoTime());
+    }
+
+    /** Called after the controller's fixed step. Tire classification uses its preceding hit. */
+    public synchronized void step(SuperDriftController driver, SurfaceSystem surfaces, float rawThrottle) {
+        fixed = true;
+        accelerator = rawThrottle;
+        dirt = nextDirt;
+        skidding = surfaces.skidLevel() >= .15f;
+        int soft = 0;
+        water = false;
+        for (int i = 0; i < mixer.wheels; ++i) {
+            Surface hit = surfaces.contact(i);
+            if (hit == null) continue;
+            if (hit.water) water = true;
+            if (hit.offRoad && (mixer.awd || i == mixer.rearLeft || i == mixer.rearRight)) ++soft;
+        }
+        nextDirt = mixer.isOffRoad(soft);
+        mixer.exhaust(SuperDriftController.FIXED_SECONDS, driver.currentHorsepowerOutput(),
+                driver.rpmScale(), driver.throttle(), driver.gear());
     }
 
     public void update(SuperDriftController driver, float delta) {
@@ -33,16 +66,17 @@ public final class EngineAudio implements Disposable {
 
     public synchronized void update(SuperDriftController driver, float delta, SurfaceSystem surfaces) {
         if (paused || closed || delta <= 0) return;
-        float skid = 0;
-        boolean dirt = false, water = false;
-        if (surfaces != null) {
-            skid = surfaces.skidLevel();
+        float skid = surfaces == null ? 0 : surfaces.skidLevel();
+        if (!fixed && surfaces != null) {
             Surface left = surfaces.contact(mixer.rearLeft), right = surfaces.contact(mixer.rearRight);
             dirt = left != null && left.offRoad && right != null && right.offRoad;
             water = (left != null && left.water) || (right != null && right.water);
         }
         mixer.update(driver.rpmScale(), driver.throttle(), driver.brake(), driver.mph(),
-                driver.gear() == -1, skid, dirt, driver.groundedWheels() == 0, water);
+                driver.gear() == -1, skid, dirt, driver.groundedWheels() == 0, water,
+                fixed ? skidding : skid >= .15f);
+        mixer.turbo(driver.turboRpmScale(), driver.turboPressure(), driver.turboTimeAtMaxPressure(),
+                fixed ? accelerator : driver.throttle());
         if (!ready) {
             ready = true;
             notifyAll();

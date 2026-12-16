@@ -2,6 +2,7 @@ package com.genius.drivers.simulation;
 
 final class DrivingMath {
     static final float DT = 0.01f;
+    static final float STEER_EASE = 0.05f;
     static final float DEG = 57.2957802f;
     static final float RAD = 0.0174532924f;
     static final float MPH_SCALE = 1.4f;

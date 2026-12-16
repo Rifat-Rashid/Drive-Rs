@@ -11,7 +11,7 @@ public final class MainActivity extends AndroidApplication {
         AndroidApplicationConfiguration configuration = new AndroidApplicationConfiguration();
         configuration.useGL30 = true;
         configuration.useImmersiveMode = true;
-        configuration.useAccelerometer = false;
+        configuration.useAccelerometer = true;
         configuration.useCompass = false;
         configuration.useGyroscope = false;
         configuration.useWakelock = false;

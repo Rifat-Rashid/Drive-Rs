@@ -16,7 +16,7 @@ final class Powertrain {
     private Action action = Action.NEUTRAL;
     private float horsepowerOutput;
     private int cooldown;
-    private float turboRpm, turboPressure, turboRatio, turboHorsepower, turboTorque;
+    private float turboRpm, turboPressure, turboRatio, turboHorsepower, turboTorque, timeAtMaxPressure;
     int gear;
     float rpm, rpmScale, engineRpm, changingMillis, bounce;
     float power, torque, forwardSpeed;
@@ -63,6 +63,10 @@ final class Powertrain {
         return turboPressure;
     }
 
+    float turboRpmScale() { return turboRatio; }
+    float turboTimeAtMaxPressure() { return timeAtMaxPressure; }
+    float currentHorsepowerOutput() { return horsepowerOutput; }
+
     private void updateTurbo(float throttle, float hp, float nm) {
         turboRpm = Math.min(turbo.maxRPM, (turboRpm + rpm * turbo.speed * throttle)
                 * (1f - DT * turbo.friction));
@@ -71,6 +75,7 @@ final class Powertrain {
         pressure *= loss;
         if (throttle < 0.5f) pressure *= loss;
         turboPressure = Math.min(pressure, turbo.maxPressure);
+        timeAtMaxPressure = turboPressure > 0.9f ? timeAtMaxPressure + DT : 0f;
         turboRatio = turboRpm / turbo.maxRPM;
         float k = 1f;
         if (upgrade != null) {

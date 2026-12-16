@@ -12,6 +12,11 @@ constexpr unsigned MaxWheels = 20;
 constexpr unsigned ConfigBase = 12, WheelConfig = 21;
 constexpr unsigned CommandBase = 13, WheelCommand = 6;
 constexpr unsigned StateBase = 13, WheelState = 20;
+constexpr unsigned MaxImpacts = 32, ImpactHeader = 2, ImpactFields = 3;
+constexpr unsigned impactOffset(unsigned count) { return StateBase + WheelState * count; }
+constexpr unsigned stateCapacity(unsigned count) {
+    return impactOffset(count) + ImpactHeader + MaxImpacts * ImpactFields;
+}
 
 // A cooked mesh retains one SDK reference. Each attached shape takes another.
 class RoadMesh final {
@@ -42,7 +47,8 @@ public:
     void setCommand(const float* command);
     void advance();
     void step(const float* command);
-    void snapshot(float* state) const;
+    // Reserve stateCapacity(wheels()) floats. Only the returned prefix is valid.
+    unsigned snapshot(float* state) const;
 
 private:
     struct Scene;

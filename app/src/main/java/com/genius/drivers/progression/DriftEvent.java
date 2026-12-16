@@ -4,28 +4,32 @@ import com.badlogic.gdx.Preferences;
 import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.physics.VehicleState;
 
-/** Single forward, one-lap drift event. All distances are world metres. */
+/** Forward solo courses. Drift zones and timed laps share route, start and goal handling. */
 public final class DriftEvent {
     private enum Phase { FREE, RUNNING, FINISHED }
 
     private final PlayerProgress player;
-    private final String name;
+    private final String name, savePrefix;
+    private final boolean timed;
     private final float[][] route;
     private final int first, finish, xp;
     private final int[] points, reward;
     private final float range, maxDistance, mapOffset, mapHeight;
     private final float loadRange, metres, flagOffset, flagSpacing;
-    private final float[] goalCenter, goalSize;
+    private final float[] goalCenter, goalSize, mapPosition;
     private final float forwardX, forwardY, forwardZ, rightX, rightZ;
     private Phase phase = Phase.FREE;
     private String vehicle;
     private boolean driftCar, checkpoint, reverse, enteredGoal;
     private int current, recovery = -1, plays;
-    private float score, offCourse, record, cooldownUntil;
+    private float score, offCourse, record, cooldownUntil, reversing, warning;
+    private double elapsed;
 
-    DriftEvent(PlayerProgress player, JsonValue settings, Preferences save) {
+    DriftEvent(PlayerProgress player, JsonValue settings, Preferences save, boolean timed) {
         this.player = player;
+        this.timed = timed;
         name = settings.getString("name");
+        savePrefix = timed ? "tour." + name + "." : "driftEvent.";
         JsonValue data = settings.require("route");
         route = new float[data.size][];
         for (int i = 0; i < route.length; i++) {
@@ -40,20 +44,26 @@ public final class DriftEvent {
         maxDistance = settings.getFloat("maxSplineDist");
         mapOffset = settings.getFloat("raceTeleportOffset");
         mapHeight = settings.getFloat("raceTeleportOffsetY");
-        flagOffset = settings.getFloat("driftFlagOffset");
-        flagSpacing = settings.getFloat("driftFlagSpacing");
+        flagOffset = timed ? 2 * settings.getFloat("checkpointOffset") : settings.getFloat("driftFlagOffset");
+        flagSpacing = settings.getFloat(timed ? "checkpointSpacing" : "driftFlagSpacing");
         xp = settings.getInt("xp");
-        points = settings.require("points").asIntArray();
+        points = settings.require(timed ? "time" : "points").asIntArray();
         reward = settings.require("reward").asIntArray();
         goalCenter = settings.require("goalCenter").asFloatArray();
         goalSize = settings.require("goalSize").asFloatArray();
-        if (first < 1 || first >= finish || finish + 1 >= route.length || route.length < 8
+        if (first < 0 || first >= finish || finish >= route.length || route.length < 8
                 || points.length != 3 || reward.length != 3 || goalSize.length != 3 || goalCenter.length != 3
-                || points[0] <= points[1] || points[1] <= points[2] || !(maxDistance > 0 && range > 0)) {
-            throw new IllegalArgumentException("Invalid drift course");
+                || (timed ? points[0] >= points[1] || points[1] >= points[2]
+                          : points[0] <= points[1] || points[1] <= points[2])
+                || !(maxDistance > 0 && range > 0 && flagSpacing > 0)) {
+            throw new IllegalArgumentException("Invalid course");
         }
-        // Goal is lowered by half a metre, then oriented toward the next waypoint.
-        float dx = x(finish+1) - finishX(), dy = y(finish+1) - finishY() + .5f, dz = z(finish+1) - finishZ();
+        mapPosition = settings.has("mapPosition") ? settings.require("mapPosition").asFloatArray() : route[first];
+        if (mapPosition.length != 3) throw new IllegalArgumentException("Invalid map position");
+        // The last waypoint faces along the incoming segment. Other goals face the following waypoint.
+        boolean last = finish + 1 == route.length;
+        int a = last ? finish - 1 : finish, b = a + 1;
+        float dx = x(b) - x(a), dy = y(b) - y(a) + (last ? 0 : .5f), dz = z(b) - z(a);
         float horizontal = (float)Math.sqrt(dx*dx + dz*dz);
         float length = (float)Math.sqrt(dx*dx + dy*dy + dz*dz);
         if (!(horizontal > 0)) throw new IllegalArgumentException("Invalid goal direction");
@@ -62,17 +72,19 @@ public final class DriftEvent {
         forwardZ = dz / length;
         rightX = dz / horizontal;
         rightZ = -dx / horizontal;
+        record = timed ? 600f : 0;
         if (save != null) {
-            record = save.getFloat("driftEvent.record", 0);
-            plays = save.getInteger("driftEvent.plays", 0);
-            cooldownUntil = save.getFloat("driftEvent.cooldown", 0);
+            record = save.getFloat(savePrefix + "record", record);
+            if (timed && record == 0) record = 600f;
+            plays = save.getInteger(savePrefix + "plays", 0);
+            cooldownUntil = save.getFloat(savePrefix + "cooldown", 0);
         }
     }
 
     void save(Preferences target) {
-        target.putFloat("driftEvent.record", record)
-                .putInteger("driftEvent.plays", plays)
-                .putFloat("driftEvent.cooldown", cooldownUntil);
+        target.putFloat(savePrefix + "record", record)
+                .putInteger(savePrefix + "plays", plays)
+                .putFloat(savePrefix + "cooldown", cooldownUntil);
     }
 
     void onDrive(String id, boolean eligible) {
@@ -84,7 +96,8 @@ public final class DriftEvent {
     public float cooldownSeconds() { return Math.max(0, cooldownUntil - player.epochSeconds()); }
 
     public boolean mapAvailable() {
-        return phase == Phase.FREE && cooldownSeconds() < 1 && !player.lowFuel();
+        return phase == Phase.FREE && !player.event().active() && !player.event().finished()
+                && cooldownSeconds() < 1 && !player.lowFuel();
     }
 
     private float distanceSquared(VehicleState state, int i) {
@@ -93,19 +106,22 @@ public final class DriftEvent {
     }
 
     public boolean nearby(VehicleState state) {
-        if (!mapAvailable() || distanceSquared(state, first) >= range * range) return false;
+        float dx = state.x - mapX(), dy = state.y - mapPosition[1], dz = state.z - mapZ();
+        float distance = timed ? dx*dx + dy*dy + dz*dz : distanceSquared(state, first);
+        if (!mapAvailable() || distance >= range * range) return false;
         float speed = (float)Math.sqrt(state.vx*state.vx + state.vy*state.vy + state.vz*state.vz);
         return speed * 2.23694f < range;
     }
 
     public boolean startable(VehicleState state) {
-        return driftCar && player.tickets() > 0 && nearby(state);
+        return eligibleCar() && player.tickets() >= ticketCost() && nearby(state);
     }
 
     public boolean start(VehicleState state) {
-        if (!startable(state)) return false;
+        if (player.event() != this || !startable(state)) return false;
         phase = Phase.RUNNING;
-        score = offCourse = 0;
+        score = offCourse = reversing = warning = 0;
+        elapsed = 0;
         checkpoint = reverse = enteredGoal = false;
         recovery = -1;
         current = first;
@@ -115,14 +131,17 @@ public final class DriftEvent {
     /** Positions returned here are road x, y, z and heading in degrees. Add chassis clearance separately. */
     public boolean mapSpawn(float[] out) {
         if (!mapAvailable()) return false;
-        int index = first - 1;
+        int index = Math.max(0, first - 1);
         pose(out, index, mapHeight, index == 0 ? -mapOffset : mapOffset);
         return true;
     }
 
     public void spawn(float[] out) {
-        // Approximate the initial two metres of the curved path by its first chord.
-        pose(out, first, 0, 2);
+        // Approximate the first metre of the curved path with the first chord.
+        pose(out, first, 0, 1);
+        double heading = Math.toRadians(out[3]);
+        out[0] += 2 * (float)Math.cos(heading);
+        out[2] -= 2 * (float)Math.sin(heading);
     }
 
     private void pose(float[] out, int at, float height, float offset) {
@@ -141,7 +160,7 @@ public final class DriftEvent {
         current = recovery;
         recovery = -1;
         reverse = false;
-        offCourse = 0;
+        offCourse = reversing = warning = 0;
         pose(out, current, 2, 0);
         return true;
     }
@@ -175,15 +194,16 @@ public final class DriftEvent {
 
     void step(VehicleState state, float earned, float seconds) {
         if (!active() || needsRecovery()) return;
-        score += earned;
+        if (timed) elapsed += seconds;
+        else score += earned;
         // The physics trigger tests the checkpoint state from before this frame's route update.
         boolean atGoal = inGoal(state);
         if (atGoal && !enteredGoal && checkpoint) {
             phase = Phase.FINISHED;
-            record = Math.max(record, score);
+            record = timed ? Math.min(record, elapsed()) : Math.max(record, score);
             plays++;
             cooldownUntil = player.epochSeconds() + 900f;
-            player.completeDrift();
+            player.completeEvent(this);
             return;
         }
         enteredGoal = atGoal;
@@ -195,19 +215,54 @@ public final class DriftEvent {
             reverse = nearest < current;
             current = nearest;
         }
+        if (timed) {
+            updateTour(state, seconds, distance);
+            return;
+        }
         if (distance > maxDistance * maxDistance || reverse) offCourse += seconds;
         else offCourse = 0;
         if (offCourse > 1 || state.y < y(current) - 24) recovery = closest(state, true);
     }
 
+    private void updateTour(VehicleState state, float seconds, float distanceSquared) {
+        if (!checkpoint && current > 2 * (route.length / 3)) {
+            recovery = finish / 2;
+            checkpoint = true;
+            return;
+        }
+        if (state.y < y(current) - 24) {
+            recovery = closest(state, true);
+            return;
+        }
+        if (current < route.length - 1) {
+            float dx = x(current+1)-x(current), dy = y(current+1)-y(current), dz = z(current+1)-z(current);
+            float speed = (float)Math.sqrt(state.vx*state.vx + state.vy*state.vy + state.vz*state.vz);
+            float length = (float)Math.sqrt(dx*dx + dy*dy + dz*dz);
+            float dot = speed > 0 && length > 0
+                    ? (dx*state.vx + dy*state.vy + dz*state.vz) / (length * speed) : 0;
+            if (speed * 2.23694f >= 5 && dot < -.33f) reversing += seconds;
+            else if (dot > 0) reversing = 0;
+        } else reversing = 0;
+        if (distanceSquared > maxDistance * maxDistance) offCourse += seconds;
+        else offCourse = 0;
+        if (reversing == 0 && offCourse < 1) warning = 0;
+        if (warning <= 0) {
+            if (elapsed >= 5 && (offCourse > 1 || reversing > 1)) warning = 3;
+        } else if ((warning -= seconds) <= 0) {
+            warning = 0;
+            recovery = closest(state, true);
+        }
+    }
+
     private int tier() {
+        if (timed) return elapsed() <= points[0] ? 0 : elapsed() <= points[1] ? 1 : elapsed() <= points[2] ? 2 : 3;
         return score >= points[0] ? 0 : score >= points[1] ? 1 : score >= points[2] ? 2 : 3;
     }
 
     public int creditsWon() {
         if (!finished()) return 0;
         int tier = tier();
-        return tier < 3 ? reward[tier] : 500;
+        return tier < 3 ? reward[tier] : timed ? 0 : 500;
     }
 
     public int xpWon() {
@@ -222,10 +277,21 @@ public final class DriftEvent {
         phase = Phase.FREE;
         recovery = -1;
         checkpoint = false;
-        score = 0;
+        score = warning = 0;
+        elapsed = 0;
     }
 
-    public boolean eligibleCar() { return driftCar; }
+    public boolean eligibleCar() { return vehicle != null && !vehicle.isEmpty() && (timed || driftCar); }
+    public boolean timed() { return timed; }
+    public float elapsed() { return (float)elapsed; }
+    public int targetSeconds(int medal) { return timed ? points[medal] : 0; }
+    public int ticketCost() { return timed ? 0 : 1; }
+    public int lap() { return active() || finished() ? 1 : 0; }
+    public int laps() { return 1; }
+    public int medal() { return finished() ? tier() : 3; }
+    public float recoverySeconds() { return warning; }
+    public float mapX() { return mapPosition[0]; }
+    public float mapZ() { return mapPosition[2]; }
     public boolean active() { return phase == Phase.RUNNING; }
     public boolean finished() { return phase == Phase.FINISHED; }
     public boolean needsRecovery() { return active() && recovery >= 0; }

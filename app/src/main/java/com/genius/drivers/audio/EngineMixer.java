@@ -11,7 +11,7 @@ import java.util.Random;
 /** A four-channel engine with independent idle and tire loops. All source samples are mono. */
 final class EngineMixer {
     static final int RATE = 44100;
-    private static final class Loop {
+    static final class Loop {
         private final short[] pcm;
         private final float step;
         private double position;
@@ -30,6 +30,11 @@ final class EngineMixer {
             }
         }
 
+        Loop(Loop source) {
+            pcm = source.pcm;
+            step = source.step;
+        }
+
         void target(float speed, float gain, float alpha) {
             pitch = speed;
             volume += alpha * (gain - volume);
@@ -41,17 +46,49 @@ final class EngineMixer {
             position = 0;
         }
 
+        void trigger(float speed, float gain) {
+            position = 0;
+            target(speed, gain, 1);
+        }
+
         void add(float[] output) {
+            add(output, true);
+        }
+
+        void add(float[] output, boolean repeat) {
             if (!active) return;
             double phase = position, increment = pitch * step;
             for (int i = 0; i < output.length; i++) {
-                int a = (int) phase, b = a + 1 == pcm.length ? 0 : a + 1;
+                int a = (int) phase, b = a + 1 == pcm.length ? (repeat ? 0 : a) : a + 1;
                 float value = pcm[a] + (pcm[b] - pcm[a]) * (float) (phase - a);
                 output[i] += value * volume;
                 phase += increment;
-                if (phase >= pcm.length) phase -= pcm.length;
+                if (phase >= pcm.length) {
+                    if (!repeat) {
+                        stop();
+                        return;
+                    }
+                    phase %= pcm.length;
+                }
             }
             position = phase;
+        }
+    }
+
+    /** One decoded buffer per distinct clip. Repeated indices preserve selection probabilities. */
+    private static final class Group {
+        final Loop[] clips;
+        final int[] choices;
+
+        Group(FileHandle root, JsonValue data) {
+            JsonValue audio = data.require("clips");
+            clips = new Loop[audio.size];
+            for (int i = 0; i < clips.length; ++i) clips[i] = new Loop(root, audio.get(i), null);
+            choices = data.require("choices").asIntArray();
+        }
+
+        Loop choose(Random random) {
+            return new Loop(clips[choices[random.nextInt(choices.length)]]);
         }
     }
 
@@ -62,8 +99,25 @@ final class EngineMixer {
     private final boolean ease;
     final int rearLeft, rearRight;
     private float pitch, skidVolume;
+    final boolean awd;
+    final int wheels;
+    private final Loop compressor, valve;
+    private final Random random;
+    private final Exhaust exhaust;
+    private final Group pops, impacts;
+    private long lastImpact;
+    private boolean hasImpact;
+    private final float popPitch, globalPitch;
+    private final Loop[] voices;
+    private final float turboVolume, valveVolume, rpmThreshold, valveDelay;
+    private int valveRecovery;
 
     EngineMixer(FileHandle root, JsonValue audio, String id, Random random) {
+        this(root, audio, id, random, null);
+    }
+
+    EngineMixer(FileHandle root, JsonValue audio, String id, Random random, JsonValue effects) {
+        this.random = random;
         if (audio.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Engine audio version");
         JsonValue car = audio.require("vehicles").require(id);
         highOn = new Loop(root, car.require("highAccelClip"), random);
@@ -92,11 +146,104 @@ final class EngineMixer {
         ease = car.getBoolean("easeSound");
         pitch = car.getFloat("pitch");
         skidVolume = car.getFloat("currentVolume");
+        if (effects != null && effects.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Audio effects version");
+        JsonValue fx = effects == null ? null : effects.require("vehicles").require(id);
+        wheels = fx == null ? 4 : fx.getInt("wheels");
+        awd = fx != null && fx.getBoolean("awd");
+        voices = new Loop[effects == null ? 0 : effects.getInt("maxSounds")];
+        impacts = effects == null ? null : new Group(root, effects.require("impact"));
+        if (fx != null && fx.has("exhaustHP")) {
+            exhaust = new Exhaust(fx.getFloat("exhaustHP"), random);
+            pops = new Group(root, effects.require("exhaust"));
+            popPitch = effects.getFloat("popBangPitch");
+            globalPitch = effects.getFloat("globalPitch");
+        } else {
+            exhaust = null;
+            pops = null;
+            popPitch = globalPitch = 0;
+        }
+        if (fx != null && fx.has("turboVolume")) {
+            compressor = new Loop(root, effects.require("compressor"), null);
+            valve = new Loop(root, effects.require("valve"), null);
+            turboVolume = fx.getFloat("turboVolume");
+            valveVolume = fx.getFloat("turboValveVolume");
+            rpmThreshold = fx.getFloat("turboSoundRPMThreshold");
+            valveDelay = fx.getFloat("valveSoundPressureThreshold");
+        } else {
+            compressor = valve = null;
+            turboVolume = valveVolume = rpmThreshold = valveDelay = 0;
+        }
+    }
+
+    boolean isOffRoad(int softWheels) { return awd ? softWheels > 2 : softWheels == 2; }
+
+    void resetEffects() {
+        skid.stop();
+        softSkid.stop();
+        valveRecovery = 0;
+        hasImpact = false;
+        Arrays.fill(voices, null);
+        if (exhaust != null) exhaust.reset();
+        if (compressor != null) {
+            compressor.stop();
+            valve.stop();
+        }
+    }
+
+    void impact(int layer, float impulse, float speed, long now) {
+        if (impacts == null || (hasImpact && now - lastImpact < 100_000_000L)) return;
+        // Even a silent layer consumes the real-time interval before the clip group is selected.
+        lastImpact = now;
+        hasImpact = true;
+        float volume = Math.min(1, impulse * (1f / 50000)) + Math.min(1, speed * (1f / 100));
+        switch (layer) {
+            case 10:
+                volume *= 1.2f;
+                break;
+            case 0: case 9: case 11: case 12: case 14: case 15: case 19: case 21:
+                break;
+            default:
+                return;
+        }
+        play(impacts, Math.min(1, volume), 1);
+    }
+
+    void exhaust(float dt, float outputHp, float rpmScale, float throttle, int gear) {
+        if (exhaust == null) return;
+        Exhaust.Burst event = exhaust.step(dt, outputHp, rpmScale, throttle, gear);
+        if (event != null) play(pops, event.volume, popPitch * event.pitch * globalPitch);
+    }
+
+    private void play(Group group, float volume, float pitch) {
+        for (int i = 0; i < voices.length; ++i) {
+            if (voices[i] != null && voices[i].active) continue;
+            voices[i] = group.choose(random);
+            voices[i].trigger(pitch, volume);
+            return;
+        }
+    }
+
+    void turbo(float ratio, float pressure, float highTime, float rawThrottle) {
+        if (compressor == null) return;
+        if (valveRecovery > 0) valveRecovery--;
+        if (ratio >= rpmThreshold) {
+            float fraction = (ratio - rpmThreshold) / (1 - rpmThreshold);
+            compressor.target(1, turboVolume * Math.min(1, fraction), 1);
+        } else compressor.stop();
+        if (rawThrottle < .5f && highTime > valveDelay && valveRecovery == 0) {
+            valve.trigger(1, pressure * valveVolume);
+            valveRecovery = 200;
+        }
     }
 
     // Easing is applied per frame. The PCM output clock is independent of the game loop.
     void update(float rev, float throttle, float brake, float mph, boolean reverse,
                 float skidLevel, boolean offRoad, boolean airborne, boolean water) {
+        update(rev, throttle, brake, mph, reverse, skidLevel, offRoad, airborne, water, skidLevel >= .15f);
+    }
+
+    void update(float rev, float throttle, float brake, float mph, boolean reverse,
+                float skidLevel, boolean offRoad, boolean airborne, boolean water, boolean skidFlag) {
         float targetPitch = lowPitchMin * (1 - rev) + lowPitchMax * rev;
         float alpha = rev > highThreshold ? pitchAlphaHigh : pitchAlpha;
         pitch = Math.min(lowPitchMax, ease ? pitch + alpha * (targetPitch - pitch) : targetPitch);
@@ -125,7 +272,7 @@ final class EngineMixer {
         float gain = (.4f + .7f * skidLevel) * (offRoad ? .33f : 1);
         if (mph < 2 && throttle < .5f && brake < .5f) gain *= .001f;
         skidVolume += blend * (gain - skidVolume);
-        boolean skidding = skidLevel >= .15f && !airborne && !water;
+        boolean skidding = skidFlag && !airborne && !water;
         if (skidding && !offRoad) skid.target(1, Math.min(1, skidVolume), 1);
         else skid.stop();
         if (skidding && offRoad) softSkid.target(1, Math.min(1, skidVolume), 1);
@@ -143,6 +290,11 @@ final class EngineMixer {
         if (idle != null) idle.add(mix);
         skid.add(mix);
         softSkid.add(mix);
+        if (compressor != null) {
+            compressor.add(mix);
+            valve.add(mix, false);
+        }
+        for (Loop voice : voices) if (voice != null) voice.add(mix, false);
         for (int i = 0; i < mix.length; i++) {
             output[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(mix[i])));
         }

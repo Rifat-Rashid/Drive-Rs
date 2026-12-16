@@ -78,6 +78,8 @@ final class DriveGame extends ApplicationAdapter {
         Gdx.input.setInputProcessor(view);
         hud = new DriveHud();
         hud.setProgress(progress);
+        view.tilt=view.hasTilt() && run==null && save.getBoolean("tilt",false);
+        hud.metric=run==null && save.getBoolean("metric",false);
         paint = new PaintShop(save,progress);
         garage = new Garage(paint,progress);
         event = progress.event();
@@ -107,8 +109,17 @@ final class DriveGame extends ApplicationAdapter {
         float[] size=vehicle.require("size").asFloatArray();
         length=size[2];
         view.setVehicleSize(length,size[1]);
+        boolean offer=vehicle.has("currency");
+        paint.select(vehicle.getString("id"),offer,vehicle.get("paint"),vehicle.getBoolean("paintAvailable",!offer));
+        renderer.setPaint(paint.available()?paint.material:null);
+        renderer.setVehicle(config,offer?"local/dealer/":GEOMETRY,vehicle.getString("mesh"));
+        startScene();
+        Gdx.app.log("Drive","Ready "+vehicle.getString("name")+" wheels="+config.count+" mass="+config.mass);
+    }
+
+    private void startScene() {
         scene = new VehiclePhysics(config);
-        flat = "flat".equals(run) || "turn".equals(run) || "drift".equals(run);
+        flat = choosing || "flat".equals(run) || "turn".equals(run) || "drift".equals(run);
         trafficEnabled = !flat && !"road".equals(run) && !"manual".equals(run);
         if (flat) {
             scene.addPlane(0);
@@ -119,19 +130,23 @@ final class DriveGame extends ApplicationAdapter {
             String origin = "road".equals(run) || "manual".equals(run) || "highway".equals(run) ? "spawn.json" : "roundabout.json";
             spawn = new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
-        boolean offer=vehicle.has("currency");
-        paint.select(vehicle.getString("id"),offer,vehicle.get("paint"),vehicle.getBoolean("paintAvailable",!offer));
-        renderer.setPaint(paint.available()?paint.material:null);
-        renderer.setVehicle(config,offer?"local/dealer/":GEOMETRY,vehicle.getString("mesh"));
         reset();
         if (choosing) for (int i=0;i<100;i++) scene.step(command);
-        Gdx.app.log("Drive","Ready "+vehicle.getString("name")+" wheels="+config.count+" mass="+config.mass);
+    }
+
+    private void changeScene(boolean garage) {
+        traffic.bind(null);
+        renderer.bind(null);
+        scene.close();
+        choosing=garage;
+        startScene();
     }
 
     private void reset() {
         traffic.reset();
         driver.reset();
         effects.reset();
+        audio.reset();
         command.reset(config);
         float clearance = 0;
         for (int i=0; i<config.count; i++)
@@ -170,21 +185,22 @@ final class DriveGame extends ApplicationAdapter {
                 case DRIVE:
                     if (!progress.owns(id)) break;
                     save.putString("car",vehicles.get(selected).getString("id")).putInteger("mode",mode.ordinal()).flush();
-                    choosing=false;
-                    reset();
+                    changeScene(false);
                     if (!progress.lowFuel()) audio.resume();
                     break;
                 default: break;
             }
             if (choosing) {
                 garage.camera(renderer.camera,scene.state(),length,delta);
-                renderer.draw(scene.state(),command,0,false);
+                renderer.drawGarage(scene.state(),command);
                 garage.draw(vehicles.get(selected),mode);
                 return;
             }
         }
         if ((!paused || map.visible() || event.finished()) && !flat) {
-            switch (map.input(scene.state())) {
+            EventMap.Action action=map.input(scene.state());
+            event=progress.event();
+            switch (action) {
                 case MAP: audio.pause(); break;
                 case CLOSE: paused=false; audio.resume(); break;
                 case TRAVEL:
@@ -214,12 +230,11 @@ final class DriveGame extends ApplicationAdapter {
                 return;
             }
         }
-        if (run==null && !paused && Gdx.input.justTouched() && Gdx.input.getY()<Gdx.graphics.getWidth()*.052f &&
-                Math.abs(Gdx.input.getX()/(float)Gdx.graphics.getWidth()-.137f)<.019f) {
+        if (run==null && !paused && tapped(DriveView.Control.HOME)) {
             audio.pause();
             event.abort();
             progress.save();
-            choosing=true;
+            changeScene(true);
             return;
         }
         if (progress.lowFuel()) {
@@ -234,8 +249,12 @@ final class DriveGame extends ApplicationAdapter {
             }
         }
         if (paused) {
-            if (Gdx.input.justTouched()) { paused=false; audio.resume(); }
-        } else if (view.pausePressed) { paused=true; audio.pause(); }
+            if (Gdx.input.justTouched()) {
+                if (hud.settingTapped(view)) {
+                    if (run==null) save.putBoolean("tilt",view.tilt).putBoolean("metric",hud.metric).flush();
+                } else { paused=false; audio.resume(); }
+            }
+        } else if (view.pausePressed || tapped(DriveView.Control.SETTINGS)) { paused=true; audio.pause(); }
         else if (view.resetPressed) { event.abort(); reset(); }
         if (!paused) {
             accumulator+=delta;
@@ -259,6 +278,11 @@ final class DriveGame extends ApplicationAdapter {
         if (log!=null) log.frame(step);
     }
 
+    private boolean tapped(DriveView.Control control) {
+        return Gdx.input.justTouched() && control.hit(Gdx.input.getX(),Gdx.input.getY(),
+                Gdx.graphics.getWidth(),Gdx.graphics.getHeight());
+    }
+
     private void advance() {
         float gas=view.throttle, brake=view.brake, steer=view.steer, hand=view.handbrake;
         if (flat || "road".equals(run)) {
@@ -272,11 +296,15 @@ final class DriveGame extends ApplicationAdapter {
             }
         }
         driver.setInput(steer,gas,brake,hand);
+        if (view.tilt && !flat && !"road".equals(run)) driver.setTilt(steer);
         VehicleState state = scene.state();
         effects.sample(state,driver);
         driver.step(state,command);
-        if (trafficEnabled) traffic.step(state,renderer.camera);
+        audio.step(driver,effects,gas);
+        if (trafficEnabled && !event.active()) traffic.step(state,renderer.camera);
         scene.step(command);
+        for (int i=0;i<state.impactCount;i++)
+            audio.impact(state.impactLayer[i],state.impactImpulse[i],state.impactSpeed[i]);
         progress.step(state,driver);
         if (!Float.isFinite(state.x+state.y+state.z)) throw new IllegalStateException("Nonfinite pose at step "+step);
         ++step;
@@ -289,7 +317,7 @@ final class DriveGame extends ApplicationAdapter {
         }
         if (log!=null) log.record(step,steer,gas,brake,hand,state,command,driver);
         if (log!=null && step>=1500) { log.dispose(); log=null; }
-        if (!flat && state.y < spawn[1]-65) reset();
+        if (!flat && renderer.belowMap(state.y)) reset();
     }
 
     @Override public void pause() {

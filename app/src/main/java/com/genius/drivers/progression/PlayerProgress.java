@@ -51,7 +51,8 @@ public final class PlayerProgress {
     private final int[] thresholds;
     private final float noticeDuration, tankSeconds;
     private final int refuelCost, dailyTickets;
-    private final DriftEvent event;
+    private final DriftEvent[] courses;
+    private DriftEvent event;
     private int credits, gold, xp, level, tickets;
     private float x, y, z;
     private float totalMiles, driveMiles, bestDrift, noticeSeconds;
@@ -105,8 +106,16 @@ public final class PlayerProgress {
             bestDrift = preferences.getFloat("bestDrift", 0);
         }
         level = levelFor(xp, thresholds);
-        JsonValue events = data.get("driftEvents");
-        event = events == null || events.size == 0 ? null : new DriftEvent(this, events.get(0), preferences);
+        JsonValue drifts = data.get("driftEvents"), tours = data.get("timedEvents");
+        courses = new DriftEvent[(drifts == null ? 0 : drifts.size) + (tours == null ? 0 : tours.size)];
+        int index = 0;
+        if (drifts != null) for (JsonValue item : drifts) {
+            courses[index++] = new DriftEvent(this, item, preferences, false);
+        }
+        if (tours != null) for (JsonValue item : tours) {
+            courses[index++] = new DriftEvent(this, item, preferences, true);
+        }
+        event = courses.length == 0 ? null : courses[0];
         refreshTickets();
     }
 
@@ -130,11 +139,11 @@ public final class PlayerProgress {
         notice = null;
         driveMiles = 0;
         if (!driving) {
-            if (event != null) event.onDrive("", false);
+            for (DriftEvent course : courses) course.onDrive("", false);
             return false;
         }
         JsonValue car = cars.get(id).settings;
-        if (event != null) event.onDrive(id, car.getBoolean("driftCar", false));
+        for (DriftEvent course : courses) course.onDrive(id, car.getBoolean("driftCar", false));
         tankSize = car.getFloat("fuelTankSize");
         mpg = car.getFloat("milesPerGallon");
         gallons = car.getFloat("currentFuelLevel");
@@ -187,7 +196,7 @@ public final class PlayerProgress {
 
     public void save() {
         if (preferences == null) return;
-        if (event != null) event.save(preferences);
+        for (DriftEvent course : courses) course.save(preferences);
         preferences.putFloat("miles", totalMiles).putFloat("bestDrift", bestDrift)
                 .putInteger("credits", credits).putInteger("gold", gold)
                 .putInteger("tickets", tickets).putInteger("xp", xp).flush();
@@ -252,17 +261,28 @@ public final class PlayerProgress {
         return true;
     }
 
-    void completeDrift() {
+    void completeEvent(DriftEvent completed) {
         refreshTickets();
-        if (event == null || !event.finished() || tickets <= 0) throw new IllegalStateException("Invalid finish");
+        if (event == null || event != completed || !event.finished() || tickets < event.ticketCost()) {
+            throw new IllegalStateException("Invalid finish");
+        }
         credits += event.creditsWon();
         xp += event.xpWon();
         level = levelFor(xp, thresholds);
-        tickets--;
+        tickets -= event.ticketCost();
         save();
     }
 
     public DriftEvent event() { return event; }
+    public int eventCount() { return courses.length; }
+    public DriftEvent event(int index) { return courses[index]; }
+
+    public boolean selectEvent(int index) {
+        if (index < 0 || index >= courses.length || event.active() || event.finished()) return false;
+        event = courses[index];
+        return true;
+    }
+
     static int levelFor(int xp, int[] thresholds) {
         int result = 1;
         while (result < thresholds.length && xp > thresholds[result]) ++result;

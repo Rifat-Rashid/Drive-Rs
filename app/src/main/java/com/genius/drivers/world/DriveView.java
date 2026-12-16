@@ -31,7 +31,8 @@ public final class DriveView extends InputAdapter {
     public enum Control {
         LEFT(62, 389, 116, 111), RIGHT(211, 391, 116, 110),
         BRAKE(1001, 380, 89, 131), THROTTLE(1133, 375, 88, 139),
-        HANDBRAKE(1139, 245, 85, 68), RESET(210, 8, 36, 36), PAUSE(113, 9, 24, 35);
+        HANDBRAKE(1139, 245, 85, 68), RESET(210, 8, 36, 36), PAUSE(113, 9, 24, 35),
+        HOME(157, 8, 38, 36), SETTINGS(260, 8, 36, 36);
 
         public final float x, y, width, height;
 
@@ -47,7 +48,7 @@ public final class DriveView extends InputAdapter {
         }
 
         public Canvas canvas() {
-            return this == RESET || this == PAUSE ? Canvas.TOOLBAR : Canvas.PEDALS;
+            return this == RESET || this == PAUSE || this == HOME || this == SETTINGS ? Canvas.TOOLBAR : Canvas.PEDALS;
         }
 
         // Pedals attach to the nearest side and are vertically centered as a group.
@@ -65,7 +66,13 @@ public final class DriveView extends InputAdapter {
     }
 
     public float throttle, brake, steer, handbrake;
-    public boolean resetPressed, pausePressed;
+    public boolean resetPressed, pausePressed, tilt;
+    public boolean hasTilt() { return Gdx.input.isPeripheralAvailable(Input.Peripheral.Accelerometer); }
+
+    // libGDX expresses the Android sensor axes in a portrait frame. Positive steering is right.
+    static float tiltAxis(float sensorY,int rotation) {
+        return (rotation==270 || rotation==180 ? -sensorY : sensorY) / 9.80665f;
+    }
 
     private boolean resetTap, pauseTap;
     private final Quaternion car = new Quaternion(), follow = new Quaternion();
@@ -129,7 +136,8 @@ public final class DriveView extends InputAdapter {
             if (Control.BRAKE.hit(x, y, width, height)) brake = 1;
             if (Control.HANDBRAKE.hit(x, y, width, height)) handbrake = 1;
         }
-        steer = left == right ? 0 : right ? 1 : -1;
+        steer = tilt ? tiltAxis(input.getAccelerometerY(),input.getRotation())
+                : left == right ? 0 : right ? 1 : -1;
     }
 
     public void update(PerspectiveCamera camera, VehicleState s, float dt) {

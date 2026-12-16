@@ -52,7 +52,7 @@ static void testScene(const Values& config, const Values& geometry, bool mesh) {
     Vehicle car(config.data(), config.size(), geometry.data(), geometry.size());
     check(car.wheels() == 4, "Four-wheel test fixture required");
     Values input(CommandBase + 4 * WheelCommand);
-    Values state(StateBase + 4 * WheelState);
+    Values state(stateCapacity(4));
     for (int i = 0; i < 4; ++i) {
         const auto* w = config.data() + ConfigBase + WheelConfig * i;
         auto* c = input.data() + CommandBase + WheelCommand * i;
@@ -152,7 +152,7 @@ static void testStreaming(const Values& config, const Values& geometry) {
     check(rejected, "Out-of-range vertex accepted");
 
     Values input(CommandBase + car.wheels() * WheelCommand);
-    Values state(StateBase + car.wheels() * WheelState);
+    Values state(stateCapacity(car.wheels()));
     for (unsigned i = 0; i < car.wheels(); ++i) {
         const auto* w = config.data() + ConfigBase + WheelConfig * i;
         auto* c = input.data() + CommandBase + WheelCommand * i;
@@ -218,21 +218,100 @@ static void testMomentum(Values config, const Values& geometry) {
         first.reset(0, 20, 0, 0);
         second.reset(0, 20, 7.f, 0);
         Values input = coast(config);
-        Values a(StateBase + first.wheels() * WheelState), b(a.size());
+        Values a(stateCapacity(first.wheels())), b(a.size());
         second.setCommand(input.data());
         input[6] = 1;
         input[9] = 15;
+        const unsigned offset = impactOffset(first.wheels());
+        unsigned events = 0;
+        float impulse = 0, speed = 0;
         for (int i = 0; i < 60; ++i) {
             first.step(input.data());
             input[6] = input[9] = 0;
+            first.snapshot(a.data());
+            second.snapshot(b.data());
+            check(a[offset] == b[offset] && a[offset + 1] == 0 && b[offset + 1] == 0,
+                  "Contact entry missing from one vehicle");
+            for (unsigned j = 0; j < unsigned(a[offset]); ++j) {
+                const auto p = offset + ImpactHeader + j * ImpactFields;
+                check(a[p + 1] == b[p + 1] && a[p + 2] == b[p + 2], "Asymmetric contact impulse or speed");
+                if (events == 0) speed = a[p + 2];
+                impulse += a[p + 1];
+                ++events;
+            }
         }
-        first.snapshot(a.data());
-        second.snapshot(b.data());
+        std::printf("dynamicContacts=%u impulseNs=%.4f firstSpeed=%.5f\n", events, impulse, speed);
+        if (collide) {
+            check(events > 0 && impulse > 0 && std::fabs(speed - 15.f) < .01f, "Missing impact report");
+            if (geometry.size() == 8 && geometry[0] == 1) {
+                check(events == 1 && std::fabs(impulse / config[0] - b[9]) < .02f,
+                      "Contact impulse does not match change in longitudinal momentum");
+            }
+        } else check(events == 0, "Filtered layers produced an impact");
         std::printf("freeFall collide=%d firstVZ=%.5f secondVZ=%.5f firstZ=%.5f secondZ=%.5f\n",
                     int(collide), a[9], b[9], a[2], b[2]);
         check(std::fabs(a[9] + b[9] - 15.f) < .01f, "Unbalanced collision impulse");
         if (collide) check(b[9] > 1 && a[2] < b[2], "Chassis collision produced no impulse");
         else check(std::fabs(b[9]) < .001f && a[2] > b[2], "Ignored layers collided");
+    }
+}
+
+// A vertical triangle surface is struck by the chassis, without a ground
+// plane or wheel contacts. Two wall sections exercise same-tick events.
+static void testWallEntries(Values config) {
+    config[1] = 0;
+    const Values body = {1, 10, 0, 0, 0, 1.6f, .7f, 3.8f};
+    constexpr uint32_t indices[] = {0, 1, 2, 2, 3, 0};
+    for (int sections = 0; sections <= 2; ++sections) {
+        Vehicle car(config.data(), config.size(), body.data(), body.size());
+        auto wall = [&](float minX, float maxX, int layer) {
+            const float points[] = {minX,-10,0, minX,10,0, maxX,10,0, maxX,-10,0};
+            return car.addMesh(points, 12, indices, 6, layer);
+        };
+        const int left = wall(-10, sections == 2 ? 0 : 10, sections == 0 ? 8 : 0);
+        const int right = sections == 2 ? wall(0, 10, 3) : 0;
+        car.reset(0, 5, -5.1f, 0);
+        Values state(stateCapacity(car.wheels()));
+        Values drive = coast(config);
+        drive[6] = 1;
+        drive[9] = 15;
+        const unsigned offset = impactOffset(car.wheels());
+        unsigned most = 0, seen = 0;
+        float total = 0, speed = 0;
+        for (int i = 0; i < 50; ++i) {
+            car.step(drive.data());
+            drive[6] = drive[9] = 0;
+            const auto written = car.snapshot(state.data());
+            const unsigned n = unsigned(state[offset]);
+            check(written == offset + ImpactHeader + n * ImpactFields && state[offset + 1] == 0,
+                  "Impact packet size");
+            most = std::max(most, n);
+            for (unsigned j = 0; j < n; ++j) {
+                const auto p = offset + ImpactHeader + j * ImpactFields;
+                seen |= 1u << unsigned(state[p]);
+                total += state[p + 1];
+                speed = std::max(speed, state[p + 2]);
+            }
+            for (unsigned j = 0; j < car.wheels(); ++j) {
+                check(state[StateBase + j * WheelState + 7] == -1, "Wall incorrectly used as suspension ground");
+            }
+        }
+        std::printf("wallSections=%d maxEntries=%u layerMask=%u impulseNs=%.4f speed=%.4f finalZ=%.4f\n",
+                    sections, most, seen, total, speed, state[2]);
+        if (sections == 0) {
+            check(most == 0 && state[2] > 0, "Filtered wall blocked the chassis");
+        } else {
+            check(most == unsigned(sections) && seen == (sections == 2 ? 9u : 1u),
+                  "Incorrect static collider layers or missing simultaneous impact");
+            check(total > 0 && speed >= 14.99f && speed < 16.f && state[2] < 0,
+                  "Layer zero wall failed to stop the chassis");
+        }
+        check(state[offset] == 0, "Impact was replayed without a new touch");
+        check(car.removeRoad(left), "Wall removal");
+        if (right) check(car.removeRoad(right), "Second wall removal");
+        car.reset(0, 5, -5.1f, 0);
+        check(car.snapshot(state.data()) == offset + ImpactHeader && state[offset] == 0,
+              "Reset retained impacts");
     }
 }
 
@@ -246,7 +325,7 @@ static void testSharedScene(const Values& config, const Values& geometry) {
                                                  geometry.data(), geometry.size());
         Values input = coast(config);
         Values idle = coast(config);
-        Values a(StateBase + player.wheels() * WheelState), b(a.size());
+        Values a(stateCapacity(player.wheels())), b(a.size());
         check(player.memberCount() == 2 && &player.member(1) == traffic.get(), "Missing scene member");
         bool rejected = false;
         try { traffic->advance(); }
@@ -325,6 +404,7 @@ int main(int argc, char**) {
         testScene(config, shapes, true);
         testStreaming(config, shapes);
         testMomentum(config, shapes);
+        testWallEntries(config);
         testSharedScene(config, shapes);
         std::puts("PASS");
         return 0;

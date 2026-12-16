@@ -2,6 +2,7 @@ package com.genius.drivers.physics;
 
 /** Reused snapshot in world coordinates (+Y up, +Z forward). Angular speed is rad/s. */
 public final class VehicleState {
+    private static final int MAX_IMPACTS = 32;
     public float x, y, z, qx, qy, qz, qw = 1;
     public float vx, vy, vz, wx, wy, wz;
     public final boolean[] grounded;
@@ -9,6 +10,12 @@ public final class VehicleState {
     public final float[] rpm, forwardSlip, sidewaysSlip, load, jounce, spinRadians, localHitY;
     public final float[] hitX, hitY, hitZ, normalX, normalY, normalZ;
     public final float[] forwardX, forwardY, forwardZ, sidewaysX, sidewaysY, sidewaysZ;
+    /** New chassis contacts in the last fixed step, in solver report order. */
+    public int impactCount;
+    public boolean impactOverflow;
+    public final int[] impactLayer = new int[MAX_IMPACTS];
+    /** Magnitudes of the summed contact impulses (N s) and relative linear velocities (m/s). */
+    public final float[] impactImpulse = new float[MAX_IMPACTS], impactSpeed = new float[MAX_IMPACTS];
     final float[] packet;
 
     public VehicleState(int count) {
@@ -33,7 +40,7 @@ public final class VehicleState {
         sidewaysX = new float[count];
         sidewaysY = new float[count];
         sidewaysZ = new float[count];
-        packet = new float[13 + 20 * count];
+        packet = new float[13 + 20 * count + 2 + 3 * MAX_IMPACTS];
     }
 
     void decode() {
@@ -50,7 +57,8 @@ public final class VehicleState {
         wx = packet[10];
         wy = packet[11];
         wz = packet[12];
-        for (int i = 0, p = 13; i < rpm.length; i++) {
+        int p = 13;
+        for (int i = 0; i < rpm.length; i++) {
             rpm[i] = packet[p++];
             forwardSlip[i] = packet[p++];
             sidewaysSlip[i] = packet[p++];
@@ -72,6 +80,13 @@ public final class VehicleState {
             sidewaysX[i] = packet[p++];
             sidewaysY[i] = packet[p++];
             sidewaysZ[i] = packet[p++];
+        }
+        impactCount = (int) packet[p++];
+        impactOverflow = packet[p++] != 0;
+        for (int i = 0; i < impactCount; ++i) {
+            impactLayer[i] = (int) packet[p++];
+            impactImpulse[i] = packet[p++];
+            impactSpeed[i] = packet[p++];
         }
     }
 }

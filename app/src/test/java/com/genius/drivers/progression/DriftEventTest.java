@@ -36,7 +36,7 @@ public final class DriftEventTest {
         assertFalse(event.start(car));
         assertFalse(event.mapSpawn(spawn));
         event.spawn(spawn);
-        assertArrayEquals(new float[] {22,0,0,90}, spawn, 1e-5f);
+        assertArrayEquals(new float[] {21,0,-2,90}, spawn, 1e-5f);
         car.x = spawn[0];
         player.beginDrive("a", car);
         assertTrue(event.active());

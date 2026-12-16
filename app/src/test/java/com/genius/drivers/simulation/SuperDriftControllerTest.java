@@ -143,6 +143,107 @@ public final class SuperDriftControllerTest {
         assertTrue(out.forceZ < 0);
     }
 
+    @Test public void automaticReverseEntryUsesForwardMetresPerSecondAndExitUsesMph() {
+        DriverState s = new DriverState(config);
+        s.brake = 1;
+        s.forward = 5;
+        s.mph = 11.1847f;
+        s.engine.step(s);
+        assertEquals(0, s.engine.gear);
+        s.forward = Math.nextDown(5f);
+        s.engine.step(s);
+        assertEquals(-1, s.engine.gear);
+        s.forward = -5 / 2.23694f;
+        s.mph = 5;
+        s.brake = 0;
+        for (int i = 0; i < 40; ++i) s.engine.step(s);
+        assertEquals(-1, s.engine.gear);
+        s.mph = Math.nextDown(5f);
+        s.engine.step(s);
+        assertEquals(0, s.engine.gear);
+        assertEquals(190f, s.engine.changingMillis, 0);
+    }
+
+    @Test public void coastingReverseUsesPreviousSpeedBeforeApplyingNeutralBrake() {
+        config.controller.autoHandbrake = true;
+        control.setInput(0, 0, 1, 0);
+        for (int i = 0; i < 30; ++i) control.step(state, out);
+        state.vz = -6 / 2.23694f;
+        control.setInput(0, 0, 0, 0);
+        for (int i = 0; i < 80; ++i) control.step(state, out);
+        assertTrue(control.brake() < 0.001f);
+        state.vz = -4.99f / 2.23694f;
+        control.step(state, out);
+        assertTrue(control.mph() < 5f);
+        assertEquals(-1, control.gear());
+        for (float torque : out.brakeTorque) assertEquals(0f, torque, 0);
+        control.step(state, out);
+        assertEquals(0, control.gear());
+        for (float torque : out.brakeTorque) assertEquals(config.controller.handbrakeTorque, torque, 0);
+    }
+
+    @Test public void reverseTractionUsesCurrentWheelRpmAndPreviousSlipRatio() {
+        DriverState s = new DriverState(config);
+        s.engine.gear = -1;
+        s.engine.power = 200;
+        s.simForce = s.brake = 1;
+        s.mph = 5;
+        s.tractionControl = 3;
+        config.wheels[2].slipRatio = config.wheels[3].slipRatio = 5;
+        WheelControl wheels = new WheelControl(config, geometry);
+        state.rpm[2] = -1000;
+        state.rpm[3] = Math.nextDown(-1000f);
+        wheels.step(s, state, body());
+        assertEquals(-105f, out.motorTorque[2], EPS);
+        assertEquals(-21f, out.motorTorque[3], EPS);
+        state.rpm[2] = -1200;
+        wheels.step(s, state, body());
+        float priorRatio = 0.25f * 2f * (float) Math.PI * 60f * 0.621371f / 5f;
+        assertEquals(-105f / priorRatio, out.motorTorque[2], EPS);
+    }
+
+    @Test public void handbrakeSteeringLimitAndFrontAnglesMatchFirstStep() {
+        DriverState s = new DriverState(config);
+        s.steerLimit = 40;
+        s.rawSteering = 0.8f;
+        s.handbrake = 1;
+        state.vz = 20;
+        s.controls();
+        s.sample(state, body(), 0.01f);
+        assertEquals(41, s.steerLimit, EPS);
+        assertEquals(0.45673239f, s.wheelAngle(true), 1e-5f);
+        assertEquals(0.57173628f, s.wheelAngle(false), 1e-5f);
+    }
+
+    @Test public void returnUsesStrictSteeringThresholdAndTiltOverridesTime() {
+        config.controller.wheelReturnSpeed = 0.05f;
+        assertEquals(0.0615616f * 0.049f, firstSteer(0.049f, false), 1e-6f);
+        assertEquals(-0.0172634f * 0.05f, firstSteer(-0.05f, false), 1e-6f);
+        assertEquals(0.0615616f, firstSteer(1, true), 1e-6f);
+    }
+
+    private float firstSteer(float axis, boolean tilt) {
+        DriverState s = new DriverState(config);
+        s.rawSteering = axis;
+        s.tilt = tilt;
+        s.controls();
+        s.sample(state, body(), 0.01f);
+        return s.steerAngle / s.steerLimit;
+    }
+
+    @Test public void donutSmoothsSteeringAndForceAtDifferentRates() {
+        config.controller.maxDonuts = 1;
+        config.controller.donutThreshold = 0;
+        config.controller.donutPower = 1;
+        DriverState s = new DriverState(config);
+        s.mode = SuperDriftController.Mode.SIM;
+        s.groundedCount = 4;
+        s.steering = s.absSteering = s.throttle = 1;
+        new BodyControl(config, geometry).step(s, state, body(), 2);
+        assertTrue(s.donut);
+        assertEquals(-25.005f, out.forceX, EPS);
+    }
+
     @Test public void handbrakeMotorInhibitionIsDelayedByOneStep() {
         control.setInput(0, 1, 0, 0);
         for (int i = 0; i < 80; i++) control.step(state, out);

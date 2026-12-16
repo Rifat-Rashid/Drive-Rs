@@ -128,7 +128,7 @@ final class BodyControl {
         } else if (s.donuts > 0) --s.donuts;
         s.donut = eligible && s.donuts > c.donutThreshold;
         if (!s.donut) return;
-        donutSteer = mix(donutSteer, s.steering, 0.057f);
+        donutSteer = mix(donutSteer, s.steering, STEER_EASE);
         float target = -s.throttle * donutSteer * c.donutPower * (2000f + 5f * s.engine.currentHp())
                 * (c.driveTrain == RWD ? 1.667f : 0.69f);
         donutForce = mix(donutForce, target, 0.075f);

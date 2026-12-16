@@ -150,6 +150,8 @@ public final class VehiclePhysics implements AutoCloseable {
     private void release() {
         destroy(handle);
         handle = 0;
+        state.impactCount = 0;
+        state.impactOverflow = false;
     }
 
     @Override public void close() {

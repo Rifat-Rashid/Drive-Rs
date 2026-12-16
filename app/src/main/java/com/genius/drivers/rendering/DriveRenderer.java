@@ -15,13 +15,15 @@ public final class DriveRenderer implements Disposable {
     private final Matrix4 carPose = new Matrix4(), transform = new Matrix4(), identity = new Matrix4();
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
     private VehicleConfig vehicle;
-    private Geometry car;
+    private Geometry car, hangar;
     private Material paint;
 
     public void setPaint(Material material) { paint=material; }
     private final WorldStream world;
     private final Sky sky = new Sky();
     private final ShaderProgram shader;
+    private final Cubemap outdoors = ReflectionMap.open("local/reflections/world.cube");
+    private final Cubemap indoors = ReflectionMap.open("local/reflections/garage.cube");
     private int[] mounts;
     private final TrafficSystem traffic;
     private final Geometry[] models = new Geometry[5];
@@ -68,13 +70,25 @@ public final class DriveRenderer implements Disposable {
         return world.update(x,z);
     }
 
+    public boolean belowMap(float y) { return world.belowMap(y); }
+
     public void resize(int w, int h) {
         camera.viewportWidth = w;
         camera.viewportHeight = h;
         camera.update();
     }
 
-    public void draw(VehicleState s, DriveCommand input, float braking, boolean showTraffic) {
+    public void drawGarage(VehicleState s,DriveCommand input) {
+        if (hangar==null) hangar=new Geometry("local/warehouse/","hangar.drz");
+        draw(s,input,0,false,true);
+    }
+
+    public void draw(VehicleState s,DriveCommand input,float braking,boolean showTraffic) {
+        if (hangar!=null) { hangar.dispose(); hangar=null; }
+        draw(s,input,braking,showTraffic,false);
+    }
+
+    private void draw(VehicleState s, DriveCommand input, float braking, boolean showTraffic, boolean garage) {
         Coordinates.vector(position,s.x,s.y,s.z);
         Coordinates.rotation(rotation,s.qx,s.qy,s.qz,s.qw);
         front.set(0,0,-1).rot(carPose.set(position,rotation));
@@ -85,7 +99,6 @@ public final class DriveRenderer implements Disposable {
         gl.glDepthMask(true);
         gl.glClearColor(.685f,.81f,.91f,1);
         gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
-        sky.draw(camera);
         gl.glDisable(GL20.GL_BLEND);
         gl.glEnable(GL20.GL_CULL_FACE);
         gl.glCullFace(GL20.GL_BACK);
@@ -95,14 +108,48 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformf("u_body",eye.set(camera.position).sub(position));
         shader.setUniformf("u_front",front);
         shader.setUniformf("u_brake",braking);
+        shader.setUniformi("u_garage",garage?1:0);
+        shader.setUniformi("u_environment",6);
+        (garage ? indoors : outdoors).bind(6);
+        gl.glActiveTexture(GL20.GL_TEXTURE0);
         shader.setUniformi("u_tex",0);
+        shader.setUniformi("u_weights",1);
+        shader.setUniformi("u_ground0",2);
+        shader.setUniformi("u_ground1",3);
+        shader.setUniformi("u_ground2",4);
+        shader.setUniformi("u_ground3",5);
         shader.setUniformi("u_paint",0);
         shader.setUniformMatrix("u_model",identity);
-        for (Geometry tile : world.visible) for (Geometry.Part part : tile.parts) {
-            if (!camera.frustum.boundsInFrustum(part.bounds)) continue;
-            if ((part.flags&1)!=0) gl.glDisable(GL20.GL_CULL_FACE);
-            render(part,part.flags|16);
-            if ((part.flags&1)!=0) gl.glEnable(GL20.GL_CULL_FACE);
+        if (garage) {
+            gl.glDisable(GL20.GL_CULL_FACE);
+            for (Geometry.Part p:hangar.parts) {
+                if ((p.flags&2)!=0) {
+                    gl.glEnable(GL20.GL_BLEND);
+                    gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
+                    gl.glDepthMask(false);
+                }
+                render(p,p.flags|16);
+            }
+            gl.glDepthMask(true);
+            gl.glDisable(GL20.GL_BLEND);
+            gl.glEnable(GL20.GL_CULL_FACE);
+        } else {
+            // Draw opaque road geometry before layered ground and two-sided cutouts.
+            for (int pass=0; pass<3; pass++) {
+                if (pass==2) gl.glDisable(GL20.GL_CULL_FACE);
+                TerrainMaterial bound=null;
+                for (Geometry tile : world.visible) for (Geometry.Part part : tile.parts) {
+                    int group = (part.flags&1)!=0 ? 2 : part.terrain!=null ? 1 : 0;
+                    if (pass!=group || !camera.frustum.boundsInFrustum(part.bounds)) continue;
+                    if (part.terrain!=null && part.terrain!=bound) {
+                        bound=part.terrain;
+                        bound.bind(shader);
+                    }
+                    render(part,part.flags|16|(part.terrain!=null?32:0));
+                }
+            }
+            sky.draw(camera);
+            shader.bind();
         }
         if (showTraffic) for (TrafficSystem.Car actor:traffic.cars) {
             if (!actor.active) continue;
@@ -162,9 +209,12 @@ public final class DriveRenderer implements Disposable {
     }
 
     @Override public void dispose() {
+        indoors.dispose();
+        outdoors.dispose();
         shader.dispose();
         sky.dispose();
         car.dispose();
+        if (hangar!=null) hangar.dispose();
         for (Geometry geometry:models) if (geometry!=null) geometry.dispose();
         traffic.close();
         world.dispose();

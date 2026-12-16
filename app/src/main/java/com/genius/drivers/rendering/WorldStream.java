@@ -13,6 +13,7 @@ import java.util.concurrent.*;
 /** Decode and cook away from the GL thread. Attach and release between complete simulation ticks. */
 final class WorldStream implements Disposable {
     private static final String BASE="local/chunks/";
+    private static final String STRUCTURES="local/structures/";
     private static final int SIDE=500;
     private final ExecutorService worker=Executors.newSingleThreadExecutor(task->new Thread(task,"World data"));
     private final Map<String,Texture> textures=new HashMap<>();
@@ -30,9 +31,11 @@ final class WorldStream implements Disposable {
         final int x,z;
         final boolean road;
         final String stem;
-        Geometry geometry;
+        Geometry geometry, overlay;
+        TerrainMaterial material;
+        boolean structures, collidable;
         Data data;
-        int ground, pavement;
+        int ground, pavement, scenery;
 
         Tile(int x,int z,boolean road) {
             this.x=x;
@@ -51,26 +54,37 @@ final class WorldStream implements Disposable {
             if (world==null) return;
             ground=world.addRoad(data.terrain,9);
             if (data.road!=null) pavement=world.addRoad(data.road,15);
+            if (data.solids!=null) scenery=world.addRoad(data.solids,0);
         }
 
         void detach(VehiclePhysics world) {
             if (world!=null) {
                 if (ground>0) world.removeRoad(ground);
                 if (pavement>0) world.removeRoad(pavement);
+                if (scenery>0) world.removeRoad(scenery);
             }
-            ground=pavement=0;
+            ground=pavement=scenery=0;
         }
     }
 
     private static final class Data implements AutoCloseable {
-        VehiclePhysics.Road road, terrain;
-        Geometry.Upload render;
+        VehiclePhysics.Road road, terrain, solids;
+        Geometry.Upload render, props;
+        float lowest=Float.POSITIVE_INFINITY;
 
         Data(Tile tile,Set<String> cached) {
             try {
-                terrain=VehiclePhysics.cookRoad(Geometry.collision(tile.stem+".ter.drz"));
+                float[] grid=Geometry.collision(tile.stem+".ter.drz");
+                for (int i=1;i<grid.length;i+=3) lowest=Math.min(lowest,grid[i]);
+                terrain=VehiclePhysics.cookRoad(grid);
                 if (tile.road) road=VehiclePhysics.cookRoad(Geometry.collision(tile.stem+".col.drz"));
-                render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached);
+                render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached,tile.material);
+                if (tile.material!=null) tile.material.prepare(render,cached);
+                if (tile.structures) {
+                    String path=STRUCTURES+tile.x+"_"+tile.z;
+                    if (tile.collidable) solids=VehiclePhysics.cookRoad(Geometry.collision(path+".col.drz"));
+                    props=Geometry.prepare(STRUCTURES, Geometry.read(path+".drs.drz",0x31535244),cached);
+                }
             } catch (RuntimeException failure) {
                 close();
                 throw failure;
@@ -81,6 +95,8 @@ final class WorldStream implements Disposable {
             if (terrain!=null) terrain.close();
             if (road!=null) road.close();
             if (render!=null) render.close();
+            if (solids!=null) solids.close();
+            if (props!=null) props.close();
             render=null;
         }
     }
@@ -90,6 +106,23 @@ final class WorldStream implements Disposable {
         for (JsonValue item : new JsonReader().parse(Gdx.files.internal(BASE+"index.json"))) {
             Tile t=new Tile(item.getInt(0),item.getInt(1),item.getInt(2)!=0);
             if (catalog.put(id(t.x,t.z),t)!=null) throw new IllegalArgumentException("Duplicate cell "+t.stem);
+        }
+        if (Gdx.files.internal(STRUCTURES+"index.json").exists()) {
+            for (JsonValue row:new JsonReader().parse(Gdx.files.internal(STRUCTURES+"index.json"))) {
+                Tile t=catalog.get(id(row.getInt(0),row.getInt(1)));
+                t.structures=true;
+                t.collidable=row.getInt(2)!=0;
+            }
+        }
+        if (Gdx.files.internal(TerrainMaterial.BASE+"index.json").exists()) {
+            for (JsonValue row:new JsonReader().parse(Gdx.files.internal(TerrainMaterial.BASE+"index.json"))) {
+                TerrainMaterial material=new TerrainMaterial(row);
+                for (int i=0;i<2;i++) for (int j=0;j<2;j++) {
+                    Tile t=catalog.get(id(cell(material.x)+i,cell(material.z)+j));
+                    if (t==null || t.material!=null) throw new IllegalArgumentException("Terrain index");
+                    t.material=material;
+                }
+            }
         }
     }
 
@@ -109,6 +142,14 @@ final class WorldStream implements Disposable {
             return;
         }
         tile.data=data;
+        if (tile.material!=null) {
+            tile.material.load(textures,data.render);
+        }
+        if (data.props!=null) {
+            tile.overlay=new Geometry(STRUCTURES,data.props,textures);
+            visible.add(tile.overlay);
+            data.props=null;
+        }
         tile.geometry=new Geometry(BASE,data.render,textures);
         data.render=null;
         tile.attach(physics);
@@ -145,13 +186,21 @@ final class WorldStream implements Disposable {
             t.detach(physics);
             traffic.removeRoad(t.data.terrain);
             if (t.data.road!=null) traffic.removeRoad(t.data.road);
+            if (t.overlay!=null) {
+                visible.remove(t.overlay);
+                t.overlay.dispose();
+                t.overlay=null;
+            }
             t.geometry.dispose();
             t.geometry=null;
             t.data.close();
             t.data=null;
         }
         Set<Texture> used=new HashSet<>();
-        for (Geometry geo:visible) for (Geometry.Part p:geo.parts) used.add(p.texture);
+        for (Geometry geo:visible) for (Geometry.Part p:geo.parts) {
+            used.add(p.texture);
+            if (p.terrain!=null) p.terrain.retain(used);
+        }
         Iterator<Map.Entry<String,Texture>> it=textures.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<String,Texture> e=it.next();
@@ -161,6 +210,11 @@ final class WorldStream implements Disposable {
             }
         }
         Gdx.app.log("World","Cell "+x+","+z+" retained="+active.size()+" target="+desired.size());
+    }
+
+    boolean belowMap(float y) {
+        Tile tile=catalog.get(current);
+        return tile!=null && tile.data!=null && y<tile.data.lowest-65;
     }
 
     boolean update(float px,float pz) {
@@ -187,6 +241,7 @@ final class WorldStream implements Disposable {
         bind(null);
         for (Tile tile:active) {
             tile.geometry.dispose();
+            if (tile.overlay!=null) tile.overlay.dispose();
             tile.data.close();
         }
         Geometry.releaseTextures(textures);

@@ -19,6 +19,7 @@ final class Geometry implements Disposable {
         Mesh mesh;
         int flags, mount;
         Texture texture;
+        TerrainMaterial terrain;
         String name;
         float[] vertices;
         short[] indices;
@@ -69,6 +70,10 @@ final class Geometry implements Disposable {
     }
 
     static Upload prepare(String base,ByteBuffer b,Set<String> loaded) {
+        return prepare(base,b,loaded,null);
+    }
+
+    static Upload prepare(String base,ByteBuffer b,Set<String> loaded,TerrainMaterial terrain) {
         Upload upload = new Upload();
         try {
         int count = b.getInt();
@@ -84,9 +89,13 @@ final class Geometry implements Disposable {
             String name = new String(ref, StandardCharsets.UTF_8);
             if (!name.isEmpty() && !name.matches("[a-zA-Z0-9_-]+[.]png"))
                 throw new IllegalArgumentException("Invalid texture file");
+            if (terrain!=null && name.equals(terrain.surface)) {
+                part.terrain=terrain;
+                name="";
+            }
             part.name=name;
             if (loaded!=null && !name.isEmpty() && !loaded.contains(name)) {
-                upload.pixels.computeIfAbsent(name, key -> new Pixmap(Gdx.files.internal(base+key)));
+                upload.pixels.computeIfAbsent(name, key -> PackTexture.pixels(PackTexture.resolve(base+key)));
             }
             int nv = b.getInt(), ni = b.getInt();
             if (nv < 1 || nv>65535 || ni<3 || ni%3!=0 || b.remaining()<nv*36L+ni*2L)
@@ -136,7 +145,7 @@ final class Geometry implements Disposable {
         upload.close();
     }
 
-    private static Texture texture(String base,String name,Pixmap pixels) {
+    static Texture texture(String base,String name,Pixmap pixels) {
         if (name.isEmpty()) {
             Pixmap white = new Pixmap(1,1, Pixmap.Format.RGBA8888);
             white.setColor(Color.WHITE);
@@ -145,10 +154,10 @@ final class Geometry implements Disposable {
                     white, Pixmap.Format.RGBA8888, false, false, true));
             return t;
         }
-        com.badlogic.gdx.files.FileHandle path=Gdx.files.internal(base+name);
+        com.badlogic.gdx.files.FileHandle path=PackTexture.resolve(base+name);
         if (!path.exists()) path=Gdx.files.internal("local/geometry/"+name);
         if (!path.exists() && base.equals("local/dealer/")) path=Gdx.files.internal("local/traffic_models/"+name);
-        Texture t=new Texture(new com.badlogic.gdx.graphics.glutils.FileTextureData(path,pixels,null,true));
+        Texture t=PackTexture.create(path,pixels);
         t.setWrap(Texture.TextureWrap.Repeat,Texture.TextureWrap.Repeat);
         t.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
         return t;

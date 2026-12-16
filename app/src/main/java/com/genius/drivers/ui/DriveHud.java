@@ -5,6 +5,10 @@ import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
+import com.badlogic.gdx.graphics.g2d.TextureRegion;
+import com.badlogic.gdx.utils.JsonReader;
+import com.badlogic.gdx.utils.JsonValue;
+import java.util.HashMap;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
 import com.badlogic.gdx.graphics.glutils.ShapeRenderer;
 import com.badlogic.gdx.math.MathUtils;
@@ -19,7 +23,9 @@ import com.genius.drivers.world.DriveView.Control;
 
 /** Driving overlay. Input and rendering share the same normalized touch rectangles. */
 public final class DriveHud implements Disposable {
-    private static final float SQRT2 = (float) Math.sqrt(2);
+    private final HashMap<String,Texture> pages = new HashMap<>();
+    private final HashMap<String,TextureRegion> icons = new HashMap<>();
+    public boolean metric;
     private static final Color WHITE = Color.valueOf("f7fbff");
     private static final Color SILVER = Color.valueOf("c6d0da");
     private static final Color GEAR = Color.valueOf("ffe360");
@@ -41,6 +47,16 @@ public final class DriveHud implements Disposable {
     private float width, height;
 
     public DriveHud() {
+        String root="local/instruments/";
+        for (JsonValue icon:new JsonReader().parse(Gdx.files.internal(root+"controls.json"))) {
+            Texture t=pages.computeIfAbsent(icon.getString("texture"),key->{
+                Texture image=new Texture(Gdx.files.internal(root+key),true);
+                image.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
+                return image;
+            });
+            int[] r=icon.require("rect").asIntArray();
+            icons.put(icon.name,new TextureRegion(t,r[0],r[1],r[2],r[3]));
+        }
         font.setUseIntegerPositions(false);
         font.getRegion().getTexture().setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
     }
@@ -66,31 +82,55 @@ public final class DriveHud implements Disposable {
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
         if (!paused) {
             beginCanvas(Canvas.TOOLBAR);
-            toolbar();
+            strip(0,52,291,60,PANEL);
             shapes.end();
-            beginCanvas(Canvas.PEDALS);
-            pedal(Control.LEFT, view.steer < 0);
-            pedal(Control.RIGHT, view.steer > 0);
-            pedal(Control.THROTTLE, view.throttle > 0);
-            pedal(Control.BRAKE, view.brake > 0);
-            handbrake(view.handbrake > 0);
-            shapes.end();
+            batch.setProjectionMatrix(projection);
+            batch.begin();
+            icon(Control.PAUSE,"pause",false);
+            icon(Control.HOME,"home",false);
+            icon(Control.RESET,"reset",false);
+            icon(Control.SETTINGS,"settings",false);
+            batch.end();
+            canvas(Canvas.PEDALS);
+            batch.setProjectionMatrix(projection);
+            batch.begin();
+            if (!view.tilt) {
+                icon(Control.LEFT,"turn",view.steer<0);
+                icon(Control.RIGHT,"turn",view.steer>0);
+            }
+            icon(Control.THROTTLE,"gas",view.throttle>0);
+            icon(Control.BRAKE,"brake",view.brake>0);
+            icon(Control.HANDBRAKE,"hand",view.handbrake>0);
+            batch.setColor(Color.WHITE);
+            batch.end();
         }
+        Gdx.gl.glEnable(GL20.GL_BLEND);
         beginCanvas(Canvas.INSTRUMENTS);
         float dialX = width - 72, dialY = Math.max(65, height/2 - 252);
         if (paused) {
             shapes.setColor(.02f, .035f, .05f, .65f);
             shapes.rect(0, 0, width, height);
+            shapes.setColor(PANEL);
+            shapes.rect(width/2-264,height/2-148,528,304);
+            shapes.setColor(.1f,.26f,.33f,1);
+            shapes.rect(width/2-230,height/2+5,460,55);
+            shapes.rect(width/2-230,height/2-60,460,55);
         } else {
-            dial(dialX, dialY, driver);
+            shapes.setColor(.02f,.04f,.06f,.34f);
+            shapes.circle(dialX,dialY,64,64);
             if (progress != null) drawProgressPanels();
         }
         shapes.end();
         batch.setProjectionMatrix(projection);
         batch.begin();
         if (paused) {
-            text("PAUSED", width / 2, height / 2 + 19, 33, WHITE);
-            text("Tap to resume", width / 2, height / 2 - 25, 17, CYAN);
+            text("PAUSED",width/2,height/2+105,27,WHITE);
+            text("STEERING",width/2-121,height/2+32,16,SILVER);
+            text(view.tilt?"TILT":"ARROWS",width/2+130,height/2+32,18,view.hasTilt()?CYAN:WHITE);
+            text("SPEED",width/2-121,height/2-32,16,SILVER);
+            text(metric?"KM/H":"MPH",width/2+130,height/2-32,18,CYAN);
+            batch.draw(icons.get("play"),width/2-82,height/2-116,22,24);
+            text("RESUME",width/2+20,height/2-105,19,WHITE);
         } else {
             readout(dialX, dialY, driver);
             if (progress != null) drawProgressText(driver);
@@ -162,129 +202,50 @@ public final class DriveHud implements Disposable {
         }
     }
 
-    private void beginCanvas(Canvas canvas) {
+    public boolean settingTapped(DriveView view) {
+        float w=Gdx.graphics.getWidth(), h=Gdx.graphics.getHeight(), scale=Canvas.INSTRUMENTS.scale(w,h);
+        float x=(Gdx.input.getX()-w/2)/scale, y=(Gdx.input.getY()-h/2)/scale;
+        if (Math.abs(x)>230 || Math.abs(y)>60 || Math.abs(y)<5) return false;
+        if (y>0) metric=!metric;
+        else if (view.hasTilt()) view.tilt=!view.tilt;
+        return true;
+    }
+
+    private void canvas(Canvas canvas) {
         float w = Gdx.graphics.getWidth(), h = Gdx.graphics.getHeight();
         float scale = canvas.scale(w, h);
         width = w / scale;
         height = h / scale;
         projection.setToOrtho2D(0, 0, width, height);
+    }
+
+    private void beginCanvas(Canvas layer) {
+        canvas(layer);
         shapes.setProjectionMatrix(projection);
         shapes.begin(ShapeRenderer.ShapeType.Filled);
     }
 
-    private float x(Control c) { return c.centerX(width); }
-    private float y(Control c) { return height - c.centerY(height); }
-
-    private void toolbar() {
-        float px = x(Control.PAUSE), py = y(Control.PAUSE);
-        float rx = x(Control.RESET), ry = y(Control.RESET);
-        shapes.setColor(.04f, .08f, .12f, .32f);
-        shapes.rect(0, height - 52, rx, 52);
-        shapes.rect(rx, height - 52, 68, 52, shapes.getColor(), Color.CLEAR, Color.CLEAR, shapes.getColor());
-        shapes.setColor(1, 1, 1, .79f);
-        shapes.rect(px - 12, py - 17, 6, 34);
-        shapes.rect(px + 6, py - 17, 6, 34);
-        shapes.triangle(157,py+1,176,py+19,195,py+1);
-        shapes.rect(163,py-16,26,18);
-        shapes.setColor(.04f,.08f,.12f,.85f);
-        shapes.rect(172,py-16,8,12);
-        shapes.setColor(1,1,1,.79f);
-        arc(rx, ry, 15.5f, 135, 444, 3.5f);
-        shapes.triangle(rx - 17, ry + 16, rx - 5, ry + 17, rx - 6, ry + 5);
+    private void icon(Control c,String name,boolean down) {
+        float x=c.centerX(width),y=height-c.centerY(height);
+        float w=Canvas.WIDTH*c.width,h=Canvas.HEIGHT*c.height;
+        if (c==Control.RIGHT) w=-w;
+        if (c.canvas()==Canvas.TOOLBAR) batch.setColor(1,1,1,.88f);
+        else if (!down) batch.setColor(1,1,1,.48f);
+        else if (c==Control.THROTTLE) batch.setColor(.37f,1,.46f,.98f);
+        else batch.setColor(c==Control.LEFT || c==Control.RIGHT ? CYAN : RED);
+        batch.draw(icons.get(name),x-w/2,y-h/2,w,h);
     }
 
-    private void pedal(Control c, boolean down) {
-        float x = x(c), y = y(c), w = Canvas.WIDTH * c.width - 2, h = Canvas.HEIGHT * c.height - 2;
-        boolean steer = c == Control.LEFT || c == Control.RIGHT;
-        float r = steer ? 11 : 8;
-        if (down) shapes.setColor(.15f, .72f, .94f, .27f);
-        else shapes.setColor(.02f, .04f, .06f, .095f);
-        shapes.rect(x - w / 2 + r, y - h / 2, w - 2*r, h);
-        shapes.rect(x - w / 2, y - h / 2 + r, r, h - 2*r);
-        shapes.rect(x + w / 2 - r, y - h / 2 + r, r, h - 2*r);
-        shapes.arc(x + w/2 - r, y + h/2 - r, r, 0, 90, 6);
-        shapes.arc(x - w/2 + r, y + h/2 - r, r, 90, 90, 6);
-        shapes.arc(x - w/2 + r, y - h/2 + r, r, 180, 90, 6);
-        shapes.arc(x + w/2 - r, y - h/2 + r, r, 270, 90, 6);
-        shapes.setColor(1, 1, 1, down ? .95f : .42f);
-        outline(x, y, w, h, r, steer ? 4 : 3);
-        if (steer) {
-            chevron(x, y, c == Control.LEFT ? 180 : 0, 29, 7, 4);
-        } else if (c == Control.BRAKE) {
-            outline(x, y + h / 2 - 20, w * .5f, 9, 3, 2.5f);
-            outline(x, y + h / 2 - 38, w * .5f, 9, 3, 2.5f);
-        } else {
-            chevron(x, y + h/2 - 21, 90, 14, 3.3f, 2);
-            chevron(x, y + h/2 - 36, 90, 10, 2.5f, 1.8f);
-        }
-    }
-
-    /** A hollow arrow with round caps. The tip points in the specified direction. */
-    private void chevron(float x, float y, float direction, float span, float radius, float stroke) {
-        float dx = MathUtils.cosDeg(direction), dy = MathUtils.sinDeg(direction);
-        float tx = x + span/2 * dx, ty = y + span/2 * dy;
-        float ix = tx - radius * SQRT2 * dx, iy = ty - radius * SQRT2 * dy;
-        arc(tx, ty, radius, direction - 45, direction + 45, stroke);
-        for (int side = -1; side <= 1; side += 2) {
-            float arm = direction + 135 * side;
-            float ex = tx + span * SQRT2 * MathUtils.cosDeg(arm);
-            float ey = ty + span * SQRT2 * MathUtils.sinDeg(arm);
-            float nx = radius * MathUtils.cosDeg(direction + 45 * side);
-            float ny = radius * MathUtils.sinDeg(direction + 45 * side);
-            shapes.rectLine(tx + nx, ty + ny, ex + nx, ey + ny, stroke);
-            shapes.rectLine(ix, iy, ex - nx, ey - ny, stroke);
-            arc(ex, ey, radius, arm - 90, arm + 90, stroke);
-        }
-    }
-
-    private void handbrake(boolean down) {
-        float x = x(Control.HANDBRAKE), y = y(Control.HANDBRAKE);
-        if (down) shapes.setColor(RED);
-        else shapes.setColor(1, 1, 1, .53f);
-        arc(x, y, 28, 0, 360, 5);
-        arc(x, y, 40, 135, 225, 5);
-        arc(x, y, 40, -45, 45, 5);
-        shapes.rect(x - 3.5f, y - 4, 7, 22);
-        shapes.circle(x, y - 13, 3.8f, 12);
-    }
-
-    private void dial(float x, float y, SuperDriftController driver) {
-        shapes.setColor(.02f, .04f, .06f, .34f);
-        shapes.circle(x, y, 64, 64);
-        float redline = markAngle(driver.maxRpm());
-        shapes.setColor(.9f, .94f, 1, .72f);
-        arc(x, y, 64, redline, markAngle(0), 1.6f);
-        shapes.setColor(RED);
-        arc(x, y, 64, 0, redline, 2.5f);
-        for (int i = 0; i <= 20; ++i) {
-            float a = markAngle(i * 500), dx = MathUtils.cosDeg(a), dy = MathUtils.sinDeg(a);
-            shapes.setColor(a < redline ? RED : SILVER);
-            float r = i % 2 == 0 ? 58 : 61;
-            shapes.rectLine(x + r*dx, y + r*dy, x + 64*dx, y + 64*dy, 1.5f);
-        }
-        shapes.setColor(CYAN);
-        arc(x, y, 11, 0, 360, 1.5f);
-        float a = needleAngle(driver.rpm()), dx = MathUtils.cosDeg(a), dy = MathUtils.sinDeg(a);
-        shapes.setColor(RED);
-        shapes.triangle(x - 2*dy, y + 2*dx, x + 2*dy, y - 2*dx, x + 58*dx, y + 58*dy);
-        shapes.setColor(WHITE);
-        shapes.circle(x, y, 4.5f, 12);
-    }
-
-    private void readout(float x, float y, SuperDriftController driver) {
-        for (int i = 0; i < MARKS.length; ++i) {
-            float a = markAngle(i * 1000);
-            text(MARKS[i], x + 52 * MathUtils.cosDeg(a), y + 52 * MathUtils.sinDeg(a), 8, SILVER);
-        }
+    private void readout(float x,float y,SuperDriftController driver) {
+        batch.setColor(1,1,1,.88f);
+        batch.draw(icons.get("dial"),x-64,y-64,128,128);
+        batch.setColor(Color.WHITE);
+        batch.draw(icons.get("needle"),x-6,y-6.5f,6,6.5f,66,13,1,1,needleAngle(driver.rpm()));
         text("AT", x - 30, y + 16, 12, WHITE);
         text(gearLabel(driver.gear(), driver.shifting()), x, y + 27, 18, GEAR);
         speed.setLength(0);
-        text(speed.append((int) driver.mph()), x, y - 26, 18, WHITE);
-        text("MPH", x + 44, y - 26, 11, WHITE);
-    }
-
-    private static float markAngle(float rpm) {
-        return 259f * (1 - MathUtils.clamp(rpm / 10000f, 0, 1));
+        text(speed.append((int)(driver.mph()*(metric?1.609344f:1f))),x,y-26,18,WHITE);
+        text(metric?"KM/H":"MPH",x,y-43,9,WHITE);
     }
 
     // Needle travel differs from the printed scale. Keep both independently calibrated.
@@ -311,35 +272,8 @@ public final class DriveHud implements Disposable {
         font.draw(batch, value, x, y + height / 2, 0, align, false);
     }
 
-    private void outline(float x, float y, float w, float h, float r, float stroke) {
-        float left = x - w/2 + r, right = x + w/2 - r, top = y + h/2 - r, bottom = y - h/2 + r;
-        shapes.rectLine(left, top+r, right, top+r, stroke);
-        shapes.rectLine(left, bottom-r, right, bottom-r, stroke);
-        shapes.rectLine(left-r, top, left-r, bottom, stroke);
-        shapes.rectLine(right+r, top, right+r, bottom, stroke);
-        arc(right, top, r, 0, 90, stroke);
-        arc(left, top, r, 90, 180, stroke);
-        arc(left, bottom, r, 180, 270, stroke);
-        arc(right, bottom, r, 270, 360, stroke);
-    }
-
-    private void arc(float x, float y, float radius, float start, float end, float stroke) {
-        int segments = Math.max(6, (int) Math.ceil((end - start) * radius / 240f));
-        float inner = radius - stroke/2, outer = radius + stroke/2;
-        float dx = MathUtils.cosDeg(start), dy = MathUtils.sinDeg(start);
-        for (int i = 1; i <= segments; i++) {
-            float a = start + (end - start) * i / segments;
-            float nx = MathUtils.cosDeg(a), ny = MathUtils.sinDeg(a);
-            shapes.triangle(x + inner*dx, y + inner*dy, x + outer*dx, y + outer*dy,
-                    x + inner*nx, y + inner*ny);
-            shapes.triangle(x + outer*dx, y + outer*dy, x + outer*nx, y + outer*ny,
-                    x + inner*nx, y + inner*ny);
-            dx = nx;
-            dy = ny;
-        }
-    }
-
     @Override public void dispose() {
+        for (Texture page:pages.values()) page.dispose();
         font.dispose();
         batch.dispose();
         shapes.dispose();

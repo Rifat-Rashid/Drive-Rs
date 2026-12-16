@@ -97,6 +97,9 @@ public final class SuperDriftController {
     public float rpmScale() { return driver.engine.rpmScale; }
     public float maxRpm() { return config.engine.maxRPM; }
     public float turboPressure() { return driver.engine.boostPressure(); }
+    public float turboRpmScale() { return driver.engine.turboRpmScale(); }
+    public float turboTimeAtMaxPressure() { return driver.engine.turboTimeAtMaxPressure(); }
+    public float currentHorsepowerOutput() { return driver.engine.currentHorsepowerOutput(); }
     public float power() { return driver.engine.power; }
     public float torque() { return driver.engine.torque; }
     public int gear() { return driver.engine.gear; }
