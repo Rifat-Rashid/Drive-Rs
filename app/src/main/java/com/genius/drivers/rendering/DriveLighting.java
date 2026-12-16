@@ -23,6 +23,7 @@ final class DriveLighting implements Disposable {
     private final WeatherCycle weather;
     final SunShafts shafts=new SunShafts();
     final StreetLights streets=new StreetLights();
+    final CoastalWater ocean;
     // One sampler for both cascades. The surface shader already uses all sixteen ES3 units.
     static final int CASCADE_SIZE=1024;
     static final float NEAR_SPAN=56, FAR_SPAN=224;
@@ -89,6 +90,7 @@ final class DriveLighting implements Disposable {
     }
 
     DriveLighting(WeatherCycle weather) {
+        ocean=new CoastalWater(weather);
         this.weather=weather;
         lens.near=.22f;
         lens.far=128;
@@ -301,7 +303,8 @@ final class DriveLighting implements Disposable {
         probe.setUniformi("u_ground",0);
     }
 
-    void endReflection(Sky sky,CityLight city) {
+    void endReflection(Sky sky,CityLight city,boolean openWorld) {
+        if (openWorld) ocean.draw(lens,sky);
         sky.draw(lens,null,city,true);
         reflections.end();
         face=(face+1)%6;
@@ -333,7 +336,8 @@ final class DriveLighting implements Disposable {
                     if (part.terrain!=null) part.terrain.bind(probe);
                 }
                 if (cutout || program==probe) part.texture.bind(0);
-                part.mesh.render(program,GL20.GL_TRIANGLES);
+                if (ocean.available()) part.mesh.render(program,GL20.GL_TRIANGLES,0,part.landIndices);
+                else part.mesh.render(program,GL20.GL_TRIANGLES);
             }
         }
         program.setUniformi("u_cutout",0);
@@ -440,6 +444,7 @@ final class DriveLighting implements Disposable {
         probe.dispose();
         rain.dispose();
         shafts.dispose();
+        ocean.dispose();
         previous.clear();
     }
 }

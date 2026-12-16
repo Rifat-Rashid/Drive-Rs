@@ -141,6 +141,7 @@ public final class DriveRenderer implements Disposable {
             if (!holdWeather) weather.advance(delta);
             else if (weather.rain>0) weather.animateRain(delta);
             bend.advance(delta);
+            if (lighting!=null) lighting.ocean.advance(delta);
             if (cockpit.active) cockpit.advanceGlass(delta);
         }
     }
@@ -351,7 +352,7 @@ public final class DriveRenderer implements Disposable {
             if (lighting.beginReflection(scene,lightOrigin,atRest)) {
                 // Capture nearby traffic and scenery, never the reflecting vehicle itself.
                 actors(showTraffic,null);
-                lighting.endReflection(sky,city);
+                lighting.endReflection(sky,city,detail);
             }
         } else if (lighting!=null) {
             lighting.dispose();
@@ -497,6 +498,7 @@ public final class DriveRenderer implements Disposable {
             }
             if (near) foliage.draw(camera,shader,world);
         }
+        if (lighting!=null && world!=null && circuit==null && testStraight==null) lighting.ocean.draw(camera,sky);
         if (showroom==null) sky.draw(camera,garage ? light : null,city,enhanced);
         shader.bind();
         if (resolve) shader.setUniformi("u_resolve",2);
@@ -613,7 +615,8 @@ public final class DriveRenderer implements Disposable {
     private void render(Geometry.Part part,int mode) {
         shader.setUniformi("u_mode",mode);
         part.texture.bind(0);
-        part.mesh.render(shader,GL20.GL_TRIANGLES);
+        int count=lighting!=null && lighting.ocean.available() ? part.landIndices : part.mesh.getNumIndices();
+        if (count>0) part.mesh.render(shader,GL20.GL_TRIANGLES,0,count);
     }
 
     @Override public void dispose() {

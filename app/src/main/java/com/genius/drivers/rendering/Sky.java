@@ -30,6 +30,8 @@ final class Sky implements Disposable {
         target.setUniformf("u_weather",weather.clouds,weather.storm,weather.rain,weather.wet);
     }
 
+    void bindClouds(int unit) { clouds.bind(unit); }
+
     void bindSurface(ShaderProgram target) {
         atmosphere(target);
         if (weather.wet>0) clouds.bind(14);

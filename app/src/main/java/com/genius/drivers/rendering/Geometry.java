@@ -18,6 +18,7 @@ final class Geometry implements Disposable {
         final BoundingBox bounds = new BoundingBox();
         Mesh mesh;
         int flags, mount;
+        int landIndices;
         Texture texture;
         TerrainMaterial terrain;
         String name;
@@ -114,6 +115,8 @@ final class Geometry implements Disposable {
             b.asShortBuffer().get(indices);
             b.position(b.position()+ni*2);
             for (short index : indices) if ((index & 65535)>=nv) throw new IllegalArgumentException("Bad index");
+            part.landIndices=part.flags==0 && size==0 && base.equals("local/chunks/")
+                    ? CoastalWater.partition(vertices,indices) : ni;
             part.lampKind=StreetLights.kind(name);
             part.emitters=StreetLights.extract(part.lampKind,vertices,indices);
             part.vertices=vertices;

@@ -301,7 +301,7 @@ final class DriveGame extends ApplicationAdapter {
             spawn = "grove".equals(run) ? new float[]{-1923.75f,84.57f,-822.56f,70.1f}
                     : "lamps".equals(run) ? new float[]{-479.2f,24.52f,3600.0f,97.4f}
                     : "coast".equals(run) ? new float[]{-4633,14.07f,1220,-35}
-                    : "beach".equals(run) ? new float[]{-3821,10.58f,2219,-36}
+                    : "beach".equals(run) ? new float[]{-3808,11.24f,2180,-49}
                     : "cones".equals(run) ? new float[]{-494.006f,25.462f,3342.466f,90}
                     : new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
