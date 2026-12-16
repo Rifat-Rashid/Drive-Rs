@@ -146,6 +146,7 @@ final class Geometry implements Disposable {
         }
         com.badlogic.gdx.files.FileHandle path=Gdx.files.internal(base+name);
         if (!path.exists()) path=Gdx.files.internal("local/geometry/"+name);
+        if (!path.exists() && base.equals("local/dealer/")) path=Gdx.files.internal("local/traffic_models/"+name);
         Texture t=new Texture(new com.badlogic.gdx.graphics.glutils.FileTextureData(path,pixels,null,true));
         t.setWrap(Texture.TextureWrap.Repeat,Texture.TextureWrap.Repeat);
         t.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);

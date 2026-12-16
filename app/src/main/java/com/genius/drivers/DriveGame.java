@@ -60,11 +60,16 @@ final class DriveGame extends ApplicationAdapter {
         }
         JsonReader reader = new JsonReader();
         vehicles = reader.parse(Gdx.files.internal("local/garage.json"));
+        if (Gdx.files.internal("local/dealer/cars.json").exists()) {
+            JsonValue dealer = reader.parse(Gdx.files.internal("local/dealer/cars.json"));
+            while (dealer.size>0) vehicles.addChild(dealer.remove(0));
+        }
         save = Gdx.app.getPreferences("driving-v1");
+        progress = new PlayerProgress(run==null ? save : null);
         mode = SuperDriftController.Mode.SIMCADE;
         if (run==null) {
             String id=save.getString("car","");
-            for (int i=0;i<vehicles.size;i++) if (vehicles.get(i).getString("id").equals(id)) selected=i;
+            for (int i=0;i<vehicles.size;i++) if (vehicles.get(i).getString("id").equals(id) && progress.owns(id)) selected=i;
             int choice=save.getInteger("mode",1);
             if (choice>=0 && choice<3) mode=SuperDriftController.Mode.values()[choice];
         }
@@ -72,10 +77,9 @@ final class DriveGame extends ApplicationAdapter {
         renderer = new DriveRenderer(traffic);
         Gdx.input.setInputProcessor(view);
         hud = new DriveHud();
-        progress = new PlayerProgress(run==null ? save : null);
         hud.setProgress(progress);
         paint = new PaintShop(save,progress);
-        garage = new Garage(paint);
+        garage = new Garage(paint,progress);
         event = progress.event();
         map = new EventMap(progress);
         choosing = run==null;
@@ -115,9 +119,10 @@ final class DriveGame extends ApplicationAdapter {
             String origin = "road".equals(run) || "manual".equals(run) || "highway".equals(run) ? "spawn.json" : "roundabout.json";
             spawn = new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
-        paint.select(vehicle.getString("id"));
-        renderer.setPaint(paint.material);
-        renderer.setVehicle(config,GEOMETRY,vehicle.getString("mesh"));
+        boolean offer=vehicle.has("currency");
+        paint.select(vehicle.getString("id"),offer,vehicle.get("paint"),vehicle.getBoolean("paintAvailable",!offer));
+        renderer.setPaint(paint.available()?paint.material:null);
+        renderer.setVehicle(config,offer?"local/dealer/":GEOMETRY,vehicle.getString("mesh"));
         reset();
         if (choosing) for (int i=0;i<100;i++) scene.step(command);
         Gdx.app.log("Drive","Ready "+vehicle.getString("name")+" wheels="+config.count+" mass="+config.mass);
@@ -133,7 +138,8 @@ final class DriveGame extends ApplicationAdapter {
             clearance=Math.max(clearance,config.radius[i]-config.wheelY[i]+config.suspensionDistance[i]);
         scene.reset(spawn[0],spawn[1]+clearance,spawn[2],spawn[3]);
         if (!flat && !renderer.stream(spawn[0],spawn[2])) throw new IllegalStateException("Start outside world");
-        progress.beginDrive(vehicles.get(selected).getString("id"),scene.state());
+        boolean owned = progress.beginDrive(vehicles.get(selected).getString("id"),scene.state());
+        if (!choosing && !owned) throw new IllegalStateException("Unowned vehicle");
         view.reset();
         accumulator = 0;
         paused = false;
@@ -150,14 +156,19 @@ final class DriveGame extends ApplicationAdapter {
         if (!flat && !renderer.stream(scene.state().x,scene.state().z)) reset();
         view.sample();
         if (choosing) {
-            switch (garage.input()) {
+            String id=vehicles.get(selected).getString("id");
+            switch (garage.input(id)) {
                 case NEXT: loadVehicle(selected+1); break;
                 case PREVIOUS: loadVehicle(selected-1); break;
                 case MODE:
                     mode=SuperDriftController.Mode.values()[(mode.ordinal()+1)%3];
                     driver.setMode(mode);
                     break;
+                case BUY:
+                    progress.buyCar(id);
+                    break;
                 case DRIVE:
+                    if (!progress.owns(id)) break;
                     save.putString("car",vehicles.get(selected).getString("id")).putInteger("mode",mode.ordinal()).flush();
                     choosing=false;
                     reset();
@@ -203,7 +214,7 @@ final class DriveGame extends ApplicationAdapter {
                 return;
             }
         }
-        if (!paused && Gdx.input.justTouched() && Gdx.input.getY()<Gdx.graphics.getWidth()*.052f &&
+        if (run==null && !paused && Gdx.input.justTouched() && Gdx.input.getY()<Gdx.graphics.getWidth()*.052f &&
                 Math.abs(Gdx.input.getX()/(float)Gdx.graphics.getWidth()-.137f)<.019f) {
             audio.pause();
             event.abort();

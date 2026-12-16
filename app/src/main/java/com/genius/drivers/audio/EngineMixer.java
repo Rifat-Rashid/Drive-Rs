@@ -70,10 +70,11 @@ final class EngineMixer {
         lowOn = new Loop(root, car.require("lowAccelClip"), random);
         highOff = new Loop(root, car.require("highDecelClip"), random);
         lowOff = new Loop(root, car.require("lowDecelClip"), random);
-        idle = new Loop(root, car.require("idleClip"), random);
+        idle = car.has("idleClip") ? new Loop(root, car.get("idleClip"), random) : null;
         skid = new Loop(root, car.require("skidClip"), null);
         JsonValue choices = audio.require("softSkids");
-        softSkid = new Loop(root, choices.get(random.nextInt(choices.size)), null);
+        softSkid = new Loop(root, car.has("softSkidClip") ? car.get("softSkidClip")
+                : choices.get(random.nextInt(choices.size)), null);
         rearRight = car.require("rearWheels").getInt(0);
         rearLeft = car.require("rearWheels").getInt(1);
         lowPitchMin = car.getFloat("lowPitchMin");
@@ -107,12 +108,12 @@ final class EngineMixer {
         float on = volumeMultiplier * (reverse ? .5f : 1);
         float off = decelVolumeMultiplier * (reverse ? .5f : 1);
         float lowCoast = off * coast * low;
-        if (mph < 5) {
+        if (idle != null && mph < 5) {
             float gain = volumeMultiplier * coast * low * (rev > 0 ? .15f / rev : 15000.001f);
             idle.target((idlePitchMultiplier + lowRate) * .5f, idleVolumeMultiplier * Math.min(gain, 1), volumeAlpha);
             // Idle replaces the low coast voice at zero revs. This write follows reverse attenuation.
             lowCoast = coast * low * decelVolumeMultiplier * Math.min(1, rev / .15f);
-        } else {
+        } else if (idle != null) {
             idle.stop();
         }
         float blend = ease ? volumeAlpha : 1;
@@ -139,7 +140,7 @@ final class EngineMixer {
         lowOn.add(mix);
         highOff.add(mix);
         lowOff.add(mix);
-        idle.add(mix);
+        if (idle != null) idle.add(mix);
         skid.add(mix);
         softSkid.add(mix);
         for (int i = 0; i < mix.length; i++) {

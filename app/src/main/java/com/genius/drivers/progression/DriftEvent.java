@@ -81,11 +81,7 @@ public final class DriftEvent {
         driftCar = eligible;
     }
 
-    private static float now() {
-        return (float)(System.currentTimeMillis() / 1000.0);
-    }
-
-    public float cooldownSeconds() { return Math.max(0, cooldownUntil - now()); }
+    public float cooldownSeconds() { return Math.max(0, cooldownUntil - player.epochSeconds()); }
 
     public boolean mapAvailable() {
         return phase == Phase.FREE && cooldownSeconds() < 1 && !player.lowFuel();
@@ -186,7 +182,7 @@ public final class DriftEvent {
             phase = Phase.FINISHED;
             record = Math.max(record, score);
             plays++;
-            cooldownUntil = now() + 900f;
+            cooldownUntil = player.epochSeconds() + 900f;
             player.completeDrift();
             return;
         }

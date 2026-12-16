@@ -7,44 +7,99 @@ import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.simulation.SuperDriftController;
 
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.LongSupplier;
+
 /** Local player records. Free driving does not complete an event or grant its reward. */
 public final class PlayerProgress {
+    public enum Currency { CREDITS, GOLD, NONE }
+
+    private static final class Car {
+        final JsonValue settings;
+        final Currency currency;
+        final int cost;
+        final float ratio;
+        boolean owned;
+
+        Car(JsonValue settings, Preferences preferences) {
+            this.settings = settings;
+            if (settings.getBoolean("starter", false)) {
+                currency = Currency.NONE;
+                cost = 0;
+                ratio = 0;
+                owned = true;
+            } else {
+                String sale = settings.getString("currency", "");
+                currency = "CREDITS".equals(sale) ? Currency.CREDITS
+                        : "GOLD".equals(sale) ? Currency.GOLD : Currency.NONE;
+                cost = settings.getInt("cost", -1);
+                ratio = settings.getFloat("powerToWeightRatio", 0);
+                owned = offered() && preferences != null && preferences.getBoolean("owned." + settings.name, false);
+            }
+        }
+
+        boolean offered() {
+            return currency != Currency.NONE && cost > 0 && ratio > 0 && Float.isFinite(ratio);
+        }
+    }
+
     private static final float MILES_PER_METRE = .000621371204f;
     private final Preferences preferences;
-    private final JsonValue gauges;
+    private final LongSupplier clock;
+    private final Map<String, Car> cars = new HashMap<>();
     private final int[] thresholds;
     private final float noticeDuration, tankSeconds;
-    private final int gold, refuelCost;
+    private final int refuelCost, dailyTickets;
     private final DriftEvent event;
-    private int credits, xp, level, tickets;
+    private int credits, gold, xp, level, tickets;
     private float x, y, z;
     private float totalMiles, driveMiles, bestDrift, noticeSeconds;
     private float tankSize, mpg, gallons, fuelSeconds;
-    private boolean drifting;
+    private float ticketResetHour;
+    private boolean drifting, driving;
     private String notice;
 
     /** Pass null for transient measurement runs. */
     public PlayerProgress(Preferences preferences) {
-        this(preferences, new JsonReader().parse(Gdx.files.internal("local/progression/rules.json")));
+        this(preferences, new JsonReader().parse(Gdx.files.internal("local/progression/rules.json")),
+                Gdx.files.internal("local/dealer/cars.json").exists());
     }
 
     PlayerProgress(Preferences preferences, JsonValue data) {
+        this(preferences, data, true);
+    }
+
+    PlayerProgress(Preferences preferences, JsonValue data, boolean dealerAvailable) {
+        this(preferences, data, dealerAvailable, System::currentTimeMillis);
+    }
+
+    PlayerProgress(Preferences preferences, JsonValue data, boolean dealerAvailable, LongSupplier clock) {
         if (data.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Progress data version");
         this.preferences = preferences;
+        this.clock = clock;
         thresholds = data.require("thresholds").asIntArray();
         if (thresholds.length < 2) throw new IllegalArgumentException("Missing XP thresholds");
-        gauges = data.require("gauges");
+        for (JsonValue settings : data.require("gauges")) {
+            if (!dealerAvailable && !settings.getBoolean("starter", false)) continue;
+            Car car = new Car(settings, preferences);
+            if (!car.owned && !car.offered()) continue;
+            if (cars.put(settings.name, car) != null) throw new IllegalArgumentException("Duplicate vehicle");
+        }
         noticeDuration = data.getFloat("notificationSeconds");
         credits = data.getInt("credits");
         gold = data.getInt("gold");
-        tickets = data.getInt("tickets");
+        dailyTickets = data.getInt("tickets");
+        tickets = dailyTickets;
         refuelCost = data.getInt("refuelCost");
         tankSeconds = data.getFloat("fuelSeconds");
         if (refuelCost <= 0 || !(tankSeconds > 1)) throw new IllegalArgumentException("Invalid refuel data");
         fuelSeconds = tankSeconds;
         if (preferences != null) {
             credits = preferences.getInteger("credits", credits);
+            gold = preferences.getInteger("gold", gold);
             tickets = preferences.getInteger("tickets", tickets);
+            ticketResetHour = preferences.getFloat("tickets.resetHour", 0);
             xp = preferences.getInteger("xp", 0);
             totalMiles = preferences.getFloat("miles", 0);
             bestDrift = preferences.getFloat("bestDrift", 0);
@@ -52,11 +107,33 @@ public final class PlayerProgress {
         level = levelFor(xp, thresholds);
         JsonValue events = data.get("driftEvents");
         event = events == null || events.size == 0 ? null : new DriftEvent(this, events.get(0), preferences);
+        refreshTickets();
     }
 
-    /** Re-anchor on every reposition so spawning and recovery are not counted as distance. */
-    public void beginDrive(String id, VehicleState state) {
-        JsonValue car = gauges.require(id);
+    /** A rolling UTC interval. The original converts whole epoch seconds to float before division. */
+    private void refreshTickets() {
+        if (preferences == null) return;
+        float hour = (float)(clock.getAsLong() / 1000L) / 3600f;
+        if (hour < ticketResetHour) return;
+        // A profile created before the reset clock was added keeps its existing balance.
+        if (ticketResetHour > 0) tickets = dailyTickets;
+        ticketResetHour = hour + 24f;
+        preferences.putFloat("tickets.resetHour", ticketResetHour).putInteger("tickets", tickets).flush();
+    }
+
+    float epochSeconds() { return (float)(clock.getAsLong() / 1000.0); }
+
+    /** Re-anchor on reposition. Garage previews cannot drive or enter an event. */
+    public boolean beginDrive(String id, VehicleState state) {
+        driving = owns(id);
+        drifting = false;
+        notice = null;
+        driveMiles = 0;
+        if (!driving) {
+            if (event != null) event.onDrive("", false);
+            return false;
+        }
+        JsonValue car = cars.get(id).settings;
         if (event != null) event.onDrive(id, car.getBoolean("driftCar", false));
         tankSize = car.getFloat("fuelTankSize");
         mpg = car.getFloat("milesPerGallon");
@@ -65,12 +142,11 @@ public final class PlayerProgress {
         x = state.x;
         y = state.y;
         z = state.z;
-        driveMiles = 0;
-        drifting = false;
-        notice = null;
+        return true;
     }
 
     public void step(VehicleState state, SuperDriftController driver) {
+        if (!driving) return;
         travel(state);
         if (event != null) event.step(state, driver.driftIncrement(), SuperDriftController.FIXED_SECONDS);
         if (drifting && !driver.drifting()) {
@@ -101,8 +177,9 @@ public final class PlayerProgress {
         noticeSeconds = noticeDuration;
     }
 
-    /** Call during active free-roam frames. Fuel time is separate from the distance gauge. */
+    /** Call during active driving frames. Fuel time is separate from the distance gauge. */
     public void update(float smoothedDelta) {
+        refreshTickets();
         if (!(smoothedDelta > 0) || !Float.isFinite(smoothedDelta)) return;
         fuelSeconds = Math.max(0, fuelSeconds - smoothedDelta);
         if (notice != null && (noticeSeconds -= smoothedDelta) <= 0) notice = null;
@@ -112,7 +189,52 @@ public final class PlayerProgress {
         if (preferences == null) return;
         if (event != null) event.save(preferences);
         preferences.putFloat("miles", totalMiles).putFloat("bestDrift", bestDrift)
-                .putInteger("credits", credits).putInteger("tickets", tickets).putInteger("xp", xp).flush();
+                .putInteger("credits", credits).putInteger("gold", gold)
+                .putInteger("tickets", tickets).putInteger("xp", xp).flush();
+    }
+
+    public boolean owns(String id) {
+        Car car = cars.get(id);
+        return car != null && car.owned;
+    }
+
+    public int price(String id) {
+        Car car = cars.get(id);
+        return car != null ? car.cost : -1;
+    }
+
+    public Currency currency(String id) {
+        Car car = cars.get(id);
+        return car != null ? car.currency : Currency.NONE;
+    }
+
+    public boolean canBuy(String id) {
+        Car car = cars.get(id);
+        return car != null && !car.owned && car.offered()
+                && car.cost <= (car.currency == Currency.CREDITS ? credits : gold);
+    }
+
+    /** The garage invokes this only after the Buy action for the selected vehicle. */
+    public boolean buyCar(String id) {
+        if (!canBuy(id)) return false;
+        Car car = cars.get(id);
+        if (car.currency == Currency.CREDITS) credits -= car.cost;
+        else gold -= car.cost;
+        car.owned = true;
+        xp += purchaseXp(car.ratio);
+        level = levelFor(xp, thresholds);
+        if (preferences != null) preferences.putBoolean("owned." + id, true);
+        save();
+        return true;
+    }
+
+    static int purchaseXp(float powerToWeight) {
+        if (powerToWeight > .9f) return 25000;
+        if (powerToWeight > .45f) return 10000;
+        if (powerToWeight > .25f) return 5000;
+        if (powerToWeight > .2f) return 2000;
+        if (powerToWeight > .14f) return 1000;
+        return 500;
     }
 
     /** Commit the selected in-game item and its price together after an explicit purchase tap. */
@@ -131,6 +253,7 @@ public final class PlayerProgress {
     }
 
     void completeDrift() {
+        refreshTickets();
         if (event == null || !event.finished() || tickets <= 0) throw new IllegalStateException("Invalid finish");
         credits += event.creditsWon();
         xp += event.xpWon();
@@ -152,7 +275,7 @@ public final class PlayerProgress {
     public float levelProgress() { return Math.min(1, (float) xp / nextLevelXp()); }
     public int credits() { return credits; }
     public int gold() { return gold; }
-    public int tickets() { return tickets; }
+    public int tickets() { refreshTickets(); return tickets; }
     public float totalMiles() { return totalMiles; }
     public float driveMiles() { return driveMiles; }
     public float bestDrift() { return bestDrift; }

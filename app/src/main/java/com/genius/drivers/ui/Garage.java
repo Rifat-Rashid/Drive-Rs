@@ -8,10 +8,11 @@ import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.utils.*;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.vehicles.PaintShop;
+import com.genius.drivers.progression.PlayerProgress;
 import com.genius.drivers.simulation.SuperDriftController.Mode;
 
 public final class Garage implements Disposable {
-    public enum Action { NONE, PREVIOUS, NEXT, MODE, DRIVE }
+    public enum Action { NONE, PREVIOUS, NEXT, MODE, DRIVE, BUY }
     private final ShapeRenderer ui = new ShapeRenderer();
     private final SpriteBatch batch = new SpriteBatch();
     private final BitmapFont font = new BitmapFont();
@@ -22,17 +23,25 @@ public final class Garage implements Disposable {
     private float angle;
 
     private final PaintShop paint;
+    private final PlayerProgress player;
+    private boolean confirm;
     private static final int COLUMNS=9, PITCH=42, SIDE=COLUMNS*PITCH;
 
-    public Garage(PaintShop paint) {
+    public Garage(PaintShop paint,PlayerProgress player) {
+        this.player=player;
         this.paint=paint;
         font.getRegion().getTexture().setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
     }
 
-    public Action input() {
+    public Action input(String id) {
         if (!Gdx.input.justTouched()) return Action.NONE;
         float x=Gdx.input.getX()/(float)Gdx.graphics.getWidth();
         float y=Gdx.input.getY()/(float)Gdx.graphics.getHeight();
+        if (confirm) {
+            confirm=false;
+            if (Math.abs(x*width-(width/2+140))<115 && y*720>384 && y*720<456) return Action.BUY;
+            return Action.NONE;
+        }
         if (paint.open) {
             float dx=x*width-(width-SIDE-30), dy=y*720-168;
             if (y>.84f) {
@@ -46,12 +55,16 @@ public final class Garage implements Disposable {
             return Action.NONE;
         }
         if (y>.84f && Math.abs(x-.5f)<.09f) {
-            paint.open=true;
+            if (paint.editable() && player.owns(id)) paint.open=true;
             return Action.NONE;
         }
         if (y<.23f && Math.abs(x-.31f)<.064f) return Action.PREVIOUS;
         if (y<.23f && Math.abs(x-.69f)<.064f) return Action.NEXT;
-        if (y>.84f && x*width>=width-245) return Action.DRIVE;
+        if (y>.84f && x*width>=width-245) {
+            if (player.owns(id)) return Action.DRIVE;
+            confirm=player.canBuy(id);
+            return Action.NONE;
+        }
         if (y>.77f && x<.28f) return Action.MODE;
         return Action.NONE;
     }
@@ -76,6 +89,9 @@ public final class Garage implements Disposable {
     }
 
     public void draw(JsonValue car, Mode mode) {
+        String id=car.getString("id");
+        boolean owned=player.owns(id), canBuy=player.canBuy(id);
+        String price=player.price(id)+" "+(player.currency(id)==PlayerProgress.Currency.GOLD?"GOLD":"CR");
         width = 720f*Gdx.graphics.getWidth()/Gdx.graphics.getHeight();
         projection.setToOrtho2D(0,0,width,720);
         ui.setProjectionMatrix(projection);
@@ -88,7 +104,7 @@ public final class Garage implements Disposable {
         ui.setColor(.02f,.025f,.035f,.68f);
         if (!paint.open) {
             for (int i=0;i<3;i++) ui.rect(width-286,488-i*57,286,48);
-            ui.rect(width*.41f,17,width*.18f,83);
+            if (owned && paint.editable()) ui.rect(width*.41f,17,width*.18f,83);
         } else {
             float left=width-SIDE-30;
             ui.rect(left-13,119,SIDE+26,484);
@@ -111,6 +127,7 @@ public final class Garage implements Disposable {
             }
         }
         ui.setColor(.04f,.68f,.93f,.95f);
+        if (!owned && !canBuy) ui.setColor(.17f,.21f,.27f,.95f);
         ui.rect(width-245,17,210,83);
         ui.setColor(white);
         if (!paint.open) for (int sign : new int[]{-1,1}) {
@@ -118,13 +135,27 @@ public final class Garage implements Disposable {
             ui.rectLine(c-10*sign,643,c+10*sign,665,8);
             ui.rectLine(c-10*sign,687,c+10*sign,665,8);
         }
-        if (!paint.open) ui.triangle(width-89,38,width-89,79,width-51,58);
+        if (!paint.open && owned) ui.triangle(width-89,38,width-89,79,width-51,58);
+        if (confirm) {
+            ui.setColor(.02f,.035f,.065f,.97f);
+            ui.rect(width/2-306,224,612,272);
+            ui.setColor(.04f,.68f,.93f,1);
+            ui.rect(width/2+25,264,230,72);
+        }
         ui.end();
         batch.setProjectionMatrix(projection);
         batch.begin();
         label("GARAGE",38,677,21,white,Align.left);
         label(car.getString("name").toUpperCase(java.util.Locale.ROOT),width/2,694,28,white,Align.center);
-        label("OWNED",width/2,646,15,cyan,Align.center);
+        label(owned?"OWNED":price,width/2,646,15,cyan,Align.center);
+        if (confirm) {
+            label("BUY "+car.getString("name")+"?",width/2,459,22,white,Align.center);
+            label(price,width/2,408,21,cyan,Align.center);
+            label("CANCEL",width/2-140,312,18,white,Align.center);
+            label("BUY",width/2+140,312,18,white,Align.center);
+            batch.end();
+            return;
+        }
         if (paint.open) {
             float left=width-SIDE-30;
             label("CR "+paint.credits(),width-36,679,20,white,Align.right);
@@ -137,7 +168,8 @@ public final class Garage implements Disposable {
             batch.end();
             return;
         }
-        label("PAINT",width/2,71,21,white,Align.center);
+        label("CR "+player.credits()+"    GOLD "+player.gold(),width-32,681,16,white,Align.right);
+        if (owned && paint.editable()) label("PAINT",width/2,71,21,white,Align.center);
         label("BHP",width-265,521,17,white,Align.left);
         label("WEIGHT",width-265,464,17,white,Align.left);
         label("DRIVETRAIN",width-265,407,17,white,Align.left);
@@ -146,7 +178,8 @@ public final class Garage implements Disposable {
         label(new String[]{"FWD","RWD","AWD"}[car.get("controller").getInt("driveTrain")],width-24,407,17,white,Align.right);
         label("PHYSICS MODE",38,90,15,cyan,Align.left);
         label(new String[]{"SIMCADE","SIM","PRO SIM"}[mode.ordinal()]+"   >",38,56,23,white,Align.left);
-        label("DRIVE",width-212,72,24,white,Align.left);
+        if (owned) label("DRIVE",width-212,72,24,white,Align.left);
+        else label(canBuy?"BUY":"LOCKED",width-140,71,20,white,Align.center);
         batch.end();
     }
 

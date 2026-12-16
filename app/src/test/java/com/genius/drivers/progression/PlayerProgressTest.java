@@ -16,7 +16,7 @@ import static org.junit.Assert.*;
 public final class PlayerProgressTest {
     private static final JsonValue RULES = new JsonReader().parse(
             "{schemaVersion:1,credits:5000,gold:10,tickets:15,thresholds:[423,872,1347,1851],"
-            + "gauges:{car:{fuelTankSize:1,currentFuelLevel:1,milesPerGallon:4}},"
+            + "gauges:{car:{starter:true,fuelTankSize:1,currentFuelLevel:1,milesPerGallon:4}},"
             + "fuelSeconds:360,refuelCost:1000,notificationSeconds:1}");
 
     @Test public void levelAdvancesOnlyAfterCrossingTheNextThreshold() {

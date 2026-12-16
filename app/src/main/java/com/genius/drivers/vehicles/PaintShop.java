@@ -56,6 +56,7 @@ public final class PaintShop {
     private final JsonValue catalog;
     private JsonValue factory;
     private String prefix;
+    private boolean permitted;
     private float priceScale;
     private Finish fitted, preview;
     public final Material material = new Material();
@@ -80,10 +81,19 @@ public final class PaintShop {
                 ratio>.20f ? 1.2f : ratio>.14f ? 1.1f : 1;
     }
 
-    public void select(String id) {
+    public boolean editable() { return permitted && available(); }
+    public boolean available() { return factory!=null; }
+
+    public void select(String id, boolean offer, JsonValue material,boolean permitted) {
+        this.permitted=permitted;
         factory=null;
         for (JsonValue item:catalog) if (item.getString("id").equals(id)) factory=item;
-        if (factory==null) throw new IllegalArgumentException("Missing paint for "+id);
+        if (offer) factory = material==null || material.isNull()?null:material;
+        if (factory==null) {
+            open=false;
+            fitted=preview=null;
+            return;
+        }
         priceScale=priceScale(factory.getFloat("powerToWeightRatio"));
         prefix="paint."+id+".";
         String code=store.getString(prefix+"selected","");
@@ -117,7 +127,7 @@ public final class PaintShop {
     }
 
     public boolean buy() {
-        if (!open || owned() || credits()<cost()) return false;
+        if (!editable() || !open || owned() || credits()<cost()) return false;
         if (!progress.spendCredits(cost())) return false;
         store.putBoolean(prefix+"19."+preview.name,true);
         fit();

@@ -6,14 +6,16 @@ import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.physics.VehicleState;
 import org.junit.Test;
 
+import java.util.concurrent.atomic.AtomicLong;
+
 import static org.junit.Assert.*;
 
 public final class DriftEventTest {
     // A straight synthetic route with a lowered, rotated finish box and a mid-course gate.
     private static final JsonValue RULES = new JsonReader().parse(
             "{schemaVersion:1,credits:5000,gold:10,tickets:15,thresholds:[423,872,1347,1851],"
-            + "gauges:{a:{fuelTankSize:1,currentFuelLevel:1,milesPerGallon:4,driftCar:true},"
-            + "b:{fuelTankSize:1,currentFuelLevel:1,milesPerGallon:4,driftCar:false}},"
+            + "gauges:{a:{starter:true,fuelTankSize:1,currentFuelLevel:1,milesPerGallon:4,driftCar:true},"
+            + "b:{starter:true,fuelTankSize:1,currentFuelLevel:1,milesPerGallon:4,driftCar:false}},"
             + "fuelSeconds:360,refuelCost:1000,notificationSeconds:1,driftEvents:[{name:TEST,"
             + "route:[[0,0,0],[20,0,0],[40,0,0],[60,0,0],[80,0,0],[100,0,0],[120,0,0],"
             + "[140,0,0],[160,0,0],[180,0,0],[200,0,0],[220,0,0]],startPoint:1,finPoint:10,"
@@ -182,5 +184,69 @@ public final class DriftEventTest {
         assertTrue(player.lowFuel());
         assertTrue(player.refuelWithCredits());
         assertEquals(4500, player.credits());
+    }
+
+    private void driveOnce(PlayerProgress profile) {
+        car.x = 20;
+        profile.beginDrive("a", car);
+        DriftEvent e = profile.event();
+        assertTrue(e.start(car));
+        car.x = 100;
+        e.step(car, 2500, .01f);
+        car.x = 200;
+        e.step(car, 0, .01f);
+        assertTrue(e.finished());
+        e.dismiss();
+    }
+
+    @Test public void dailyTicketsResetOnceAcrossRestartAndElapsedDays() {
+        Preferences save = PlayerProgressTest.memory();
+        AtomicLong utc = new AtomicLong(1_800_000_000_000L);
+        PlayerProgress profile = new PlayerProgress(save, RULES, true, utc::get);
+        driveOnce(profile);
+        assertEquals(14, profile.tickets());
+        utc.addAndGet(23L * 3600_000);
+        PlayerProgress sameDay = new PlayerProgress(save, RULES, true, utc::get);
+        assertEquals(14, sameDay.tickets());
+        utc.addAndGet(3600_000L);
+        PlayerProgress nextDay = new PlayerProgress(save, RULES, true, utc::get);
+        assertEquals(15, nextDay.tickets());
+        assertEquals(5750, nextDay.credits());
+        assertEquals(100, nextDay.xp());
+        assertEquals(10, nextDay.gold());
+        driveOnce(nextDay);
+        assertEquals(14, nextDay.tickets());
+        utc.addAndGet(3L * 86_400_000);
+        nextDay.update(.02f);
+        assertEquals(15, nextDay.tickets());
+        assertEquals(15, new PlayerProgress(save, RULES, true, utc::get).tickets());
+    }
+
+    @Test public void refreshDoesNotDuplicateAConsumedTicketAtTheSameTimeOrAfterClockRollback() {
+        Preferences save = PlayerProgressTest.memory();
+        AtomicLong utc = new AtomicLong(1_800_000_000_000L);
+        PlayerProgress profile = new PlayerProgress(save, RULES, true, utc::get);
+        utc.addAndGet(86_400_000L);
+        profile.update(.01f);
+        driveOnce(profile);
+        assertEquals(14, profile.tickets());
+        assertEquals(14, new PlayerProgress(save, RULES, true, utc::get).tickets());
+        utc.addAndGet(-3600_000L);
+        profile.update(.02f);
+        assertEquals(14, profile.tickets());
+    }
+
+    @Test public void cooldownUsesSinglePrecisionUtcSeconds() {
+        Preferences save = PlayerProgressTest.memory();
+        AtomicLong utc = new AtomicLong(1_800_000_000_000L);
+        PlayerProgress profile = new PlayerProgress(save, RULES, true, utc::get);
+        driveOnce(profile);
+        assertEquals(896, profile.event().cooldownSeconds(), 0);
+        utc.addAndGet(832_000L);
+        assertEquals(128, profile.event().cooldownSeconds(), 0);
+        assertFalse(profile.event().mapAvailable());
+        utc.addAndGet(1_000L);
+        assertTrue(profile.event().mapAvailable());
+        assertEquals(14, profile.tickets());
     }
 }
