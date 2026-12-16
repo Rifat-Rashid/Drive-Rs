@@ -205,6 +205,11 @@ public final class PlayerProgress {
                 .putInteger("tickets", tickets).putInteger("xp", xp).flush();
     }
 
+    /** Session-only access to the loaded cars. No purchases, rewards or ownership writes. */
+    public void enableTestGarage() {
+        for (Car car:cars.values()) car.owned=true;
+    }
+
     public boolean owns(String id) {
         Car car = cars.get(id);
         return car != null && car.owned;

@@ -75,8 +75,14 @@ public final class EngineAudio implements Disposable {
         mixer.update(driver.rpmScale(), driver.throttle(), driver.brake(), driver.mph(),
                 driver.gear() == -1, skid, dirt, driver.groundedWheels() == 0, water,
                 fixed ? skidding : skid >= .15f);
-        mixer.turbo(driver.turboRpmScale(), driver.turboPressure(), driver.turboTimeAtMaxPressure(),
-                fixed ? accelerator : driver.throttle());
+        if (mixer.veyron != null) {
+            float pedal = driver.gear() < 0 ? driver.brake() : driver.throttle();
+            mixer.veyron.drive(driver.rpm(), pedal, driver.gear(), driver.shifting(),
+                    driver.turboRpmScale(), driver.turboPressure());
+        } else {
+            mixer.turbo(driver.turboRpmScale(), driver.turboPressure(), driver.turboTimeAtMaxPressure(),
+                    fixed ? accelerator : driver.throttle());
+        }
         if (!ready) {
             ready = true;
             notifyAll();
@@ -94,12 +100,14 @@ public final class EngineAudio implements Disposable {
         AudioDevice device = null;
         try {
             float[] mix = new float[512];
-            short[] samples = new short[mix.length];
+            boolean mono = mixer.veyron == null;
+            short[] center = new short[mix.length];
+            short[] samples = mono ? center : new short[2 * mix.length];
             synchronized (this) {
                 while (!ready && !closed) wait();
                 if (closed) return;
             }
-            device = Gdx.audio.newAudioDevice(EngineMixer.RATE, true);
+            device = Gdx.audio.newAudioDevice(EngineMixer.RATE, mono);
             while (true) {
                 synchronized (this) {
                     if (paused && !closed) {
@@ -108,7 +116,8 @@ public final class EngineAudio implements Disposable {
                         if (!closed) device.resume();
                     }
                     if (closed) return;
-                    mixer.render(mix, samples);
+                    mixer.render(mix, center);
+                    if (!mono) mixer.veyron.stereo(center, samples);
                 }
                 device.writeSamples(samples, 0, samples.length);
             }

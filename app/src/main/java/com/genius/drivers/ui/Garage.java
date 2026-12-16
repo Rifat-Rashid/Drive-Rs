@@ -7,6 +7,7 @@ import com.badlogic.gdx.utils.*;
 import com.genius.drivers.vehicles.PaintShop;
 import com.genius.drivers.vehicles.UpgradeShop;
 import com.genius.drivers.audio.MenuMusic;
+import com.genius.drivers.simulation.ActiveWing;
 import com.genius.drivers.progression.PlayerProgress;
 
 import java.util.Locale;
@@ -21,6 +22,14 @@ public final class Garage implements Disposable {
     private final UpgradeShop parts;
     private int category;
     private boolean engine,changed;
+    private static final String[] WING_LABEL={"WING  AUTO","WING  UP","AIRBRAKE"};
+    private int wingStage;
+    public int wingStage() { return wingStage; }
+
+    private boolean wingControl(String id) {
+        return ActiveWing.supports(id) && !upgrades && !paint.open && category==0 && !confirm
+                && visit.panel()==FirstVisit.Panel.NONE;
+    }
     private final MenuCanvas ui=new MenuCanvas();
     private final FirstVisit visit=new FirstVisit();
     private final GarageTip tip=new GarageTip();
@@ -61,6 +70,7 @@ public final class Garage implements Disposable {
     private void resetPreview() {
         closePreview();
         engine=false;
+        wingStage=0;
         yaw=pitch=panX=panY=noticeTime=0;
         down=orbit=drag=upgrades=confirm=false;
     }
@@ -206,6 +216,11 @@ public final class Garage implements Disposable {
             resetPreview();
             return x<w/2 ? Action.PREVIOUS : Action.NEXT;
         }
+        if (wingControl(id) && dx>=636 && dx<992 && dy>=h-112 && dy<h-16) {
+            if (wingStage==0) { yaw=92; pitch=-8; panX=panY=0; }
+            wingStage=(wingStage+1)%WING_LABEL.length;
+            return Action.NONE;
+        }
         if (target==Button.UPGRADES) {
             closePreview();
             engine=false;
@@ -306,7 +321,7 @@ public final class Garage implements Disposable {
         ui.begin(WIDTH,h);
         ui.symbol("right",WIDTH/2-364+64,14,-128,128,.76f);
         ui.symbol("right",WIDTH/2+364-64,14,128,128,.76f);
-        if (!upgrades && !setup) drawStats(WIDTH-532,paintTop(h),name);
+        if (!upgrades && !setup && wingStage==0) drawStats(WIDTH-532,paintTop(h),name);
         if ((paint.open && !paint.owned()) || wantsPart()) {
             ui.panel(WIDTH/2-180,h-203,360,94,.8f);
             ui.frame(WIDTH/2-180,h-203,360,94);
@@ -320,6 +335,11 @@ public final class Garage implements Disposable {
                 ui.symbol("wrench",220,h-96,64,64,.88f);
                 ui.text("label","UPGRADES",410,h-64,42,true,.94f);
                 ui.symbol("paint",544,h-96,64,64,.88f);
+            }
+            if (wingControl(id)) {
+                ui.panel(636,h-112,356,96,.75f);
+                if (wingStage>0) ui.fill(636,h-21,356,5,1,.37f,.06f,1);
+                ui.text("label",WING_LABEL[wingStage],814,h-64,38,true,.96f);
             }
             if (visit.playVisible()) {
                 ui.panel(WIDTH-208,h-112,192,96,.72f);
@@ -360,7 +380,9 @@ public final class Garage implements Disposable {
         ui.text("wide","TOKENS: "+parts.tokens(),4*s,326*s,32*s,false,.84f);
         ui.image("gold",8*s,371*s,56*s,28*s,1,1);
         ui.text("wide",Integer.toString(player.gold()),77*s,383*s,32*s,false,.86f);
-        ui.text("wide",name.toUpperCase(Locale.ROOT),width/2,32*s,48*s,true,.84f);
+        String title=name.toUpperCase(Locale.ROOT);
+        float titleSize=48*Math.min(s,.30f*width/ui.width("wide",title,48));
+        ui.text("wide",title,width/2,32*s,titleSize,true,.84f);
         if (owned && !upgrades) {
             ui.strip(width/2-230*s,176.67f*s,460*s,50*s,0,.75f,1,.78f,true);
             ui.text("wide","OWNED",width/2,201.67f*s,36*s,true,.85f);

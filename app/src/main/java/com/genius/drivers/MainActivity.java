@@ -2,6 +2,8 @@ package com.genius.drivers;
 
 import android.content.pm.ApplicationInfo;
 import android.os.Bundle;
+import android.os.Build;
+import java.io.File;
 import android.view.Display;
 import android.opengl.GLSurfaceView;
 import android.view.inputmethod.EditorInfo;
@@ -30,7 +32,11 @@ public final class MainActivity extends AndroidApplication {
         boolean debug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         String test = debug ? getIntent().getStringExtra("run") : null;
         FrameRate refresh=new FrameRate(supportsHighRate(),this::requestRate);
-        initialize(new DriveGame(test,refresh), configuration);
+        float weather=debug ? getIntent().getFloatExtra("weather",Float.NaN) : Float.NaN;
+        // The private marker stays on this emulator through updates and never follows a backup.
+        boolean testGarage=debug && "ranchu".equals(Build.HARDWARE)
+                && new File(getNoBackupFilesDir(),"test-garage").isFile();
+        initialize(new DriveGame(test,refresh,weather,testGarage), configuration);
     }
 
     // Keep hardware controls out of the IME. Profile editing has its own native EditText.

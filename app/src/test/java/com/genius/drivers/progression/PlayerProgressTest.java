@@ -93,6 +93,7 @@ public final class PlayerProgressTest {
         return (Preferences) Proxy.newProxyInstance(Preferences.class.getClassLoader(),
                 new Class<?>[] {Preferences.class}, (proxy, method, args) -> {
                     String name = method.getName();
+                    if ("contains".equals(name)) return saved.containsKey(args[0]);
                     if (name.startsWith("get")) return saved.getOrDefault(args[0], args[1]);
                     if (name.startsWith("put")) saved.put((String) args[0], args[1]);
                     return proxy;

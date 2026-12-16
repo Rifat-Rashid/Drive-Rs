@@ -8,6 +8,7 @@ import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.*;
 import com.genius.drivers.traffic.TrafficSystem;
 import com.genius.drivers.simulation.RaceField;
+import com.genius.drivers.simulation.ActiveWing;
 import com.genius.drivers.vehicles.PaintShop.Material;
 import com.genius.drivers.vehicles.UpgradeShop;
 
@@ -16,7 +17,41 @@ public final class DriveRenderer implements Disposable {
     private final Quaternion rotation = new Quaternion();
     private final Matrix4 carPose = new Matrix4(), transform = new Matrix4(), identity = new Matrix4();
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
+    private static final int FIXED_HUB=8192, WING=16384, LIP=32768, STRUT=65536;
+    private static final int MATERIAL_BITS=FIXED_HUB-1;
+    private ActiveWing aero;
     private VehicleConfig vehicle;
+    private Geometry testStraight;
+
+    public void testStraight() {
+        testStraight=new Geometry("local/","straight.drz");
+        world.visible.add(testStraight);
+    }
+
+    private ExhaustFlames flames;
+
+    public void setAero(ActiveWing wing) {
+        aero=wing;
+        if (wing!=null && flames==null) flames=new ExhaustFlames();
+        if (flames!=null) flames.pulse.reset();
+    }
+
+    public void stepExhaust(float dt,float speed,float rpm,float throttle,int gear,boolean shifting) {
+        if (aero!=null) flames.pulse.step(dt,speed,rpm,throttle,gear,shifting);
+    }
+
+    // Pivots in the reflected frame relative to the vehicle origin. Positive Z points aft.
+    private void articulate(int flags) {
+        if ((flags & (WING|STRUT))!=0) {
+            float height=aero.rise();
+            transform.translate(0,height,height*(.07f/.27f));
+            if ((flags & WING)!=0)
+                transform.translate(0,.30f,1.94f).rotate(Vector3.X,-aero.wingDegrees()).translate(0,-.30f,-1.94f);
+        } else if ((flags & LIP)!=0) {
+            transform.translate(0,.2f+.035f*aero.rise()/.27f,2.136f)
+                    .rotate(Vector3.X,-aero.spoilerDegrees()).translate(0,-.2f,-2.136f);
+        }
+    }
     private final Vector2 halfSize=new Vector2();
     private Geometry car, hangar;
     private final Showcase showcase=new Showcase();
@@ -36,7 +71,8 @@ public final class DriveRenderer implements Disposable {
     private CircuitScene circuit;
     private RaceField field;
     private final java.util.Set<String> wheelImages=new java.util.HashSet<>();
-    private final Sky sky = new Sky();
+    private final WeatherCycle weather = new WeatherCycle();
+    private final Sky sky = new Sky(weather);
     public boolean enhanced;
     private DriveLighting lighting;
     private RearView mirror;
@@ -70,6 +106,15 @@ public final class DriveRenderer implements Disposable {
         mounts = bindWheels(vehicle,car);
         wheelImages.clear();
         for (Geometry.Part p:car.parts) if (p.mount!=0 && !p.name.isEmpty()) wheelImages.add(p.name);
+    }
+
+    public void advanceWeather(float delta) {
+        if (enhanced) weather.advance(delta);
+    }
+
+    public void setWeatherTime(float seconds) {
+        weather.seek(seconds);
+        if (lighting!=null) lighting.invalidate();
     }
 
     static int[] bindWheels(VehicleConfig vehicle,Geometry car) {
@@ -114,22 +159,27 @@ public final class DriveRenderer implements Disposable {
     public void resetProps() { circuit.resetProps(); }
 
     public void interpolateProps(float elapsed) {
-        if (circuit!=null && circuit.cones!=null)
-            circuit.cones.interpolate(MathUtils.clamp(elapsed/VehiclePhysics.STEP,0,1));
+        float blend=MathUtils.clamp(elapsed/VehiclePhysics.STEP,0,1);
+        if (circuit!=null && circuit.cones!=null) circuit.cones.interpolate(blend);
+        if (world!=null) for (VehiclePhysics.Cones group:world.activeCones) group.interpolate(blend);
     }
 
-    private void drawProps(Camera camera) {
-        float[] poses=circuit.cones.poses;
-        for (int i=0;i<poses.length;i+=8) {
+    private void drawProps(Camera camera,Geometry model,float[] poses) {
+        for (int i=0;i<poses.length;i+=VehiclePhysics.Props.STRIDE) {
             Coordinates.vector(position,poses[i],poses[i+1],poses[i+2]);
             float scale=poses[i+7];
-            if (!camera.frustum.sphereInFrustum(position,2*scale)) continue;
+            if (camera==null ? !lighting.inView(position.x,position.y,position.z)
+                    : !camera.frustum.sphereInFrustum(position,2*scale)) continue;
             Coordinates.rotation(rotation,poses[i+3],poses[i+4],poses[i+5],poses[i+6]);
             transform.set(position,rotation).scale(scale,scale,scale);
-            shader.setUniformMatrix("u_model",transform);
-            for (Geometry.Part part:circuit.cone.parts) render(part,part.flags|16);
+            if (camera==null) {
+                for (Geometry.Part part:model.parts) lighting.vehiclePart(part,transform);
+            } else {
+                shader.setUniformMatrix("u_model",transform);
+                for (Geometry.Part part:model.parts) render(part,part.flags|16);
+            }
         }
-        shader.setUniformMatrix("u_model",identity);
+        if (camera!=null) shader.setUniformMatrix("u_model",identity);
     }
 
     public float trackProgress() { return circuit.progress(); }
@@ -188,7 +238,7 @@ public final class DriveRenderer implements Disposable {
 
     public void drawShowroom(VehicleState s,DriveCommand input,float yaw,float pitch) {
         prepareShowroom();
-        showroom.position(camera,yaw,pitch);
+        showroom.position(camera,yaw,pitch,halfSize.len(),bodyHeight);
         draw(s,input,0,false,true,false);
         showroom.capture();
     }
@@ -225,7 +275,7 @@ public final class DriveRenderer implements Disposable {
                       boolean showMirror) {
         CityLight city=circuit==null ? null : circuit.daylight;
         if (enhanced && !garage) {
-            if (lighting==null) lighting=new DriveLighting();
+            if (lighting==null) lighting=new DriveLighting(weather);
             java.util.List<Geometry> scene=circuit==null ? world.visible : circuit.visible;
             Coordinates.vector(lightOrigin,s.x,s.y,s.z);
             lighting.beginShadows(scene,lightOrigin);
@@ -284,7 +334,10 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformi("u_city",city==null?0:1);
         DriveLighting.samplers(shader);
         shader.setUniformf("u_capture",0f);
-        if (lighting!=null) lighting.bind(shader);
+        if (lighting!=null) {
+            lighting.bind(shader);
+            sky.bindSurface(shader);
+        }
         if (showroom!=null) showroom.bind(shader);
         else if (garage || city!=null) {
             if (garage && light==null) light=new MenuLight();
@@ -320,7 +373,12 @@ public final class DriveRenderer implements Disposable {
                     gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
                     gl.glDepthMask(false);
                 }
+                // Both room planes face inward. Above the ceiling the orbit must see
+                // through its back side, while the floor remains front-facing.
+                boolean roomPlanes=showroom!=null && (p.flags&256)!=0;
+                if (roomPlanes) gl.glEnable(GL20.GL_CULL_FACE);
                 render(p,p.flags|16|(showroom==null && floorAlbedo.equals(p.name)?64:0));
+                if (roomPlanes) gl.glDisable(GL20.GL_CULL_FACE);
             }
             gl.glDepthMask(true);
             gl.glDisable(GL20.GL_BLEND);
@@ -344,7 +402,6 @@ public final class DriveRenderer implements Disposable {
                 }
             }
         }
-        if (circuit!=null && circuit.cones!=null) drawProps(camera);
         if (showroom==null) sky.draw(camera,garage ? light : null,city,enhanced);
         shader.bind();
         actors(showTraffic,camera);
@@ -352,10 +409,12 @@ public final class DriveRenderer implements Disposable {
             paint(paint);
             if (lighting!=null) shader.setUniformf("u_capture",lighting.capture());
             vehicle(s,vehicle,input,car,mounts,braking,false);
+            if (aero!=null && !garage) flames.draw(camera,carPose);
             if (home) showcase.drawLights(camera,carPose,light.hour);
             else if (city!=null) showcase.drawLights(camera,carPose,city.light.hour);
         }
         gl.glDisable(GL20.GL_CULL_FACE);
+        if (lighting!=null) lighting.drawRain(camera,s.vx,s.vy,-s.vz);
         gl.glDisable(GL20.GL_DEPTH_TEST);
     }
 
@@ -366,6 +425,9 @@ public final class DriveRenderer implements Disposable {
     // The two lighting passes use the light's own frustum.
     private void actors(boolean showTraffic,Camera camera) {
         boolean auxiliary=camera==null;
+        if (circuit!=null && circuit.cones!=null) drawProps(camera,circuit.cone,circuit.cones.poses);
+        if (world!=null) for (VehiclePhysics.Cones group:world.activeCones)
+            drawProps(camera,world.cone,group.poses);
         if (showTraffic) for (TrafficSystem.Car actor:traffic.cars) {
             if (!actor.active) continue;
             VehicleState other=actor.state;
@@ -416,9 +478,9 @@ public final class DriveRenderer implements Disposable {
                 int i = mounts[part.mount];
                 float h = vehicle.wheelY[i] - vehicle.suspensionDistance[i]*(1-vehicle.target[i])+s.jounce[i];
                 transform.translate(part.pivot.x,h,part.pivot.z)
-                        .rotate(Vector3.Y,-input.steerDegrees[i])
-                        .rotateRad(Vector3.X,-s.spinRadians[i]);
-            }
+                        .rotate(Vector3.Y,-input.steerDegrees[i]);
+                if ((part.flags & FIXED_HUB)==0) transform.rotateRad(Vector3.X,-s.spinRadians[i]);
+            } else if (player && aero!=null) articulate(part.flags);
             if (auxiliary) {
                 lighting.vehiclePart(part,transform);
                 continue;
@@ -429,7 +491,7 @@ public final class DriveRenderer implements Disposable {
                 gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
             }
             shader.setUniformMatrix("u_model", transform);
-            render(part,part.flags|(showroom!=null && (part.mount!=0 || wheelImages.contains(part.name)) ? 1024 : 0));
+            render(part,(part.flags & MATERIAL_BITS)|(showroom!=null && (part.mount!=0 || wheelImages.contains(part.name)) ? 1024 : 0));
         }
         if (!auxiliary) {
             gl.glDisable(GL20.GL_BLEND);
@@ -444,6 +506,8 @@ public final class DriveRenderer implements Disposable {
     }
 
     @Override public void dispose() {
+        if (flames!=null) flames.dispose();
+        if (testStraight!=null) testStraight.dispose();
         releaseMirror();
         if (lighting!=null) lighting.dispose();
         equipment.dispose();

@@ -14,16 +14,15 @@ import java.util.List;
 
 /** Enhanced outdoor passes. All positions here have already been converted to render coordinates. */
 final class DriveLighting implements Disposable {
-    // Keep the outdoor light in sync with the solar disc in the sky.
-    private static final Vector3 SUN = new Vector3(.50f,.22f,-.85f).nor();
     private static final Cubemap.CubemapSide[] SIDES = Cubemap.CubemapSide.values();
     private static final int STATIC_UNIT=10, MOVING_UNIT=11, CUBE_UNIT=12;
-    private final ShaderProgram sun=program("sun"), probe=program("probe");
+    private final ShaderProgram sun=program("sun"), probe=program("probe"), rain=program("rain");
+    private final WeatherCycle weather;
     private final Depth landscape=new Depth(1280,768), cars=new Depth(768,512);
     private final LocalCube reflections=new LocalCube();
     private final OrthographicCamera fixed=new OrthographicCamera(), moving=new OrthographicCamera();
     private final PerspectiveCamera lens=new PerspectiveCamera(90,256,256);
-    private final Vector3 anchor=new Vector3(), center=new Vector3();
+    private final Vector3 anchor=new Vector3(), center=new Vector3(), cachedSun=new Vector3();
     private final Matrix4 identity=new Matrix4();
     private final List<Geometry> previous=new ArrayList<>();
     private final RoadDetail road=new RoadDetail();
@@ -72,13 +71,19 @@ final class DriveLighting implements Disposable {
         return p;
     }
 
-    DriveLighting() {
+    DriveLighting(WeatherCycle weather) {
+        this.weather=weather;
         lens.near=.22f;
         lens.far=128;
     }
 
     static boolean refreshShadow(float travelled2,boolean changed) {
         return changed || travelled2>=36;
+    }
+
+    // One milliradian is about a texel of the static pass at its perimeter.
+    static boolean sunMoved(Vector3 cached,Vector3 current) {
+        return cached.dst2(current)>=.000001f;
     }
 
     /** A teleport or scene change must not show a face from the last location. */
@@ -89,8 +94,8 @@ final class DriveLighting implements Disposable {
     private void beginDepth(Depth buffer,OrthographicCamera view,Vector3 origin,float w,float h) {
         view.viewportWidth=w;
         view.viewportHeight=h;
-        view.position.set(origin).mulAdd(SUN,152);
-        view.direction.set(SUN).scl(-1);
+        view.position.set(origin).mulAdd(weather.sun,152);
+        view.direction.set(weather.sun).scl(-1);
         view.up.set(Vector3.Y);
         view.normalizeUp();
         view.near=1;
@@ -127,12 +132,13 @@ final class DriveLighting implements Disposable {
             reflections.dirty=false;
         }
         if (filled==6) blend=Math.min(.94f,blend+Gdx.graphics.getDeltaTime()*6);
-        if (refreshShadow(anchor.dst2(position),changed || landscape.dirty)) {
+        if (refreshShadow(anchor.dst2(position),changed || landscape.dirty) || sunMoved(cachedSun,weather.sun)) {
             if (changed) {
                 previous.clear();
                 previous.addAll(scene);
             }
             anchor.set(position);
+            cachedSun.set(weather.sun);
             beginDepth(landscape,fixed,anchor,112,52);
             scenery(scene);
             landscape.end();
@@ -163,6 +169,8 @@ final class DriveLighting implements Disposable {
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT|GL20.GL_DEPTH_BUFFER_BIT);
         start(lens,probe);
         probe.setUniformf("u_center",center);
+        probe.setUniformf("u_haze",weather.haze);
+        probe.setUniformf("u_storm",weather.storm);
         probe.setUniformi("u_weights",1);
         probe.setUniformi("u_ground0",2);
         probe.setUniformi("u_ground1",3);
@@ -224,9 +232,11 @@ final class DriveLighting implements Disposable {
         shader.setUniformi("u_moving",MOVING_UNIT);
         shader.setUniformi("u_local",CUBE_UNIT);
         shader.setUniformi("u_pavement",13);
+        shader.setUniformi("u_waterBreakup",14);
     }
 
     void bind(ShaderProgram shader) {
+        shader.setUniformf("u_roadCapture",blend);
         shader.setUniformMatrix("u_fixedVP",fixed.combined);
         shader.setUniformMatrix("u_movingVP",moving.combined);
         landscape.getColorBufferTexture().bind(STATIC_UNIT);
@@ -238,6 +248,25 @@ final class DriveLighting implements Disposable {
     }
 
     float capture() { return blend; }
+
+    /** Draw against opaque scene depth, after vehicles, before effects and interface. */
+    void drawRain(Camera camera,float vx,float vy,float vz) {
+        if (weather.rain<=0) return;
+        GL20 gl=Gdx.gl;
+        gl.glDepthMask(false);
+        gl.glEnable(GL20.GL_BLEND);
+        gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
+        rain.bind();
+        rain.setUniformMatrix("u_viewProjection",camera.combined);
+        rain.setUniformf("u_eye",camera.position);
+        rain.setUniformf("u_viewport",camera.viewportWidth,camera.viewportHeight);
+        rain.setUniformf("u_velocity",vx,vy,vz);
+        rain.setUniformf("u_time",weather.phase*WeatherCycle.PERIOD);
+        rain.setUniformf("u_rain",weather.rain);
+        gl.glDrawArrays(GL20.GL_TRIANGLES,0,3*2600);
+        gl.glDisable(GL20.GL_BLEND);
+        gl.glDepthMask(true);
+    }
 
     boolean pavement(String name,ShaderProgram shader) { return road.bind(name,shader); }
 
@@ -253,6 +282,7 @@ final class DriveLighting implements Disposable {
         road.dispose();
         sun.dispose();
         probe.dispose();
+        rain.dispose();
         previous.clear();
     }
 }

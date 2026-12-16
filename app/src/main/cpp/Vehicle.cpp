@@ -273,8 +273,11 @@ struct Vehicle::Scene {
     PxScene* physics;
     std::vector<Surface> planes;
     std::unordered_map<int, Surface> roads;
-    std::vector<std::unique_ptr<PxRigidDynamic, Release>> cones;
-    std::vector<float> coneBuffer;
+    struct ConeGroup {
+        std::vector<std::unique_ptr<PxRigidDynamic, Release>> actors;
+        std::vector<float> poses;
+    };
+    std::unordered_map<int, ConeGroup> cones;
     std::vector<Flag> flags;
     std::vector<float> flagBuffer;
     std::vector<Vehicle*> members;
@@ -571,9 +574,9 @@ bool Vehicle::removeRoad(int handle) {
     return true;
 }
 
-void Vehicle::addCones(const float* vertices, size_t vertexFloats, const float* poses, size_t poseFloats,
+void Vehicle::addCones(int group, const float* vertices, size_t vertexFloats, const float* poses, size_t poseFloats,
                        int layer, float mass, float drag, float angularDrag) {
-    require(scene->members.front() == this && scene->cones.empty(), "Invalid prop group owner");
+    require(scene->members.front() == this && !scene->cones.count(group), "Invalid prop group owner");
     require(vertices && vertexFloats >= 12 && vertexFloats % 3 == 0, "Invalid prop hull");
     require(poses && poseFloats && poseFloats % 8 == 0, "Invalid prop poses");
     require(layer >= 0 && layer < 32 && std::isfinite(mass) && mass > 0 &&
@@ -596,7 +599,8 @@ void Vehicle::addCones(const float* vertices, size_t vertexFloats, const float* 
     require(mesh != nullptr, "Could not cook prop hull");
 
     // Build off-scene so an invalid pose cannot leave a partial course attached.
-    decltype(scene->cones) actors;
+    Scene::ConeGroup next;
+    auto& actors = next.actors;
     actors.reserve(poseFloats / 8);
     for (size_t offset = 0; offset < poseFloats; offset += 8) {
         const float* p = poses + offset;
@@ -616,15 +620,17 @@ void Vehicle::addCones(const float* vertices, size_t vertexFloats, const float* 
         body->setSolverIterationCounts(6, 1);
         actors.push_back(std::move(body));
     }
-    scene->coneBuffer.assign(poses, poses + poseFloats);
-    for (auto& actor : actors) scene->physics->addActor(*actor);
-    scene->cones.swap(actors);
+    next.poses.assign(poses, poses + poseFloats);
+    auto entry = scene->cones.emplace(group, std::move(next));
+    for (auto& actor : entry.first->second.actors) scene->physics->addActor(*actor);
 }
 
-const float* Vehicle::conePoses(size_t poseFloats) {
-    require(!scene->cones.empty() && poseFloats == scene->coneBuffer.size(), "Invalid prop state size");
-    float* out = scene->coneBuffer.data();
-    for (const auto& actor : scene->cones) {
+const float* Vehicle::conePoses(int group, size_t poseFloats) {
+    const auto found = scene->cones.find(group);
+    require(found != scene->cones.end() && poseFloats == found->second.poses.size(), "Invalid prop state size");
+    auto& cones = found->second;
+    float* out = cones.poses.data();
+    for (const auto& actor : cones.actors) {
         const auto pose = actor->getGlobalPose();
         write(out, pose.p);
         out[3] = pose.q.x;
@@ -633,12 +639,11 @@ const float* Vehicle::conePoses(size_t poseFloats) {
         out[6] = pose.q.w;
         out += 8; // Keep the authored scale.
     }
-    return scene->coneBuffer.data();
+    return cones.poses.data();
 }
 
-void Vehicle::clearCones() {
-    scene->cones.clear();
-    scene->coneBuffer.clear();
+void Vehicle::clearCones(int group) {
+    scene->cones.erase(group);
 }
 
 void Vehicle::addFlags(const float* markers, size_t markerFloats, const float* trigger, size_t triggerFloats,

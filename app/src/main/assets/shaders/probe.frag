@@ -8,6 +8,8 @@ uniform bool u_cutout, u_ground;
 uniform sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
 uniform vec2 u_origin;
 uniform vec3 u_center;
+uniform vec3 u_haze;
+uniform float u_storm;
 uniform vec4 u_scale;
 out vec4 result;
 vec3 terrain(vec2 p) {
@@ -21,5 +23,6 @@ void main() {
     if (u_cutout && sampleColor.a<.45) discard;
     vec3 c=u_ground ? terrain(u_center.xz+ray.xz) : sampleColor.rgb;
     float fade=smoothstep(72.,128.,length(ray));
-    result=vec4(mix(c,vec3(.66,.73,.78),.54*fade),1.);
+    c*=mix(vec3(1.),vec3(.60,.69,.79),u_storm);
+    result=vec4(mix(c,u_haze,(.54+.36*u_storm)*fade),1.);
 }

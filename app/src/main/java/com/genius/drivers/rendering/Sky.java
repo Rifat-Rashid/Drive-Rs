@@ -10,13 +10,29 @@ final class Sky implements Disposable {
             Gdx.files.internal("shaders/sky.frag"));
     private final Mesh screen = new Mesh(true,3,0,new VertexAttribute(VertexAttributes.Usage.Position,2,"a_position"));
     private final Texture clouds = new Texture(Gdx.files.internal("local/clouds.png"),true);
+    private final WeatherCycle weather;
 
-    Sky() {
+    Sky(WeatherCycle weather) {
+        this.weather=weather;
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
         screen.setVertices(new float[]{-1,-1,3,-1,-1,3});
         clouds.setWrap(Texture.TextureWrap.Repeat,Texture.TextureWrap.Repeat);
         clouds.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
     }
+
+    private void atmosphere(ShaderProgram target) {
+        target.setUniformf("u_sunDirection",weather.sun);
+        target.setUniformf("u_zenith",weather.zenith);
+        target.setUniformf("u_haze",weather.haze);
+        target.setUniformf("u_scatter",weather.scatter);
+        target.setUniformf("u_weather",weather.clouds,weather.storm,weather.rain,weather.wet);
+    }
+
+    void bindSurface(ShaderProgram target) {
+        atmosphere(target);
+        if (weather.wet>0) clouds.bind(14);
+    }
+
     void draw(Camera camera,MenuLight light,CityLight city,boolean enhanced) {
         // Draw only the pixels that the opaque scene left at the clear depth.
         Gdx.gl.glDepthFunc(GL20.GL_LEQUAL);
@@ -30,6 +46,20 @@ final class Sky implements Disposable {
         shader.setUniformi("u_enhanced",enhanced?1:0);
         shader.setUniformi("u_garage",light!=null?1:0);
         shader.setUniformi("u_city",city==null?0:1);
+        if (enhanced) {
+            if (light==null) {
+                atmosphere(shader);
+                shader.setUniformf("u_phase",weather.phase);
+            } else {
+                // The hangar keeps its own real-time clock and stays sheltered.
+                shader.setUniform3fv("u_sunDirection",light.direction,0,3);
+                shader.setUniformf("u_zenith",.06f,.30f,.65f);
+                shader.setUniformf("u_haze",.63f,.78f,.93f);
+                shader.setUniformf("u_scatter",1f,.74f,.47f);
+                shader.setUniformf("u_weather",.34f,0,0,0);
+                shader.setUniformf("u_phase",0f);
+            }
+        }
         if (city!=null) {
             shader.setUniform3fv("u_horizon",city.horizon,0,3);
             shader.setUniform3fv("u_cloudTint",city.cloud,0,3);

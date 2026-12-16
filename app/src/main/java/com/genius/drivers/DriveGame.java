@@ -27,6 +27,7 @@ import com.genius.drivers.surfaces.SurfaceSystem;
 final class DriveGame extends ApplicationAdapter {
     private static final String GEOMETRY = "local/geometry/";
     private final String run;
+    private final float weatherStart;
     private final DriveView view = new DriveView();
     private VehiclePhysics scene;
     private SuperDriftController driver;
@@ -42,6 +43,7 @@ final class DriveGame extends ApplicationAdapter {
     private float[] spawn;
     private float accumulator;
     private int step;
+    private final boolean aeroTest, testGarage;
     private boolean paused, flat;
     private PhysicsBench bench;
     private EngineAudio audio;
@@ -57,6 +59,7 @@ final class DriveGame extends ApplicationAdapter {
     private Destination destination;
     private boolean scenePrepared;
     private Garage garage;
+    private ActiveWing aero;
     private MainMenu home;
     private CircuitSession circuit;
     private CitySession city;
@@ -77,8 +80,11 @@ final class DriveGame extends ApplicationAdapter {
     private TrafficSystem traffic;
     private boolean trafficEnabled;
 
-    DriveGame(String run,FrameRate refresh) {
+    DriveGame(String run,FrameRate refresh,float weatherStart,boolean testGarage) {
+        this.testGarage=testGarage;
+        this.weatherStart=weatherStart;
         this.run=run;
+        aeroTest="aero".equals(run);
         this.refresh=refresh;
     }
 
@@ -108,6 +114,12 @@ final class DriveGame extends ApplicationAdapter {
             while (dealer.size>0) vehicles.addChild(dealer.remove(0));
         }
         progress = new PlayerProgress(run==null ? save : null);
+        if (testGarage && run==null) {
+            progress.enableTestGarage();
+            int count=0;
+            for (JsonValue v:vehicles) if (progress.owns(v.getString("id"))) count++;
+            Gdx.app.log("Drive","Test garage ready "+count+"/"+vehicles.size);
+        }
         mode = SuperDriftController.Mode.SIMCADE;
         if (run==null) {
             String id=save.getString("car","");
@@ -116,6 +128,7 @@ final class DriveGame extends ApplicationAdapter {
         }
         traffic = run==null ? new TrafficSystem() : new TrafficSystem(Integer.MAX_VALUE, new java.util.Random(176));
         renderer = new DriveRenderer(traffic);
+        if (Float.isFinite(weatherStart)) renderer.setWeatherTime(weatherStart);
         hud = new DriveHud();
         hud.setProgress(progress);
         view.tilt=view.hasTilt() && run==null && save.getBoolean("tilt",false);
@@ -133,13 +146,24 @@ final class DriveGame extends ApplicationAdapter {
         event = progress.event();
         map = new EventMap(progress);
         Gdx.input.setInputProcessor(new InputMultiplexer(map,view));
-        for (int code:new int[]{Input.Keys.W,Input.Keys.A,Input.Keys.S,Input.Keys.D})
+        for (int code:new int[]{Input.Keys.W,Input.Keys.A,Input.Keys.S,Input.Keys.D,
+                Input.Keys.LEFT,Input.Keys.RIGHT,Input.Keys.UP,Input.Keys.DOWN,Input.Keys.C})
             Gdx.input.setCatchKey(code,true);
         choosing = run==null;
         if (choosing) {
             home=new MainMenu(progress,save);
             activeCar=selected;
             atHome=destination==Destination.HOME;
+        }
+        if (aeroTest) {
+            for (int i=0;i<vehicles.size;i++)
+                if (ActiveWing.supports(vehicles.get(i).getString("id"))) selected=i;
+            if (!ActiveWing.supports(vehicles.get(selected).getString("id"))
+                    || !Gdx.files.internal("local/straight.drz").exists()) {
+                throw new IllegalStateException("Aero test requires the Veyron and the debug straight");
+            }
+            renderer.testStraight();
+            hud.metric=true;
         }
         loadVehicle(selected);
         if (run!=null) log = new RunLog(config.count);
@@ -210,6 +234,7 @@ final class DriveGame extends ApplicationAdapter {
         }
         if (vehicle.getInt("schemaVersion")!=1) throw new IllegalArgumentException("Vehicle data version");
         config = VehicleConfig.read(vehicle);
+        aero=ActiveWing.supports(vehicle.getString("id")) ? new ActiveWing() : null;
         showroomConfig=vehicle.has("wheelUpgrade")?VehicleConfig.read(parts.showroomVehicle()):null;
         driver = new SuperDriftController(HandlingConfig.read(vehicle),config);
         driver.setMode(mode);
@@ -237,8 +262,8 @@ final class DriveGame extends ApplicationAdapter {
 
     private void startScene() {
         scene = new VehiclePhysics(sceneConfig());
-        flat = choosing || "flat".equals(run) || "turn".equals(run) || "drift".equals(run);
-        trafficEnabled = !flat && !"road".equals(run) && !"manual".equals(run);
+        flat = choosing || aeroTest || "flat".equals(run) || "turn".equals(run) || "drift".equals(run);
+        trafficEnabled = !flat && !"road".equals(run) && !"manual".equals(run) && !"cones".equals(run);
         if (city!=null) {
             trafficEnabled=false;
             spawn=new float[4];
@@ -261,7 +286,8 @@ final class DriveGame extends ApplicationAdapter {
             renderer.bind(scene);
             traffic.bind(scene);
             String origin = "road".equals(run) || "manual".equals(run) || "highway".equals(run) ? "spawn.json" : "roundabout.json";
-            spawn = new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
+            spawn = "cones".equals(run) ? new float[]{-494.006f,25.462f,3342.466f,90}
+                    : new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
         reset();
         if (choosing) for (int i=0;i<100;i++) scene.step(command);
@@ -278,6 +304,8 @@ final class DriveGame extends ApplicationAdapter {
     private void reset() {
         traffic.reset();
         driver.reset();
+        if (aero!=null) aero.reset();
+        renderer.setAero(aero);
         effects.reset();
         audio.reset();
         command.reset(config);
@@ -417,8 +445,11 @@ final class DriveGame extends ApplicationAdapter {
             return;
         }
         if (!flat && !renderer.stream(scene.state().x,scene.state().z)) reset();
-        renderer.enhanced=options.enhancedGraphics();
+        renderer.enhanced=options.enhancedGraphics() || (run!=null && Float.isFinite(weatherStart));
         if (!options.mirrorEnabled()) renderer.releaseMirror();
+        view.cameraInput(!flat && !choosing && !paused && !map.visible() && !progress.lowFuel()
+                && !resultReady() && (city==null || city.driving()) && (circuit==null || circuit.racing()),
+                options.freeCamera());
         view.sample();
         boolean back=run==null && Gdx.input.isKeyJustPressed(Input.Keys.BACK);
         if (atHome) {
@@ -465,6 +496,7 @@ final class DriveGame extends ApplicationAdapter {
             if (choosing) {
                 String current=vehicles.get(selected).getString("id");
                 renderer.accessories(parts,true);
+                if (aero!=null) aero.preview(garage.wingStage(),delta);
                 renderer.drawShowroom(scene.state(),command,garage.yaw(),garage.pitch());
                 garage.draw(current);
                 return;
@@ -588,10 +620,11 @@ final class DriveGame extends ApplicationAdapter {
             effects.update(delta,driver);
             audio.update(driver,delta,effects);
             progress.update(delta);
+            renderer.advanceWeather(delta);
             if (progress.lowFuel() || resultReady()) audio.pause();
             if (circuit==null || !circuit.flyby(renderer.camera)) view.update(renderer.camera,scene.state(),delta);
         }
-        if (city!=null) renderer.interpolateProps(accumulator);
+        if (!flat) renderer.interpolateProps(accumulator);
         boolean rear=options.mirrorEnabled() && !flat && !paused && !progress.lowFuel() && !resultReady()
                 && (circuit==null || circuit.racing()) && (city==null || city.driving());
         renderer.drawDriving(scene.state(),command,driver.brake(),trafficEnabled,rear);
@@ -629,7 +662,14 @@ final class DriveGame extends ApplicationAdapter {
 
     private void advance() {
         float gas=view.throttle, brake=view.brake, steer=view.steer, hand=view.handbrake;
-        if (flat || "road".equals(run)) {
+        if (aeroTest) {
+            gas=step>=480 && step<3280 ? 1:0;
+            brake=step>=3280 && driver.forwardSpeed()>.7f ? 1:0;
+            hand=step>=3280 && driver.forwardSpeed()<=.7f ? 1:0;
+            steer=0;
+            view.throttle=gas;
+            view.brake=brake;
+        } else if (flat || "road".equals(run) || "cones".equals(run)) {
             gas = step>=100 && step<900 ? 1:0;
             brake = step>=900 && step<1350 ? 1:0;
             steer = "turn".equals(run) && step>=320 && step<720 ? .55f:0;
@@ -658,6 +698,10 @@ final class DriveGame extends ApplicationAdapter {
         VehicleState state = scene.state();
         effects.sample(state,driver);
         driver.step(state,command);
+        if (aero!=null) {
+            aero.step(command,state,driver.forwardSpeed(),driver.brake(),VehiclePhysics.STEP);
+            renderer.stepExhaust(VehiclePhysics.STEP,driver.forwardSpeed(),driver.rpm(),gas,driver.gear(),driver.shifting());
+        }
         audio.step(driver,effects,gas);
         if (trafficEnabled && !event.active()) traffic.step(state,renderer.camera);
         if (city!=null && !city.course.stunt()) scene.setPlayerMph(driver.mph());
@@ -685,7 +729,12 @@ final class DriveGame extends ApplicationAdapter {
             Gdx.app.log("Traffic",report.toString());
         }
         if (log!=null) log.record(step,steer,gas,brake,hand,state,command,driver);
-        if (log!=null && step>=1500) { log.dispose(); log=null; }
+        if (aeroTest && step%20==0 && step<4600) {
+            Gdx.app.log("WingTest","t="+step+" kmh="+driver.forwardSpeed()*3.6f
+                    +" lift="+aero.rise()+" deg="+aero.wingDegrees()+" Cd="+aero.cd()
+                    +" brake="+driver.brake()+" x="+state.x);
+        }
+        if (log!=null && step>=(aeroTest?4600:1500)) { log.dispose(); log=null; }
         if (!flat && city==null && renderer.belowMap(state.y)) {
             if (circuit!=null) recoverCircuit(false);
             else reset();

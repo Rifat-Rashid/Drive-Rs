@@ -26,6 +26,27 @@ public final class DealerTest {
     private final PlayerProgress player = new PlayerProgress(preferences, DATA);
     private final VehicleState state = new VehicleState(4);
 
+    @Test public void testGarageDoesNotSpendOrGrantOwnershipToTheSave() {
+        player.enableTestGarage();
+        for (String id:new String[]{"starter","red","blue","more","extra"}) {
+            assertTrue(player.owns(id));
+            assertFalse(player.canBuy(id));
+            assertFalse(player.buyCar(id));
+        }
+        assertFalse(player.owns("unsupported"));
+        assertFalse(player.owns("invalid"));
+        assertTrue(player.beginDrive("red",state));
+        player.save();
+        PlayerProgress normal=new PlayerProgress(preferences,DATA);
+        assertTrue(normal.owns("starter"));
+        assertFalse(normal.owns("red"));
+        assertFalse(normal.owns("blue"));
+        assertEquals(5000,normal.credits());
+        assertEquals(10,normal.gold());
+        assertEquals(0,normal.xp());
+        assertFalse(preferences.contains("owned.red"));
+    }
+
     @Test public void startersWorkWithoutOptionalDealerAssets() {
         PlayerProgress starters = new PlayerProgress(preferences, DATA, false);
         assertTrue(starters.owns("starter"));

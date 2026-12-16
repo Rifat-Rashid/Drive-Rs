@@ -8,14 +8,14 @@ import com.genius.drivers.world.DriveView;
 
 /** The same options are available in the hangar and while driving is paused. */
 public final class OptionsMenu implements Disposable {
-    private static final String[] NAMES={"FRAME RATE","STEERING","SPEED UNITS","MINIMAP","GRAPHICS","REAR VIEW"};
+    private static final String[] NAMES={"FRAME RATE","STEERING","SPEED UNITS","MINIMAP","GRAPHICS","REAR VIEW","CAMERA"};
     private static final int CLOSE=2*NAMES.length, NONE=-1;
     private static final String[] VALUES={"60 FPS","120 FPS","ARROWS","TILT","MPH","KM/H",
-            "OFF","ON","LEGACY","ENHANCED","OFF","ON"};
-    private static final int STEP=74, LEFT=0, WIDTH=142, GAP=8, HEIGHT=60;
+            "OFF","ON","LEGACY","ENHANCED","OFF","ON","FIXED","FREE"};
+    private static final int STEP=68, LEFT=0, WIDTH=142, GAP=8, HEIGHT=54;
     private static final int HALF_PANEL=100+STEP*NAMES.length/2;
     private static final int TOP=103-HALF_PANEL, DONE=HALF_PANEL-91, CROSS=42-HALF_PANEL;
-    private boolean minimap, enhanced, mirror;
+    private boolean minimap, enhanced, mirror, freeCamera;
     private MenuCanvas ui;
     private final FrameRate rate;
     private final DriveView view;
@@ -30,11 +30,13 @@ public final class OptionsMenu implements Disposable {
         minimap=save==null || save.getBoolean("minimap",true);
         enhanced=save!=null && save.getBoolean("enhanced",false);
         mirror=save==null || save.getBoolean("mirror",true);
+        freeCamera=save==null || save.getBoolean("freeCamera",true);
     }
 
     public boolean enhancedGraphics() { return enhanced; }
     public boolean minimapEnabled() { return minimap; }
     public boolean mirrorEnabled() { return mirror; }
+    public boolean freeCamera() { return freeCamera; }
 
     private static float scale(float w,float h) { return Math.min(w/1280,h/720); }
 
@@ -82,6 +84,10 @@ public final class OptionsMenu implements Disposable {
                 mirror=right;
                 if (save!=null) save.putBoolean("mirror",right);
                 break;
+            case 6:
+                freeCamera=right;
+                if (save!=null) save.putBoolean("freeCamera",right);
+                break;
         }
         if (save!=null) save.flush();
         return false;
@@ -95,6 +101,7 @@ public final class OptionsMenu implements Disposable {
             case 3: return minimap;
             case 4: return enhanced;
             case 5: return mirror;
+            case 6: return freeCamera;
             default: throw new IllegalArgumentException();
         }
     }

@@ -9,48 +9,79 @@ uniform vec3 u_sun, u_direction;
 uniform float u_power;
 out vec4 result;
 
-// Match the outdoor key and distant haze in surface.frag.
-const vec3 sunset = normalize(vec3(.50,.22,-.85));
-vec3 eveningSky(vec3 d, vec2 uv, float field) {
-    vec3 sun = u_garage ? u_direction : sunset;
-    float facing = clamp(dot(d,sun),0.,1.);
-    float phase = facing*facing;
-    float height = max(0.,d.y);
-    vec3 horizon = mix(vec3(.675,.795,.905),vec3(1.,.754,.535),phase*phase);
-    vec3 blue = mix(vec3(.235,.583,.882),vec3(.038,.169,.443),sqrt(height));
-    vec3 sky = mix(horizon,blue,smoothstep(-.05,.32,height));
+// The same two horizon colors and solar direction feed distance fog in surface.frag.
+uniform vec3 u_sunDirection, u_haze, u_scatter, u_zenith;
+uniform vec4 u_weather; // cloud cover, storm, rainfall, road wetness
+uniform float u_phase;
 
-    // Compare cloud densities toward the light to pick out the sunward rims.
-    vec2 toward = vec2(d.z*sun.x-d.x*sun.z,d.y*facing-sun.y);
-    float nearby = texture(u_cloud,uv + toward*.026).r;
-    float rim = clamp((field-nearby)*9.,0.,1.);
-    float density = smoothstep(.70,.89,field);
-    float cover = smoothstep(.696,.811,field);
-    float opening = 1.-.85*smoothstep(.806,.903,field);
-    float glow = 1./(1.+38.*(1.-facing));
-    float core = 1./(1.+1150.*(1.-facing));
-    vec3 shade = mix(vec3(.81,.80,.838),vec3(.414,.498,.682),density);
-    vec3 peach = mix(vec3(1.,.86,.738),vec3(1.,.635,.373),phase);
-    vec3 cloud = mix(shade,peach,clamp(.70*rim + phase*(.58-.33*density) + .42*glow,0.,1.));
-    cloud += vec3(.40,.255,.123)*rim*(.25+phase);
-    sky = mix(sky,cloud,.93*cover);
-    sky = mix(horizon,sky,smoothstep(0.,.145,height));
-    sky += opening*(vec3(.39,.22,.106)*glow + vec3(.74,.62,.34)*core);
-    sky = mix(sky,vec3(1.,1.,.94),opening*smoothstep(.99974,.99992,facing));
-    // Keep the hangar entrance responsive to its own clock.
+vec3 weatherSky(vec3 d) {
+    float h = max(0.,d.y);
+    float facing = clamp(dot(d,u_sunDirection),0.,1.);
+    float forward = facing*facing;
+    float storm = u_weather.y;
+    float light = 1.-storm;
+    float warmth = clamp(1.55*(u_scatter.r-u_scatter.b),0.,1.)*light;
+    float dusk = 1.-smoothstep(.095,.24,u_sunDirection.y);
+    vec3 haze = mix(u_haze,u_scatter,forward*forward);
+    vec3 blue = mix(u_zenith,vec3(.02,.06,.19),.26*h);
+    vec3 sky = mix(haze,blue,1.-1./(1.+8.5*h));
+    sky += vec3(.005,.06,.085)*(1.-dusk)*light*(1.-h);
+
+    // Project onto a cloud plane. No polar seam, including in probe faces.
+    // Integral texture drifts close the loop. Independent scales shear the cloud edges.
+    vec2 p = d.xz/(.24+h);
+    vec2 uv = .23*p + vec2(.17,.56);
+    vec2 drift = vec2(u_phase,0.);
+    float fine = texture(u_cloud,uv*3.53-vec2(3.,1.)*u_phase).r;
+    vec2 baseUV = uv-drift+.055*(fine-.73);
+    float body = texture(u_cloud,baseUV).r;
+    float wisps = texture(u_cloud,p*vec2(.20,.51)-vec2(1.,1.)*u_phase+.16*(fine-.73)).r;
+    float field = .83*body+.17*fine;
+    float threshold = .813-.162*u_weather.x;
+    float cover = smoothstep(threshold-.028,threshold+.030,field);
+    float thickness = smoothstep(threshold-.035,threshold+.133,field);
+    float detail = smoothstep(.711,.881,wisps)*(1.-.72*storm);
+    vec3 sunlight = mix(vec3(1.,.988,.929),vec3(1.,.57,.285),warmth);
+    sky = mix(sky,mix(vec3(.97,.969,1.),sunlight,forward),.21*detail);
+
+    // A sunward sample estimates self-shadowing. A second, wider offset picks up
+    // silver linings even on dense clouds. Thunderheads have much darker bases.
+    vec2 toward = u_sunDirection.xz-.16*p*u_sunDirection.y;
+    float inner = texture(u_cloud,baseUV+.013*toward).r;
+    float outer = texture(u_cloud,baseUV+.057*toward).r;
+    float rim = smoothstep(0.,.093,body-inner);
+    float energy = (body-outer)*6.7+.37*rim-.69*thickness + .69*(fine-.7);
+    float lit = .5+energy/(1.+2.*abs(energy));
+    vec3 shade = mix(vec3(.29,.421,.602),vec3(.316,.226,.423),dusk);
+    shade = mix(shade,vec3(.117,.174,.244),storm);
+    vec3 crest = mix(vec3(1.,.96,.943),sunlight,.36+forward*.59);
+    crest = mix(crest,vec3(.495,.59,.686),storm);
+    vec3 cloud = mix(shade,crest,lit);
+    cloud += (sunlight*.21*rim + vec3(.163,.15,.126)*(1.-thickness))*(.63+.52*forward)*light;
+    cloud += sunlight*(.14+.31*dusk)*forward*light*(1.-.85*thickness);
+    cloud += (.60*wisps-.44)*storm;
+    sky = mix(sky,cloud,cover);
+    sky = mix(haze,sky,smoothstep(0.,.12,h));
+
+    float scatter = 1./(1.+30.*(1.-facing));
+    float core = 1./(1.+1300.*(1.-facing));
+    float opening = (1.-cover*mix(.40,.96,thickness))*light;
+    sky += sunlight*opening*(.39*scatter+.68*core)*smoothstep(0.,.13,h);
+    float disc = smoothstep(.99977,.99984,facing);
+    sky = mix(sky,vec3(1.,1.,.937),disc*opening);
     return u_garage ? sky*clamp(u_power,.12,1.) : sky;
 }
 
 void main() {
     vec3 d = normalize(direction);
+    if (u_enhanced) {
+        result = vec4(weatherSky(d),1.);
+        return;
+    }
     float altitude = max(0.,d.y);
     vec3 sky = mix(vec3(.49,.839,1.), vec3(.0004,.334,.901), sqrt(altitude));
     vec2 uv = vec2(atan(d.x,d.z)/6.2831853,asin(d.y)/3.1415926) * vec2(4.,-2.);
     float field = texture(u_cloud,uv).r;
-    if (u_enhanced) {
-        result = vec4(eveningSky(d,uv,field),1.);
-        return;
-    }
     float amount = smoothstep(1.-.412909-.1145,1.-.412909+.1145,field)*.819967;
     sky = mix(sky, vec3(.843137,.866667,.905882),amount);
     sky = mix(vec3(.77,.84,.89),sky,smoothstep(-.055,.13,d.y));

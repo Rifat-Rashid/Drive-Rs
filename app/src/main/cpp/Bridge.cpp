@@ -122,29 +122,29 @@ Java_com_genius_drivers_physics_VehiclePhysics_detachMesh(JNIEnv* env, jclass, j
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_genius_drivers_physics_VehiclePhysics_attachCones(JNIEnv* env, jclass, jlong scene,
+Java_com_genius_drivers_physics_VehiclePhysics_attachCones(JNIEnv* env, jclass, jlong scene, jint group,
                                                            jfloatArray xyz, jfloatArray transforms,
                                                            jint layer, jfloat mass, jfloat drag, jfloat spinDrag) {
     checked(env, [&] {
         const auto vertices = floats(env, xyz);
         const auto poses = floats(env, transforms);
-        get(scene).addCones(vertices.data(), vertices.size(), poses.data(), poses.size(),
+        get(scene).addCones(group, vertices.data(), vertices.size(), poses.data(), poses.size(),
                             layer, mass, drag, spinDrag);
     });
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_genius_drivers_physics_VehiclePhysics_readCones(JNIEnv* env, jclass, jlong scene, jfloatArray out) {
+Java_com_genius_drivers_physics_VehiclePhysics_readCones(JNIEnv* env, jclass, jlong scene, jint group, jfloatArray out) {
     checked(env, [&] {
         if (!out) throw std::invalid_argument("Missing prop buffer");
         const auto count = env->GetArrayLength(out);
-        env->SetFloatArrayRegion(out, 0, count, get(scene).conePoses(count));
+        env->SetFloatArrayRegion(out, 0, count, get(scene).conePoses(group, count));
     });
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_genius_drivers_physics_VehiclePhysics_detachCones(JNIEnv* env, jclass, jlong scene) {
-    checked(env, [&] { get(scene).clearCones(); });
+Java_com_genius_drivers_physics_VehiclePhysics_detachCones(JNIEnv* env, jclass, jlong scene, jint group) {
+    checked(env, [&] { get(scene).clearCones(group); });
 }
 
 extern "C" JNIEXPORT void JNICALL

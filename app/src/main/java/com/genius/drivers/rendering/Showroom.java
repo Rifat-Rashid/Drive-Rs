@@ -38,7 +38,21 @@ final class Showroom implements Disposable {
         return new Vector3(v[0],v[1],-v[2]);
     }
 
-    void position(PerspectiveCamera camera,float yaw,float elevation) {
+    // Fit the full footprint at steep angles, independently of yaw. Using the
+    // diagonal prevents zoom pulsing when the car rotates under the camera.
+    static float orbitDistance(float base,float down,float radius,float height,float fov,float aspect) {
+        float t=Math.min(1,Math.max(0,(down-.20f)/.46f));
+        if (t==0) return base;
+        float horizontal=(float)Math.sqrt(Math.max(0,1-down*down));
+        float extent=Math.max(.70f,height-.70f);
+        float span=radius*down+extent*horizontal+.16f;
+        float depth=radius*horizontal+extent*down;
+        float tangent=(float)Math.tan(Math.toRadians(fov*.5));
+        float fit=depth+Math.max(span,radius/aspect)/(.79f*tangent);
+        return base+t*t*(3-2*t)*Math.max(0,fit-base);
+    }
+
+    void position(PerspectiveCamera camera,float yaw,float elevation,float radius,float height) {
         camera.near=data.getFloat("near");
         camera.far=data.getFloat("far");
         camera.fieldOfView=data.getFloat("fov");
@@ -46,7 +60,9 @@ final class Showroom implements Disposable {
         camera.direction.set(forward).rotate(Vector3.Y,yaw);
         camera.normalizeUp();
         if (elevation!=0) camera.rotate(right.set(camera.direction).crs(camera.up),elevation);
-        camera.position.set(center).mulAdd(camera.up,.16f).mulAdd(camera.direction,-data.getFloat("distance"));
+        float distance=orbitDistance(data.getFloat("distance"),-camera.direction.y,radius,height,
+                camera.fieldOfView,camera.viewportWidth/camera.viewportHeight);
+        camera.position.set(center).mulAdd(camera.up,.16f).mulAdd(camera.direction,-distance);
         camera.update();
     }
 

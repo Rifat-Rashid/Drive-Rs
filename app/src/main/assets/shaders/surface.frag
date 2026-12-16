@@ -39,8 +39,18 @@ vec3 displayRGB(vec3 c) {
     return mix(12.92*c,1.055*pow(max(c,vec3(0.)),vec3(1./2.4))-.055,step(.0031308,c));
 }
 
-// Enhanced lighting is evaluated in linear RGB. Match the key in sky.frag.
-const vec3 sunset = normalize(vec3(.50,.22,-.85));
+// Enhanced outdoor lighting. Match the sun, horizon and weather in sky.frag.
+uniform vec3 u_sunDirection, u_haze, u_scatter, u_zenith;
+uniform vec4 u_weather; // cloud cover, storm, rainfall, road wetness
+uniform sampler2D u_waterBreakup;
+uniform float u_roadCapture;
+
+vec3 sunlightColor() {
+    float height = smoothstep(.075,.45,u_sunDirection.y);
+    vec3 key = mix(vec3(1.97,.88,.315),vec3(1.33,1.35,1.23),height);
+    return key*(1.-.985*u_weather.y);
+}
+
 vec3 filmRGB(vec3 color) {
     // A soft shoulder leaves the body color intact below the highlight range.
     vec3 excess = max(vec3(0.),color-.76);
@@ -79,13 +89,16 @@ vec3 roadNormal(vec3 n,vec2 packedXY) {
     return normalize(n*sqrt(max(.04,1.-dot(xy,xy)))+slope);
 }
 
-vec3 eveningLight(vec3 n, float sunlight, bool cutout, float visibility) {
+vec3 outdoorLight(vec3 n, float sunlight, bool cutout, float visibility) {
     vec3 bounce = mix(vec3(.072,.082,.113),vec3(.175,.234,.338),clamp(1.+n.y,0.,1.));
     vec3 sky = mix(bounce,vec3(.423,.507,.630),max(n.y,0.));
+    float evening = 1.-smoothstep(.095,.219,u_sunDirection.y);
+    sky *= 1.-vec3(.33,.48,.31)*evening-vec3(.38,.31,.22)*u_weather.y;
     float key = max(0.,.91*sunlight+.09);
     // Thin cutouts transmit part of the backlight.
     if (cutout) key += .36*max(0.,-sunlight);
-    return sky*mix(.74,1.,visibility) + vec3(1.90,1.20,.535)*key*visibility;
+    float strength = .26-.23*u_weather.y;
+    return sky*(1.-strength*(1.-visibility)) + sunlightColor()*key*visibility;
 }
 
 // Add a dielectric top layer over the existing color or metal, using the same
@@ -103,30 +116,49 @@ vec3 clearcoat(vec3 base, vec3 probe, vec3 r, float edge, float gloss, bool glas
         source = probe*2.15 + vec3(.09,.128,.19)*ceiling;
         source += vec3(.68,.833,1.)*strip*(.30+.70*finish);
     } else {
-        float toward = clamp(dot(r,sunset),0.,1.);
+        float toward = clamp(dot(r,u_sunDirection),0.,1.);
         float sky = smoothstep(-.08,.22,r.y);
-        vec3 tint = mix(vec3(.50,.54,.65),vec3(.19,.47,.89),sky);
-        source = mix(probe*vec3(1.08,1.,.78),tint,.24*sky);
+        vec3 tint = mix(u_haze,u_zenith,.72*sky);
+        source = mix(probe*mix(vec3(1.08,1.,.78),vec3(.54,.67,.81),u_weather.y),tint*tint,.31*sky);
         // The baked probe has a midday sky. Blend in the warm horizon and
         // resolve the small solar reflection analytically at full resolution.
         float horizon = 1./(1.+65.*r.y*r.y);
-        source += mix(vec3(.39,.53,.69),vec3(1.7,.95,.44),toward*toward)*horizon;
+        source += mix(u_haze*u_haze,u_scatter*u_scatter,toward*toward)*horizon;
         float spread = 1.-toward;
         float bloom = 1./(1.+128.*spread);
         float disk = 1./(1.+3300.*spread);
         // The local probe already contains the lit sky, horizon and nearby geometry.
         source = mix(source,probe,u_capture);
-        source += vec3(1.,.701,.397)*(4.5*bloom*bloom + 52.*disk*disk*finish)*visibility;
+        source += sunlightColor()*(2.46*bloom*bloom + 29.*disk*disk*finish)*visibility;
     }
     return mix(base,source,fresnel*finish);
 }
 
 vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
-    float facing = clamp(dot(-v,sunset),0.,1.);
+    float facing = clamp(dot(-v,u_sunDirection),0.,1.);
     float phase = facing*facing;
-    vec3 horizon = mix(vec3(.675,.795,.905),vec3(1.,.754,.535),phase*phase);
-    float air = max(0.,distanceToEye-14.)*(u_city ? .00056 : .00135);
+    vec3 horizon = mix(u_haze,u_scatter,phase*phase);
+    float density = (u_city ? .00056 : .00135) + .003*u_weather.y + .005*u_weather.z;
+    float air = max(0.,distanceToEye-14.)*density;
     return mix(color,horizon,(air+fog)/(1.+air));
+}
+
+// Reuse the live outdoor probe and the tileable cloud field. Water pools in
+// world space, smoothing small normal variations but preserving the road grade.
+vec3 wetRoad(vec3 base, vec3 n, vec3 v, float grazing) {
+    float field = texture(u_waterBreakup,(u_eye-ray).xz*.024).r;
+    float pooling = smoothstep(.68,.792,field);
+    float wet = u_weather.w*smoothstep(.51,.88,normal.y);
+    vec3 smoothNormal = normalize(mix(n,normal,.79*pooling));
+    vec3 r = reflect(-v,smoothNormal);
+    vec3 tint = mix(u_haze,u_zenith,clamp(r.y,0.,1.));
+    vec3 reflection = tint*tint;
+    if (u_roadCapture>0.) {
+        vec3 sampleRGB = textureLod(u_local,r,4.2-2.65*pooling).rgb;
+        reflection = mix(reflection,sampleRGB*sampleRGB,u_roadCapture);
+    }
+    float fresnel = .07+.52*grazing*grazing;
+    return mix(base*(1.-.44*wet),reflection,fresnel*wet*(.28+.72*pooling));
 }
 
 uniform float u_brake;
@@ -233,7 +265,10 @@ vec4 showroom(vec3 n, vec3 v, vec3 base, float red, vec4 wet, float gloss, bool 
     bool glass = (u_mode & 2)!=0;
     vec3 p = u_eye-ray;
     float metal = painted ? u_finish.z : slab ? wet.b : 0.;
-    if (wheel) {
+    if ((u_mode & 4096)!=0) {
+        metal=.21;
+        gloss=.83;
+    } else if (wheel) {
         // Estimate rubber and metal from the available albedo. See the wheel material survey.
         metal = smoothstep(20./255.,45./255.,red);
         gloss = mix(131.,204.,metal) * (.711/255.);
@@ -270,7 +305,7 @@ vec4 showroom(vec3 n, vec3 v, vec3 base, float red, vec4 wet, float gloss, bool 
     }
     if (wheel) spec *= .2;
     vec3 sum = base*light*k + spec*f0 + indirect;
-    if (u_enhanced && (painted || glass)) {
+    if (u_enhanced && (painted || glass || (u_mode & 4096)!=0)) {
         vec3 reflectionRay = reflect(-v,n);
         vec3 layer = glass ? base*light*.18 + spec*f0 :
                      base*light*k + spec*f0 + indirect*metal;
@@ -325,7 +360,7 @@ void main() {
     vec3 v = normalize(ray);
     vec3 diffuse = linearRGB(albedo.rgb);
     bool painted = (u_mode & 4)!=0 && u_paint!=0;
-    float gloss = floorSurface ? wet.a : 1.;
+    float gloss = floorSurface ? wet.a : (u_mode & 4096)!=0 ? .83 : 1.;
     if (painted) {
         vec3 base = linearRGB(sampleColor.rgb) * linearRGB(u_base);
         gloss = u_finish.x;
@@ -352,10 +387,10 @@ void main() {
             light += vec3(.31,.194,.104)*max(0.,dot(n,vec3(.46,.33,.823)));
         } else {
             visibility=daylight();
-            light = eveningLight(n,dot(n,sunset),(u_mode & 1)!=0,visibility);
+            light = outdoorLight(n,dot(n,u_sunDirection),(u_mode & 1)!=0,visibility);
         }
         vec3 color = light*diffuse;
-        if ((u_mode & 6)!=0 || floorSurface) {
+        if ((u_mode & 4102)!=0 || floorSurface) {
             bool glass = (u_mode & 2)!=0;
             float nv = clamp(dot(n,v),0.,1.);
             float edge = (1.-nv)*(1.-nv);
@@ -372,7 +407,7 @@ void main() {
                 color = vec3(.006,.015,.027) + diffuse*.055;
                 alpha = u_garage ? ((u_mode & 16)!=0 ? .27843 : tint.a) : .78;
             } else {
-                float metal = painted ? u_finish.z : floorSurface ? wet.b : 0.;
+                float metal = painted ? u_finish.z : floorSurface ? wet.b : (u_mode & 4096)!=0 ? .21 : 0.;
                 color = mix(.96*color,diffuse*env,metal);
                 if (floorSurface) color += env*(.04+.51*edge)*gloss;
             }
@@ -381,17 +416,21 @@ void main() {
             // Gloss resolves worn asphalt. Marking coverage sharpens the paint highlight.
             float glossRoad=clamp((1.-detail.b)*u_roadParams.x,0.,1.);
             float rough=clamp(1.-glossRoad-.13*detail.a,.25,.91);
-            float ndl=max(0.,dot(n,sunset));
+            float ndl=max(0.,dot(n,u_sunDirection));
             float grazing=1.-clamp(dot(n,v),0.,1.);
             float sheen=(.022+.20*glossRoad)*grazing*grazing;
-            color+=vec3(.42,.55,.72)*sheen*mix(.40,1.,visibility);
-            color+=vec3(1.,.62,.30)*(.043+.021*detail.a)
-                *visibility*ndl*highlight(n,v,sunset,rough);
+            color+=u_haze*u_haze*sheen*mix(.40,1.,visibility);
+            if (u_weather.w>0.) {
+                color=wetRoad(color,n,v,grazing);
+                rough=mix(rough,.24,u_weather.w*.68);
+            }
+            color+=sunlightColor()*(.024+.012*detail.a)
+                *visibility*ndl*highlight(n,v,u_sunDirection,rough);
         } else if (!u_garage && (u_mode & 17)==16 && !ground && n.y>.72) {
             // Broad, weak grazing reflection on solid pavement.
-            float facing = max(0.,dot(reflect(-v,n),sunset));
+            float facing = max(0.,dot(reflect(-v,n),u_sunDirection));
             float sheen = smoothstep(.935,1.,facing);
-            color += vec3(.111,.064,.025)*sheen*sheen*visibility;
+            color += .058*sunlightColor()*sheen*sheen*visibility;
         }
         lit = filmRGB(color);
     } else {
@@ -408,7 +447,7 @@ void main() {
             light = linearRGB(irradiance) * u_ambient;
         }
         lit = displayRGB(diffuse * light);
-        if ((u_mode & 6) != 0 || floorSurface) {
+        if ((u_mode & 4102) != 0 || floorSurface) {
             float edge = pow(1.-clamp(dot(n,v),0.,1.),4.);
             float roughness = 1.-gloss;
             float lod = roughness * (1.7-.7*roughness)*6.;
@@ -417,7 +456,7 @@ void main() {
                 lit = mix(vec3(.04,.065,.08),displayRGB(env),.28+.47*edge);
                 alpha = u_garage ? ((u_mode & 16)!=0 ? .27843 : tint.a) : .78;
             } else {
-                float metal = painted ? u_finish.z : floorSurface ? wet.b : 0.;
+                float metal = painted ? u_finish.z : floorSurface ? wet.b : (u_mode & 4096)!=0 ? .21 : 0.;
                 float k = .96 * (1.-metal);
                 vec3 f0 = mix(vec3(.04),diffuse,metal);
                 float grazing = clamp(1.+gloss-k,0.,1.);

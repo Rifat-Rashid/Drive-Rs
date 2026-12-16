@@ -46,11 +46,11 @@ public:
     float roadHeight(float x, float y, float z) const;
     float linecastDistance(float x, float y, float z, float endX, float endY, float endZ,
                            uint32_t layerMask) const;
-    // One optional collection of uniformly scaled convex props per scene.
-    void addCones(const float* vertices, size_t vertexFloats, const float* poses, size_t poseFloats,
+    // Each loaded road tile owns an independent group of uniformly scaled props.
+    void addCones(int group, const float* vertices, size_t vertexFloats, const float* poses, size_t poseFloats,
                   int layer, float mass, float drag, float angularDrag);
-    const float* conePoses(size_t poseFloats);
-    void clearCones();
+    const float* conePoses(int group, size_t poseFloats);
+    void clearCones(int group);
     // Course markers use world XYZ and yaw in degrees. The player's trigger
     // capsule is local XYZ, radius and total height along +Z.
     void addFlags(const float* markers, size_t markerFloats, const float* trigger, size_t triggerFloats,

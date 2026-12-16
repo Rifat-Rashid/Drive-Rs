@@ -75,6 +75,12 @@ public final class DriveView extends InputAdapter {
     }
 
     private boolean resetTap, pauseTap;
+    private final CameraOrbit orbit=new CameraOrbit();
+
+    public void cameraInput(boolean active,boolean adjustable) {
+        if (!adjustable) orbit.reset();
+        orbit.enable(active && adjustable);
+    }
     // Some emulators translate one physical hold into repeated down/up pairs less than a
     // millisecond apart. Keep these pulses visible across the gap between repeats. A real
     // held key releases immediately, including when two keys are pressed together.
@@ -107,13 +113,14 @@ public final class DriveView extends InputAdapter {
             case Input.Keys.S: key=brakeKey; break;
             case Input.Keys.A: key=leftKey; break;
             case Input.Keys.D: key=rightKey; break;
-            default: return false;
+            default: return orbit.key(code,down);
         }
         key.event(down,Gdx.input.getCurrentEventTime());
         return true;
     }
 
     public void releaseKeys() {
+        orbit.release();
         gasKey.clear();
         brakeKey.clear();
         leftKey.clear();
@@ -173,7 +180,19 @@ public final class DriveView extends InputAdapter {
         float width = Gdx.graphics.getWidth(), height = Gdx.graphics.getHeight();
         resetTap |= Control.RESET.hit(x, y, width, height);
         pauseTap |= Control.PAUSE.hit(x, y, width, height);
-        return resetTap || pauseTap;
+        return resetTap || pauseTap || orbit.begin(pointer,x/width,y/height,Gdx.input.getCurrentEventTime());
+    }
+
+    @Override public boolean touchDragged(int x,int y,int pointer) {
+        return orbit.drag(pointer,(float)x/Gdx.graphics.getWidth(),(float)y/Gdx.graphics.getHeight());
+    }
+
+    @Override public boolean touchUp(int x,int y,int pointer,int button) {
+        return orbit.end(pointer,Gdx.input.getCurrentEventTime(),false);
+    }
+
+    @Override public boolean touchCancelled(int x,int y,int pointer,int button) {
+        return orbit.end(pointer,Gdx.input.getCurrentEventTime(),true);
     }
 
     public void sample() {
@@ -191,7 +210,7 @@ public final class DriveView extends InputAdapter {
         brake=brakeKey.held(now) ? 1 : 0;
         handbrake=0;
         for (int i = 0; i < input.getMaxPointers(); i++) {
-            if (!input.isTouched(i)) continue;
+            if (!input.isTouched(i) || orbit.controls(i)) continue;
             int x = input.getX(i), y = input.getY(i);
             if (!tilt) {
                 left |= Control.LEFT.hit(x, y, width, height);
@@ -224,8 +243,12 @@ public final class DriveView extends InputAdapter {
                     car.z * sign * t, car.w * sign * t).nor();
         }
         follow.transform(forward.set(0, 0, -1));
-        Coordinates.vector(camera.position, s.x, s.y, s.z).mulAdd(forward, -distance - extraDistance);
-        camera.position.y += height * (1 - .25f * Math.min(1, speed * 3.6f / 100f));
+        orbit.update(dt,speed);
+        if (orbit.yaw!=0) forward.rotate(Vector3.Y,orbit.yaw);
+        float pullBack=Math.max(0,orbit.lift)*.46f;
+        Coordinates.vector(camera.position, s.x, s.y, s.z).mulAdd(forward,-distance-extraDistance-pullBack);
+        float chaseHeight=height*(1-.25f*Math.min(1,speed*3.6f/100f));
+        camera.position.y+=Math.max(.50f,chaseHeight+orbit.lift);
         camera.up.set(Vector3.Y);
         camera.lookAt(s.x, s.y, -s.z);
         camera.position.mulAdd(camera.up, -.15f);

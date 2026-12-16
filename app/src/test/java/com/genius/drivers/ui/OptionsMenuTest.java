@@ -13,15 +13,15 @@ public final class OptionsMenuTest {
     @Test public void scaledButtonsMatchTheirLabels() {
         for (int[] viewport:new int[][]{{1280,720},{2560,1440},{2424,1080},{1024,768}}) {
             float w=viewport[0],h=viewport[1],s=Math.min(w/1280,h/720);
-            for (int i=0;i<6;i++) {
-                float y=h/2+(-189+74*i)*s;
+            for (int i=0;i<7;i++) {
+                float y=h/2+(-208+68*i)*s;
                 assertEquals(i*2,OptionsMenu.hit(w/2+71*s,y,w,h));
                 assertEquals(i*2+1,OptionsMenu.hit(w/2+221*s,y,w,h));
                 assertEquals(-1,OptionsMenu.hit(w/2+146*s,y,w,h));
                 assertEquals(-1,OptionsMenu.hit(w/2+71*s,y+36*s,w,h));
             }
-            assertEquals(12,OptionsMenu.hit(w/2,h/2+269*s,w,h));
-            assertEquals(12,OptionsMenu.hit(w/2+284*s,h/2-280*s,w,h));
+            assertEquals(14,OptionsMenu.hit(w/2,h/2+269*s,w,h));
+            assertEquals(14,OptionsMenu.hit(w/2+284*s,h/2-280*s,w,h));
             assertEquals(-1,OptionsMenu.hit(w/2-281*s,h/2-280*s,w,h));
         }
     }
@@ -41,14 +41,18 @@ public final class OptionsMenuTest {
                 });
         OptionsMenu first=new OptionsMenu(null,null,null,prefs);
         assertTrue(first.mirrorEnabled());
-        assertFalse(first.select(OptionsMenu.hit(711,541,1280,720)));
+        assertTrue(first.freeCamera());
+        assertFalse(first.select(OptionsMenu.hit(711,560,1280,720)));
+        assertFalse(first.freeCamera());
+        assertFalse(first.select(OptionsMenu.hit(711,492,1280,720)));
         assertFalse(first.mirrorEnabled());
         assertEquals(Boolean.FALSE,stored.get("mirror"));
         OptionsMenu restored=new OptionsMenu(null,null,null,prefs);
         assertFalse(restored.mirrorEnabled());
+        assertFalse(restored.freeCamera());
         assertFalse(restored.minimapEnabled());
         assertTrue(restored.enhancedGraphics());
-        assertFalse(restored.select(OptionsMenu.hit(1544,812,2424,1080)));
+        assertFalse(restored.select(OptionsMenu.hit(1544,738,2424,1080)));
         assertTrue(restored.mirrorEnabled());
         assertEquals(Boolean.TRUE,stored.get("mirror"));
         assertEquals(Boolean.FALSE,stored.get("minimap"));
@@ -59,7 +63,7 @@ public final class OptionsMenuTest {
     @Test public void rearViewAlsoWorksWithoutAProfile() {
         OptionsMenu menu=new OptionsMenu(null,null,null,null);
         assertTrue(menu.mirrorEnabled());
-        assertFalse(menu.select(OptionsMenu.hit(711,541,1280,720)));
+        assertFalse(menu.select(OptionsMenu.hit(711,492,1280,720)));
         assertFalse(menu.mirrorEnabled());
         assertTrue(menu.minimapEnabled());
         assertFalse(menu.enhancedGraphics());

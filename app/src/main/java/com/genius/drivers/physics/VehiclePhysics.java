@@ -18,7 +18,8 @@ public final class VehiclePhysics implements AutoCloseable {
     private final ArrayList<VehiclePhysics> members;
     private float[][] inputs, outputs;
     private long handle;
-    private Cones cones;
+    private final ArrayList<Cones> cones = new ArrayList<>();
+    private int nextGroup;
     private Flags flags;
     private float[] flagTrigger;
     private int playerLayer;
@@ -95,7 +96,7 @@ public final class VehiclePhysics implements AutoCloseable {
         /** Render poses in simulation axes. Each row contains XYZ, quaternion XYZW and uniform scale. */
         public float[] interpolate(float alpha) {
             synchronized (owner) {
-                if (cones != this && flags != this) throw new IllegalStateException("Closed prop group");
+                if (flags != this && !cones.contains(this)) throw new IllegalStateException("Closed prop group");
                 if (!(alpha >= 0 && alpha <= 1)) throw new IllegalArgumentException("Interpolation fraction");
                 for (int i = 0; i < poses.length; i += STRIDE) {
                     for (int j = i; j < i + 3; ++j)
@@ -115,40 +116,70 @@ public final class VehiclePhysics implements AutoCloseable {
     }
 
     public final class Cones extends Props {
+        private final int id = ++nextGroup;
+        private final String name;
+
         private Cones(JsonValue group) {
             super(group.size);
+            name = group.name;
             int index = 0;
             for (JsonValue row : group) {
                 if (row.size != STRIDE) throw new IllegalArgumentException("Prop transform");
                 for (JsonValue component : row) poses[index++] = component.asFloat();
             }
-            initialize();
         }
 
-        @Override void read(float[] out) { readCones(handle, out); }
+        @Override void read(float[] out) { readCones(handle, id, out); }
 
         @Override public void close() {
             synchronized (owner) {
-                if (cones != this) return;
-                detachCones(handle);
-                cones = null;
+                if (cones.remove(this)) detachCones(handle, id);
             }
         }
     }
 
-    /** Attach only the named course's group, or return null if that course has no cones. */
+    /** A triangle under a cone can belong to the adjacent road tile. */
+    private float support(float x,float y,float z) {
+        float above=y+3;
+        float gap=linecastDistance(x,above,z,x,y-20,z,(1<<9)|(1<<15));
+        return above-gap;
+    }
+
+    public synchronized boolean supportsCones(JsonValue group) {
+        for (JsonValue row:group) {
+            if (!Float.isFinite(support(row.getFloat(0),row.getFloat(1),row.getFloat(2)))) return false;
+        }
+        return true;
+    }
+
     public synchronized Cones addCones(JsonValue spec, String eventName) {
+        return addCones(spec,eventName,false);
+    }
+
+    /** A world group waits for supporting road triangles. Course transforms are used verbatim. */
+    public synchronized Cones addCones(JsonValue spec, String eventName, boolean streamed) {
         long scene = ownerHandle();
-        if (cones != null) throw new IllegalStateException("A prop group is already active");
+        for (Cones active:cones) if (active.name.equals(eventName))
+            throw new IllegalStateException("Prop group already active: " + eventName);
         if (spec.getInt("schemaVersion") != 1 || !spec.getBoolean("gravity") ||
             spec.getInt("collision") != 0 || spec.getInt("constraints") != 0 || spec.getInt("interpolate") != 1)
             throw new IllegalArgumentException("Unsupported prop settings");
         JsonValue group = spec.require("groups").get(eventName);
         if (group == null || !group.name.equals(eventName)) return null;
         Cones next = new Cones(group);
-        attachCones(scene, spec.require("vertices").asFloatArray(), next.poses, spec.getInt("layer"),
+        if (streamed) {
+            float[] poses=next.poses;
+            for (int i=0;i<poses.length;i+=Props.STRIDE) {
+                float ground=support(poses[i],poses[i+1],poses[i+2]);
+                if (!Float.isFinite(ground)) return null;
+                // A convex body below a one-sided surface cannot settle on it.
+                if (poses[i+1]<ground) poses[i+1]=ground+.01f;
+            }
+        }
+        next.initialize();
+        attachCones(scene, next.id, spec.require("vertices").asFloatArray(), next.poses, spec.getInt("layer"),
                 spec.getFloat("mass"), spec.getFloat("drag"), spec.getFloat("angularDrag"));
-        cones = next;
+        cones.add(next);
         return next;
     }
 
@@ -292,7 +323,7 @@ public final class VehiclePhysics implements AutoCloseable {
         inputs[0] = command.encode();
         for (int i = 1; i < members.size(); ++i) inputs[i] = members.get(i).attachedCommand.encode();
         simulate(scene, inputs, outputs, playerMph);
-        if (cones != null) cones.capture();
+        for (int i=0; i<cones.size(); ++i) cones.get(i).capture();
         if (flags != null) flags.capture();
         decodeStates();
     }
@@ -325,7 +356,7 @@ public final class VehiclePhysics implements AutoCloseable {
             if (this == owner) {
                 for (int i = members.size() - 1; i >= 0; --i) members.get(i).release();
                 members.clear();
-                cones = null;
+                cones.clear();
                 flags = null;
                 flagTrigger = null;
                 inputs = outputs = null;
@@ -339,10 +370,10 @@ public final class VehiclePhysics implements AutoCloseable {
 
     private static native long create(long owner, float[] parameters, float[] shapes);
     private static native void addPlane(long handle, float y);
-    private static native void attachCones(long handle, float[] vertices, float[] poses, int layer,
+    private static native void attachCones(long handle, int group, float[] vertices, float[] poses, int layer,
                                            float mass, float drag, float angularDrag);
-    private static native void readCones(long handle, float[] poses);
-    private static native void detachCones(long handle);
+    private static native void readCones(long handle, int group, float[] poses);
+    private static native void detachCones(long handle, int group);
     private static native void attachFlags(long handle, float[] sites, float[] trigger, int bodyLayer);
     private static native void readFlags(long handle, float[] poses);
     private static native void detachFlags(long handle);

@@ -8,7 +8,7 @@ import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Random;
 
-/** A four-channel engine with independent idle and tire loops. All source samples are mono. */
+/** Mono engine, tires and effects. The custom Veyron has its own procedural engine voice. */
 final class EngineMixer {
     static final int RATE = 44100;
     static final class Loop {
@@ -93,6 +93,7 @@ final class EngineMixer {
     }
 
     private final Loop highOn, lowOn, highOff, lowOff, idle, skid, softSkid;
+    final VeyronEngine veyron;
     private final float lowPitchMin, lowPitchMax, highPitchMultiplier, pitchMultiplier, idlePitchMultiplier;
     private final float volumeMultiplier, decelVolumeMultiplier, idleVolumeMultiplier;
     private final float pitchAlpha, pitchAlphaHigh, highThreshold, volumeAlpha;
@@ -120,11 +121,16 @@ final class EngineMixer {
         this.random = random;
         if (audio.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Engine audio version");
         JsonValue car = audio.require("vehicles").require(id);
-        highOn = new Loop(root, car.require("highAccelClip"), random);
-        lowOn = new Loop(root, car.require("lowAccelClip"), random);
-        highOff = new Loop(root, car.require("highDecelClip"), random);
-        lowOff = new Loop(root, car.require("lowDecelClip"), random);
-        idle = car.has("idleClip") ? new Loop(root, car.get("idleClip"), random) : null;
+        veyron = "VeyronSS".equals(id) ? new VeyronEngine() : null;
+        if (veyron == null) {
+            highOn = new Loop(root, car.require("highAccelClip"), random);
+            lowOn = new Loop(root, car.require("lowAccelClip"), random);
+            highOff = new Loop(root, car.require("highDecelClip"), random);
+            lowOff = new Loop(root, car.require("lowDecelClip"), random);
+            idle = car.has("idleClip") ? new Loop(root, car.get("idleClip"), random) : null;
+        } else {
+            highOn = lowOn = highOff = lowOff = idle = null;
+        }
         skid = new Loop(root, car.require("skidClip"), null);
         JsonValue choices = audio.require("softSkids");
         softSkid = new Loop(root, car.has("softSkidClip") ? car.get("softSkidClip")
@@ -152,7 +158,7 @@ final class EngineMixer {
         awd = fx != null && fx.getBoolean("awd");
         voices = new Loop[effects == null ? 0 : effects.getInt("maxSounds")];
         impacts = effects == null ? null : new Group(root, effects.require("impact"));
-        if (fx != null && fx.has("exhaustHP")) {
+        if (veyron == null && fx != null && fx.has("exhaustHP")) {
             exhaust = new Exhaust(fx.getFloat("exhaustHP"), random);
             pops = new Group(root, effects.require("exhaust"));
             popPitch = effects.getFloat("popBangPitch");
@@ -162,7 +168,7 @@ final class EngineMixer {
             pops = null;
             popPitch = globalPitch = 0;
         }
-        if (fx != null && fx.has("turboVolume")) {
+        if (veyron == null && fx != null && fx.has("turboVolume")) {
             compressor = new Loop(root, effects.require("compressor"), null);
             valve = new Loop(root, effects.require("valve"), null);
             turboVolume = fx.getFloat("turboVolume");
@@ -178,6 +184,7 @@ final class EngineMixer {
     boolean isOffRoad(int softWheels) { return awd ? softWheels > 2 : softWheels == 2; }
 
     void resetEffects() {
+        if (veyron != null) veyron.reset();
         skid.stop();
         softSkid.stop();
         valveRecovery = 0;
@@ -244,6 +251,20 @@ final class EngineMixer {
 
     void update(float rev, float throttle, float brake, float mph, boolean reverse,
                 float skidLevel, boolean offRoad, boolean airborne, boolean water, boolean skidFlag) {
+        float blend = ease ? volumeAlpha : 1;
+        if (veyron == null) updateLoops(rev, throttle, brake, mph, reverse, blend);
+
+        float gain = (.4f + .7f * skidLevel) * (offRoad ? .33f : 1);
+        if (mph < 2 && throttle < .5f && brake < .5f) gain *= .001f;
+        skidVolume += blend * (gain - skidVolume);
+        boolean skidding = skidFlag && !airborne && !water;
+        if (skidding && !offRoad) skid.target(1, Math.min(1, skidVolume), 1);
+        else skid.stop();
+        if (skidding && offRoad) softSkid.target(1, Math.min(1, skidVolume), 1);
+        else softSkid.stop();
+    }
+
+    private void updateLoops(float rev, float throttle, float brake, float mph, boolean reverse, float blend) {
         float targetPitch = lowPitchMin * (1 - rev) + lowPitchMax * rev;
         float alpha = rev > highThreshold ? pitchAlphaHigh : pitchAlpha;
         pitch = Math.min(lowPitchMax, ease ? pitch + alpha * (targetPitch - pitch) : targetPitch);
@@ -263,31 +284,25 @@ final class EngineMixer {
         } else if (idle != null) {
             idle.stop();
         }
-        float blend = ease ? volumeAlpha : 1;
         lowOn.target(lowRate, on * accel * low, blend);
         lowOff.target(lowRate, lowCoast, blend);
         highOn.target(highRate, on * accel * high, blend);
         highOff.target(highRate, off * coast * high, blend);
-
-        float gain = (.4f + .7f * skidLevel) * (offRoad ? .33f : 1);
-        if (mph < 2 && throttle < .5f && brake < .5f) gain *= .001f;
-        skidVolume += blend * (gain - skidVolume);
-        boolean skidding = skidFlag && !airborne && !water;
-        if (skidding && !offRoad) skid.target(1, Math.min(1, skidVolume), 1);
-        else skid.stop();
-        if (skidding && offRoad) softSkid.target(1, Math.min(1, skidVolume), 1);
-        else softSkid.stop();
     }
 
     private static float square(float v) { return v * v; }
 
     void render(float[] mix, short[] output) {
-        Arrays.fill(mix, 0);
-        highOn.add(mix);
-        lowOn.add(mix);
-        highOff.add(mix);
-        lowOff.add(mix);
-        if (idle != null) idle.add(mix);
+        if (veyron != null) {
+            veyron.render(mix);
+        } else {
+            Arrays.fill(mix, 0);
+            highOn.add(mix);
+            lowOn.add(mix);
+            highOff.add(mix);
+            lowOff.add(mix);
+            if (idle != null) idle.add(mix);
+        }
         skid.add(mix);
         softSkid.add(mix);
         if (compressor != null) {
@@ -296,7 +311,13 @@ final class EngineMixer {
         }
         for (Loop voice : voices) if (voice != null) voice.add(mix, false);
         for (int i = 0; i < mix.length; i++) {
-            output[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(mix[i])));
+            float sample = mix[i];
+            if (veyron != null && Math.abs(sample) > 24576) {
+                // A soft knee leaves room for simultaneous impacts and tire squeal.
+                float over = Math.abs(sample) - 24576;
+                sample = Math.copySign(24576 + 7168 * over / (7168 + over), sample);
+            }
+            output[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(sample)));
         }
     }
 }

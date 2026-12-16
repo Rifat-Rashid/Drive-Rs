@@ -27,7 +27,13 @@ final class WorldStream implements Disposable {
     final List<Geometry> visible=new ArrayList<>();
     private int current=Integer.MIN_VALUE;
 
-    private static final class Tile {
+    final List<VehiclePhysics.Cones> activeCones=new ArrayList<>();
+    private final JsonValue coneSpec;
+    Geometry cone;
+
+    private final class Tile {
+        VehiclePhysics.Cones cones;
+        final JsonValue sites;
         final int x,z;
         final boolean road;
         final String stem;
@@ -42,6 +48,7 @@ final class WorldStream implements Disposable {
             this.z=z;
             this.road=road;
             stem=BASE+x+"_"+z;
+            sites=coneSpec==null ? null : coneSpec.require("groups").get(x+"_"+z);
         }
 
         float distance(float px,float pz) {
@@ -57,7 +64,32 @@ final class WorldStream implements Disposable {
             if (data.solids!=null) scenery=world.addRoad(data.solids,0);
         }
 
+        void refreshProps() {
+            if (sites==null || physics==null) return;
+            if (cones!=null) {
+                if (!physics.supportsCones(sites)) removeProps();
+                return;
+            }
+            cones=physics.addCones(coneSpec,sites.name,true);
+            if (cones==null) return;
+            if (cone==null) {
+                String images="local/circuits/images/";
+                cone=new Geometry(images,Geometry.prepare(images,
+                        Geometry.read("local/circuits/city/cone.drs.drz",0x31535244),null),null);
+            }
+            activeCones.add(cones);
+        }
+
+        void removeProps() {
+            if (cones!=null) {
+                activeCones.remove(cones);
+                cones.close();
+                cones=null;
+            }
+        }
+
         void detach(VehiclePhysics world) {
+            removeProps();
             if (world!=null) {
                 if (ground>0) world.removeRoad(ground);
                 if (pavement>0) world.removeRoad(pavement);
@@ -103,6 +135,8 @@ final class WorldStream implements Disposable {
 
     WorldStream(TrafficSystem traffic) {
         this.traffic=traffic;
+        coneSpec=Gdx.files.internal(BASE+"cones.json").exists()
+                ? new JsonReader().parse(Gdx.files.internal(BASE+"cones.json")) : null;
         for (JsonValue item : new JsonReader().parse(Gdx.files.internal(BASE+"index.json"))) {
             Tile t=new Tile(item.getInt(0),item.getInt(1),item.getInt(2)!=0);
             if (catalog.put(id(t.x,t.z),t)!=null) throw new IllegalArgumentException("Duplicate cell "+t.stem);
@@ -134,6 +168,7 @@ final class WorldStream implements Disposable {
         for (Tile t : active) t.detach(physics);
         physics=scene;
         for (Tile t : active) t.attach(scene);
+        for (Tile t : active) t.refreshProps();
     }
 
     private void upload(Tile tile,Data data) {
@@ -156,6 +191,7 @@ final class WorldStream implements Disposable {
         traffic.addRoad(data.terrain,9,tile.x,tile.z);
         if (data.road!=null) traffic.addRoad(data.road,15,tile.x,tile.z);
         active.add(tile);
+        for (Tile t : active) if (t.cones==null) t.refreshProps();
         visible.add(tile.geometry);
         Gdx.app.debug("World","Loaded "+tile.x+","+tile.z);
     }
@@ -196,6 +232,7 @@ final class WorldStream implements Disposable {
             t.data.close();
             t.data=null;
         }
+        for (Tile t : active) if (t.cones!=null) t.refreshProps();
         Set<Texture> used=new HashSet<>();
         for (Geometry geo:visible) for (Geometry.Part p:geo.parts) {
             used.add(p.texture);
@@ -251,6 +288,7 @@ final class WorldStream implements Disposable {
             if (tile.overlay!=null) tile.overlay.dispose();
             tile.data.close();
         }
+        if (cone!=null) cone.dispose();
         Geometry.releaseTextures(textures);
         active.clear();
         visible.clear();
