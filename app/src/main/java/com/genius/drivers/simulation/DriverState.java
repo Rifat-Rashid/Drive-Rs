@@ -5,6 +5,7 @@ import static com.genius.drivers.simulation.DrivingMath.*;
 
 /** State shared between stages of a single player's fixed update. */
 final class DriverState {
+    enum Role { PLAYER, TRAFFIC, RACER }
     final HandlingConfig.Controller car;
     final Powertrain engine;
     final DriftControl drift;
@@ -13,6 +14,8 @@ final class DriverState {
     private final Damper frictionFilter = new Damper(), sideFilter = new Damper();
 
     SuperDriftController.Mode mode = SuperDriftController.Mode.SIMCADE;
+    Role role = Role.PLAYER;
+    boolean racing, driftZone;
     boolean tilt;
     float rawSteering, rawBrake, rawHandbrake, accelerate;
     float steering, absSteering, throttle, brake, handbrake, handbrakeTime;
@@ -38,6 +41,10 @@ final class DriverState {
         return mode == SuperDriftController.Mode.ARCADE;
     }
 
+    boolean player() {
+        return role == Role.PLAYER;
+    }
+
     boolean pro() {
         return mode == SuperDriftController.Mode.SIM;
     }
@@ -61,16 +68,19 @@ final class DriverState {
         handbrakeStart = handbrakeOn && handbrakeTime < 1.5f;
         handbrake = rawHandbrake;
         steering = rawSteering;
-        tractionControl = easy() ? 1.2f : car.tractionControl;
+        tractionControl = car.tractionControl;
+        if (player() && easy()) tractionControl = driftZone ? car.stockTractionControl : 1.2f;
         if (easy()) {
-            float eased = assistFilter.follow(drift.active ? rawSteering : 0, car.steerSpeed, DT);
+            float eased = assistFilter.follow(player() && drift.active ? rawSteering : 0, car.steerSpeed, DT);
             if (drift.active && directionDot < 0.9f) {
                 steering = 0.33f * eased + (drift.direction == 1 ? -0.7f : 0.7f);
             }
         }
         absSteering = Math.abs(steering);
         engine.step(this);
-        float time = absSteering < 0.05f ? car.wheelReturnSpeed : car.steerSpeed;
+        boolean returning = absSteering < 0.05f;
+        float time = returning ? car.wheelReturnSpeed : car.steerSpeed;
+        if (!player()) time = returning ? 0.01f : 0.02f;
         if (drift.recovery > 0) time *= 1.2f;
         if (steerLimit > car.maxSteerAngle && !easy()) time *= 2f;
         steerFilter.follow(steering, tilt ? 0.05f : time, DT);
@@ -87,8 +97,19 @@ final class DriverState {
         prevSide = sideFilter.follow(side, car.cachedGaugeTime, DT);
         float x = body.forward.x, y = body.forward.y, z = body.forward.z;
         tiltAngle = (float) Math.atan2(y, Math.sqrt(x*x + z*z)) * DEG;
-        directionDot = engine.gear < 0 ? 1f
-                : speed > 1e-5f ? body.forward.dot(vx / speed, vy / speed, vz / speed) : 0f;
+        if (player()) {
+            directionDot = engine.gear < 0 ? 1f
+                    : speed > 1e-5f ? body.forward.dot(vx / speed, vy / speed, vz / speed) : 0f;
+            reverseEntry(smoothedDelta);
+        }
+        simForce = map(car.simulationForceMin, car.simulationForceMax,
+                car.arcadeEndMPH, car.arcadeStartMPH, mph);
+        arcadeForce = map(car.arcadeForceMin, car.arcadeForceMax,
+                car.arcadeStartMPH, car.arcadeEndMPH, mph);
+        steeringLimit(smoothedDelta);
+    }
+
+    private void reverseEntry(float smoothedDelta) {
         entryFactor = bounded(0.2f, car.reverseEntryMaxFriction, 0f, 0.55f, directionDot);
         reverseEntry = 1f;
         if (directionDot <= 0.55f && mph >= 10f && !donut) {
@@ -98,11 +119,6 @@ final class DriverState {
                 if (entryTime > 3) entryFactor = reverseEntry = 1f;
             } else entryTime = 0;
         } else entryTime = 0;
-        simForce = map(car.simulationForceMin, car.simulationForceMax,
-                car.arcadeEndMPH, car.arcadeStartMPH, mph);
-        arcadeForce = map(car.arcadeForceMin, car.arcadeForceMax,
-                car.arcadeStartMPH, car.arcadeEndMPH, mph);
-        steeringLimit(smoothedDelta);
     }
 
     private void steeringLimit(float smoothedDelta) {
@@ -137,7 +153,7 @@ final class DriverState {
             }
         }
         steerLimit = mix(steerLimit, target, STEER_EASE);
-        steerAngle = steerFilter.value * steerLimit;
+        steerAngle = steerFilter.value * (player() ? steerLimit : base);
     }
 
     float wheelAngle(boolean left) {

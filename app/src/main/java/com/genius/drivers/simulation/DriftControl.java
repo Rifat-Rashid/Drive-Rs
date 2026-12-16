@@ -74,10 +74,16 @@ final class DriftControl {
             if (Math.abs(s.side) < 0.975f) gauge *= decay;
             if (timeClear > 1f) score = 0;
         }
+        // This gate reads the selected traction setting, before the race wheel torque cap.
+        if (s.player() && s.racing && s.tractionControl <= 2) {
+            gauge *= decay;
+            gauge *= decay;
+        }
         if (switchFrames > 0) --switchFrames;
         if (recovery > 0) --recovery;
         if (!wasActive) {
-            if (Math.abs(omega) > 0.5f && s.throttle > 0.5f && gauge >= 1 && recovery == 0) {
+            if (s.role != DriverState.Role.RACER && Math.abs(omega) > 0.5f
+                    && s.throttle > 0.5f && gauge >= 1 && recovery == 0) {
                 active = true;
                 direction = sign;
                 counterSteering = 0;

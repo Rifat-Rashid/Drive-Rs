@@ -143,7 +143,9 @@ final class WheelControl {
     private void command(int i, DriverState s, DrivingBody body, float rpm, float axleTorque) {
         Wheel w = wheels[i];
         HandlingConfig.Wheel wc = config.wheels[i];
-        float threshold = s.entryFactor < 0.4f ? Math.min(s.tractionControl, 3f) : s.tractionControl;
+        float threshold = s.tractionControl;
+        if (s.player() && s.racing) threshold = Math.min(threshold, 2f);
+        if (s.entryFactor < 0.4f) threshold = Math.min(threshold, 3f);
         float motor = axleTorque * s.throttle;
         if (rpm > 1000 && w.slipRatio > threshold) motor /= w.slipRatio;
         float brake = s.brake * s.simForce;

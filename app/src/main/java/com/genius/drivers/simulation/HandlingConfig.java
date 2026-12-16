@@ -94,7 +94,7 @@ public final class HandlingConfig {
         boolean useCustomDriftSteer, driftWheelsActive;
         float horsePower, maxMPH, driftAbility, donutPower, driftSideFriction, donutSideFriction;
         float driftAngularFriction, handbrakeAngularFriction, maxDriftGauge, driftPowerScale;
-        float forwardDriftPowerScale, tractionControl, handbrakeTorque, brakeTorque;
+        float forwardDriftPowerScale, tractionControl, stockTractionControl, handbrakeTorque, brakeTorque;
         float awdTorqueSplitToRear, rwdTorqueSplitToFront, fwdTorqueSplitToRear;
         float minRearSideFriction, maxRearSideFriction, minFrontSideFriction;
         float maxFrontSideFriction, wheelFrictionInterpolationTime, minRearForwardFriction;
@@ -141,6 +141,7 @@ public final class HandlingConfig {
             driftPowerScale = source.getFloat("driftPowerScale");
             forwardDriftPowerScale = source.getFloat("forwardDriftPowerScale");
             tractionControl = source.getFloat("tractionControl");
+            stockTractionControl = source.getFloat("stockTractionControl", tractionControl);
             handbrakeTorque = source.getFloat("handbrakeTorque");
             brakeTorque = source.getFloat("brakeTorque");
             awdTorqueSplitToRear = source.getFloat("awdTorqueSplitToRear");

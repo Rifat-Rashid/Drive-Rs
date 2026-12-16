@@ -29,6 +29,9 @@ final class BodyControl {
             DrivingBody.Axis axis = s.drift.active || s.car.applyArcadeForceToCustomVector
                     ? body.frictionRight : body.right;
             lateralGrip(s, body, weight, s.car.useWheelVectorDriftFriction ? 0.5f : 1f, axis);
+        } else if (s.role == DriverState.Role.RACER && s.airFrames <= 29) {
+            lateralGrip(s, body, weight, 1f,
+                    s.car.applyArcadeForceToCustomVector ? body.frictionRight : body.right);
         }
         float down = 1.12f * s.car.downForce;
         body.force(body.up, -(down * (1.12f * s.car.minDownForce) + down * s.mph));
@@ -84,7 +87,7 @@ final class BodyControl {
         if (s.drift.duration < 2 && (s.handbrakeStart || s.buffered)) rate = c.handbrakeAngularFriction;
         else if (s.drift.active) rate = c.driftAngularFriction;
         float factor = resistanceFactor(rate, s.mph);
-        if (s.directionDot < 0.55f && !s.brakingByHand() && !s.donut) {
+        if (s.player() && s.directionDot < 0.55f && !s.brakingByHand() && !s.donut) {
             rate = map(s.drift.active ? c.driftAngularFriction : c.angularFrictionY,
                     2.5f, 0.55f, 0, s.directionDot);
             if (rate < 0) rate = 1;
@@ -120,13 +123,13 @@ final class BodyControl {
     private void donuts(DriverState s, DrivingBody body, int rightRear) {
         HandlingConfig.Controller c = s.car;
         boolean eligible = ((c.isDriftCar || (upgrade != null && upgrade.driftWheels))
-                && s.engine.horsepower >= 120) || s.pro();
+                && s.engine.horsepower >= 120) || (s.pro() && s.role != DriverState.Role.TRAFFIC);
         if (eligible && c.driveTrain != FWD && s.absSteering > 0.5f && s.throttle > 0.9f
                 && s.mph <= (c.driveTrain == AWD ? 25 : 19) && s.engine.gear >= 0
                 && s.handbrake < 0.5f && !s.drift.active) {
             s.donuts = Math.min(s.donuts + 1, c.maxDonuts);
         } else if (s.donuts > 0) --s.donuts;
-        s.donut = eligible && s.donuts > c.donutThreshold;
+        s.donut = eligible && s.role != DriverState.Role.RACER && s.donuts > c.donutThreshold;
         if (!s.donut) return;
         donutSteer = mix(donutSteer, s.steering, STEER_EASE);
         float target = -s.throttle * donutSteer * c.donutPower * (2000f + 5f * s.engine.currentHp())

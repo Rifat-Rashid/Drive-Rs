@@ -67,13 +67,13 @@ final class Stability {
         float yaw = body.yawDegrees();
         float error = steeringError(s, body);
         boolean custom = s.drift.active && c.useCustomDriftSteer;
-        boolean traction = !s.drift.active && s.tractionControl < 2;
+        boolean traction = s.player() && !s.drift.active && s.tractionControl < 2;
         float fraction = min > 1 && s.mph < min ? s.mph / min : 1f;
         float angular = (custom ? c.driftSteerAngular : c.steerHelperAngularVelStrength) * fraction;
-        if (!s.drift.active && !s.easy()) angular *= bounded(1f, 1.133f, 100f, 0, s.mph);
+        if (s.player() && !s.drift.active && !s.easy()) angular *= bounded(1f, 1.133f, 100f, 0, s.mph);
         if (traction) angular *= bounded(1f, s.pro() ? 1.2f : s.easy() ? 1.5f : 1.4f, 40f, 70f, s.mph);
         if (s.buffered) angular = 1.2f * (c.handbrakeSteerAngular > 0 ? c.handbrakeSteerAngular : c.driftSteerAngular);
-        if (s.brake > 0.66f) angular *= 0.66f + 0.34f * (1f - s.brake);
+        if (s.player() && s.brake > 0.66f) angular *= 0.66f + 0.34f * (1f - s.brake);
         if (s.directionDot < 0 && !reverse && s.throttle > 0.5f) angular *= 0.15f;
         float demand = s.brake + s.absSteering;
         float multiplier = demand > 1 ? 200f * demand : 100f;

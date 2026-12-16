@@ -28,11 +28,20 @@ public final class SuperDriftController {
         reset();
     }
 
-    /** Clears the pedals, gearbox, filters and all contact history. Preserves the chosen mode. */
+    /** A road pilot owns its inputs even when the player has enabled steering assists. */
+    public static SuperDriftController traffic(HandlingConfig config, VehicleConfig physics) {
+        SuperDriftController controller = new SuperDriftController(config, physics);
+        controller.driver.role = DriverState.Role.TRAFFIC;
+        return controller;
+    }
+
+    /** Clears the pedals, gearbox, filters and contact history. Keeps the mode and driver role. */
     public void reset() {
         Mode mode = driver == null ? Mode.SIMCADE : driver.mode;
+        DriverState.Role role = driver == null ? DriverState.Role.PLAYER : driver.role;
         driver = new DriverState(config);
         driver.mode = mode;
+        driver.role = role;
         wheels = new WheelControl(config, physics);
         forces = new BodyControl(config, physics);
         stability = new Stability(physics, wheels);
@@ -42,6 +51,12 @@ public final class SuperDriftController {
     public void setMode(Mode mode) {
         if (mode == null) throw new IllegalArgumentException("Driving mode is required");
         driver.mode = mode;
+    }
+
+    /** Refresh before stepping the player. A drift zone has its own traction rules. */
+    public void setEvent(boolean activeRace, boolean activeDriftZone) {
+        driver.racing = activeRace;
+        driver.driftZone = activeDriftZone;
     }
 
     void setRaceTransmission(boolean holdNeutral, boolean requestDrive) {
@@ -87,6 +102,15 @@ public final class SuperDriftController {
     }
 
     public void step(VehicleState state, DriveCommand command) {
+        if (!driver.player()) {
+            for (int i = 0; i < state.impactCount; ++i) {
+                int layer = state.impactLayer[i];
+                if (layer == 10 || layer == 13) {
+                    driver.collisionFrames = 50;
+                    break;
+                }
+            }
+        }
         body.begin(state, command, driver.frictionAngle * RAD);
         driver.controls();
         driver.sample(state, body, smoothedDelta);

@@ -143,6 +143,150 @@ public final class SuperDriftControllerTest {
         assertTrue(out.forceZ < 0);
     }
 
+    @Test public void raceTractionCapUsesPriorRatioAndStrictRpmForPlayerOnly() {
+        config.controller.driveTrain = DrivingMath.FWD;
+        state.rpm[0] = 1000;
+        state.rpm[1] = 1001;
+        for (DriverState.Role role : DriverState.Role.values()) {
+            DriverState s = new DriverState(config);
+            s.role = role;
+            s.throttle = .5f;
+            s.engine.power = 800;
+            s.simForce = 1;
+            s.tractionControl = 5;
+            for (boolean racing : new boolean[]{false, true}) {
+                s.racing = racing;
+                for (float ratio : new float[]{2, 3, 5.1f}) {
+                    config.wheels[0].slipRatio = config.wheels[1].slipRatio = ratio;
+                    new WheelControl(config, geometry).step(s, state, body());
+                    assertEquals(200f, out.motorTorque[0], EPS);
+                    float expected = ratio > 5 ? 39.215687f :
+                            racing && role == DriverState.Role.PLAYER && ratio > 2 ? 66.666664f : 200f;
+                    assertEquals(expected, out.motorTorque[1], EPS);
+                    assertEquals(5f, s.tractionControl, 0);
+                }
+            }
+        }
+    }
+
+    @Test public void arcadeRestoresStockTractionInDriftZonesOnlyForPlayer() {
+        config.controller.tractionControl = 3;
+        config.controller.stockTractionControl = 5;
+        for (DriverState.Role role : DriverState.Role.values()) {
+            DriverState s = new DriverState(config);
+            s.role = role;
+            s.mode = SuperDriftController.Mode.ARCADE;
+            s.controls();
+            assertEquals(s.player() ? 1.2f : 3f, s.tractionControl, 0);
+            s.driftZone = true;
+            s.controls();
+            assertEquals(s.player() ? 5f : 3f, s.tractionControl, 0);
+            s.mode = SuperDriftController.Mode.SIMCADE;
+            s.controls();
+            assertEquals(3f, s.tractionControl, 0);
+        }
+    }
+
+    @Test public void raceDriftDecayUsesSelectedTractionAndPreservesHandbrakeMemory() {
+        for (DriverState.Role role : DriverState.Role.values()) {
+            for (float traction : new float[]{2f, 2.01f}) {
+                for (boolean hand : new boolean[]{false, true}) {
+                    DriverState s = driftingInput(1.02f);
+                    s.role = role;
+                    s.racing = true;
+                    s.tractionControl = traction;
+                    s.handbrake = hand ? 1 : 0;
+                    s.drift.step(s, body(), 2, .01f);
+                    boolean damped = s.player() && traction == 2f && !hand;
+                    assertEquals(damped ? .974806f : 1.015f, s.drift.gauge, 1e-6f);
+                    assertEquals(!damped && role != DriverState.Role.RACER, s.drift.active);
+                }
+            }
+        }
+    }
+
+    @Test public void pilotsSteerAndReturnFasterAndSkipPlayerReverseEntry() {
+        state.vx = 20;
+        for (DriverState.Role role : DriverState.Role.values()) {
+            DriverState s = new DriverState(config);
+            s.role = role;
+            s.rawSteering = .8f;
+            s.controls();
+            s.sample(state, body(), .01f);
+            assertEquals(s.player() ? .02762151f : 8.427258f, s.steerAngle, 1e-5f);
+            assertEquals(s.player() ? .02227962f : .33987305f, s.wheelAngle(true), 1e-5f);
+            assertEquals(s.player() ? .02788957f : .42545211f, s.wheelAngle(false), 1e-5f);
+            assertEquals(s.player() ? .5f : 1f, s.reverseEntry, 0);
+            assertEquals(s.player() ? .2f : 1f, s.entryFactor, 0);
+            s.rawSteering = 0;
+            s.controls();
+            s.sample(state, body(), .01f);
+            assertEquals(s.player() ? .13663226f : 5.451198f, s.steerAngle, 1e-5f);
+            assertEquals(s.player() ? .11020816f : .42870355f, s.wheelAngle(true), 1e-5f);
+            assertEquals(s.player() ? .13795826f : .53664988f, s.wheelAngle(false), 1e-5f);
+        }
+    }
+
+    @Test public void steerHelperScalesForSpeedAndBrakingOnlyOnPlayer() {
+        config.controller.steerHelperAngularVelStrength = .5f;
+        for (DriverState.Role role : DriverState.Role.values()) {
+            DriverState s = new DriverState(config);
+            s.role = role;
+            s.mph = 20;
+            s.forward = 9;
+            s.groundedCount = 4;
+            s.tractionControl = 3;
+            WheelControl wheels = new WheelControl(config, geometry);
+            Stability stability = new Stability(geometry, wheels);
+            stability.step(s, state, body());
+            for (int brake = 0; brake <= 1; brake++) {
+                DrivingBody car = body();
+                out.wy = 0;
+                out.steerDegrees[wheels.fl] = 30;
+                s.brake = brake;
+                stability.step(s, state, car);
+                float expected = s.player() ? (brake == 1 ? 9858.027f : 14936.404f) : 13500.004f;
+                assertEquals(expected, out.torqueY, .02f);
+            }
+        }
+    }
+
+    @Test public void pilotCollisionBufferStartsOnSelectedLayersAndLastsFiftySteps() {
+        for (int layer : new int[]{0, 9, 10, 12, 13, 15}) {
+            SuperDriftController pilot = SuperDriftController.traffic(config, geometry);
+            pilot.reset();
+            state.impactCount = 2;
+            state.impactLayer[0] = 0;
+            state.impactLayer[1] = layer;
+            control.step(state, out);
+            assertEquals(0, out.forceY, EPS);
+            float expected = layer == 10 || layer == 13 ? -2810f : 0;
+            for (int step = 0; step < 51; ++step) {
+                pilot.step(state, out);
+                state.impactCount = 0;
+                assertEquals(step < 50 ? expected : 0, out.forceY, .001f);
+            }
+        }
+    }
+
+    @Test public void racerKeepsSideFrictionOnlyForFirstTwentyNineAirborneTicks() {
+        config.controller.alwaysSideFriction = true;
+        config.controller.sideFrictionMin = config.controller.sideFrictionMax = .1f;
+        config.controller.sideFrictionInterpolation = .5f;
+        state.vx = 10f;
+        for (DriverState.Role role : DriverState.Role.values()) {
+            DriverState s = new DriverState(config);
+            s.role = role;
+            BodyControl forces = new BodyControl(config, geometry);
+            s.airFrames = 29;
+            forces.step(s, state, body(), 2);
+            assertEquals(role == DriverState.Role.RACER ? 9.5f : 10f, out.vx, EPS);
+            ++s.airFrames;
+            forces.step(s, state, body(), 2);
+            assertEquals(10f, out.vx, EPS);
+        }
+    }
+
     @Test public void automaticReverseEntryUsesForwardMetresPerSecondAndExitUsesMph() {
         DriverState s = new DriverState(config);
         s.brake = 1;

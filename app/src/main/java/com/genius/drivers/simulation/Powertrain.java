@@ -13,7 +13,7 @@ final class Powertrain {
     final float topSpeed, horsepower;
     private final float[] speeds;
     private boolean stoppedReversing;
-    private boolean circuitRacer, holdNeutral;
+    private boolean holdNeutral;
     private Action action = Action.NEUTRAL;
     private float horsepowerOutput;
     private int cooldown;
@@ -96,7 +96,7 @@ final class Powertrain {
 
     /** The racer control system blocks pedal-triggered reverse, including during obstacle avoidance. */
     void raceTransmission(DriverState state, boolean holdNeutral, boolean requestDrive) {
-        circuitRacer = true;
+        state.role = DriverState.Role.RACER;
         this.holdNeutral = holdNeutral;
         if (requestDrive && gear < 0) shift(0, state);
     }
@@ -114,7 +114,7 @@ final class Powertrain {
         else if (t < 0.001f && b < 0.001f) action = Action.NEUTRAL;
 
         if (holdNeutral) gear = 0;
-        if (!circuitRacer && action == Action.BRAKING && b > 0.1f && forwardSpeed < 5 && gear != -1) {
+        if (s.role != DriverState.Role.RACER && action == Action.BRAKING && b > 0.1f && forwardSpeed < 5 && gear != -1) {
             stoppedReversing = false;
             shift(-1, s);
         } else if (action == Action.REVERSING) {

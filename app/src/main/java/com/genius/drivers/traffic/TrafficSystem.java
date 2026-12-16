@@ -40,7 +40,7 @@ public final class TrafficSystem implements AutoCloseable {
             this.config = config;
             command = new DriveCommand(config);
             pilot = new TrafficPilot(network, ai);
-            driver = new SuperDriftController(handling, config);
+            driver = SuperDriftController.traffic(handling, config);
         }
 
         private void start(Point p) {
@@ -54,12 +54,12 @@ public final class TrafficSystem implements AutoCloseable {
             active = true;
         }
 
-        private void step() {
+        private void step(float terrainGrip) {
             pilot.control(state, driver.mph(), driver.forwardSpeed());
             driver.setInput(pilot.steer, pilot.gas, pilot.brake, 0);
             for (int i = 0; i < config.count; ++i) {
-                int layer = state.hitLayer[i];
-                driver.setSurface(i, 1, layer == 9, layer == 15, false);
+                boolean dirt = state.grounded[i] && state.hitLayer[i] == 9;
+                driver.setSurface(i, dirt ? terrainGrip : 1f, dirt, state.grounded[i] && !dirt, false);
             }
             driver.step(state, command);
             driver.update(VehiclePhysics.STEP);
@@ -97,6 +97,7 @@ public final class TrafficSystem implements AutoCloseable {
     private final ArrayDeque<Integer> pool = new ArrayDeque<>();
     private final ArrayList<Tile> tiles = new ArrayList<>();
     private final int normalLimit, denseLimit;
+    private float terrainGrip = 1f;
     private boolean enhanced;
     private boolean closed;
 
@@ -110,6 +111,8 @@ public final class TrafficSystem implements AutoCloseable {
     public TrafficSystem(int maxActive, Random random) {
         this(maxActive, random, Gdx.files.internal(BASE + "lanes.bin").readBytes(),
                 new JsonReader().parse(Gdx.files.internal(BASE + "models.json")));
+        terrainGrip = new JsonReader().parse(Gdx.files.internal("local/surfaces.json"))
+                .require("rows").get(1).getFloat("grip");
     }
 
     TrafficSystem(int maxActive, Random random, byte[] graph, JsonValue settings) {
@@ -234,7 +237,7 @@ public final class TrafficSystem implements AutoCloseable {
                 pool.addLast(i);
                 continue;
             }
-            car.step();
+            car.step(terrainGrip);
             if (car.pilot.current != null) ++car.pilot.current.lane.density;
         }
         int slots = limit() - activeCount();
