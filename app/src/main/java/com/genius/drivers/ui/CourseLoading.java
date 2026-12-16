@@ -12,7 +12,7 @@ import com.badlogic.gdx.utils.JsonValue;
 
 import java.util.Random;
 
-/** Photo, tips and measured loading progress before the course logo. */
+/** Shared scene photograph, tips and measured loading progress. */
 public final class CourseLoading implements Disposable {
     private static final String ROOT = "local/circuits/loader/";
     private static final String VERTEX =
@@ -119,7 +119,10 @@ public final class CourseLoading implements Disposable {
     public void draw(String courseType, float progress, String sceneName) {
         if (!"city".equals(courseType) && !"track".equals(courseType))
             throw new IllegalArgumentException("Unknown course type");
-        String key = "city".equals(courseType) ? "CityEvents01" : sceneName;
+        drawScene("city".equals(courseType) ? "CityEvents01" : sceneName,progress);
+    }
+
+    public void drawScene(String key, float progress) {
         String title = catalog.require("names").getString(key);
         float value = Math.max(0, Math.min(progress, 1));
         if (!key.equals(scene) || (value == 0 && lastProgress > 0)) start(key);

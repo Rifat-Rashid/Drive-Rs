@@ -75,6 +75,54 @@ public final class DriveView extends InputAdapter {
     }
 
     private boolean resetTap, pauseTap;
+    // Some emulators translate one physical hold into repeated down/up pairs less than a
+    // millisecond apart. Keep these pulses visible across the gap between repeats. A real
+    // held key releases immediately, including when two keys are pressed together.
+    static final class Button {
+        private static final long PULSE_NS=80_000_000L;
+        private boolean pressed, pulse;
+        private long since;
+
+        void event(boolean down,long now) {
+            if (down==pressed) return;
+            pressed=down;
+            pulse=!down && now-since<=8_000_000L;
+            since=now;
+        }
+
+        boolean held(long now) { return pressed || (pulse && now-since<PULSE_NS); }
+        void clear() { pressed=pulse=false; }
+    }
+
+    private final Button gasKey=new Button(), brakeKey=new Button(), leftKey=new Button(), rightKey=new Button();
+    private boolean digitalSteering;
+
+    @Override public boolean keyDown(int code) { return key(code,true); }
+    @Override public boolean keyUp(int code) { return key(code,false); }
+
+    private boolean key(int code,boolean down) {
+        Button key;
+        switch (code) {
+            case Input.Keys.W: key=gasKey; break;
+            case Input.Keys.S: key=brakeKey; break;
+            case Input.Keys.A: key=leftKey; break;
+            case Input.Keys.D: key=rightKey; break;
+            default: return false;
+        }
+        key.event(down,Gdx.input.getCurrentEventTime());
+        return true;
+    }
+
+    public void releaseKeys() {
+        gasKey.clear();
+        brakeKey.clear();
+        leftKey.clear();
+        rightKey.clear();
+        digitalSteering=false;
+    }
+
+    public boolean usingTilt() { return tilt && !digitalSteering; }
+
     private final Quaternion car = new Quaternion(), follow = new Quaternion();
     private final Vector3 forward = new Vector3(), right = new Vector3();
     private boolean initialized, low;
@@ -113,6 +161,7 @@ public final class DriveView extends InputAdapter {
     }
 
     public void reset() {
+        releaseKeys();
         initialized = low = false;
         rotationRate = extraDistance = 0;
         resetPressed = pausePressed = resetTap = pauseTap = false;
@@ -128,23 +177,31 @@ public final class DriveView extends InputAdapter {
     }
 
     public void sample() {
-        Input input = Gdx.input;
+        sample(Gdx.input,Gdx.graphics.getWidth(),Gdx.graphics.getHeight());
+    }
+
+    void sample(Input input,float width,float height) {
         resetPressed = resetTap;
         pausePressed = pauseTap;
         resetTap = pauseTap = false;
-        float width = Gdx.graphics.getWidth(), height = Gdx.graphics.getHeight();
-        boolean left = false, right = false;
-        throttle = brake = handbrake = 0;
+        long now=System.nanoTime();
+        boolean left=leftKey.held(now), right=rightKey.held(now);
+        digitalSteering=left || right;
+        throttle=gasKey.held(now) ? 1 : 0;
+        brake=brakeKey.held(now) ? 1 : 0;
+        handbrake=0;
         for (int i = 0; i < input.getMaxPointers(); i++) {
             if (!input.isTouched(i)) continue;
             int x = input.getX(i), y = input.getY(i);
-            left |= Control.LEFT.hit(x, y, width, height);
-            right |= Control.RIGHT.hit(x, y, width, height);
+            if (!tilt) {
+                left |= Control.LEFT.hit(x, y, width, height);
+                right |= Control.RIGHT.hit(x, y, width, height);
+            }
             if (Control.THROTTLE.hit(x, y, width, height)) throttle = 1;
             if (Control.BRAKE.hit(x, y, width, height)) brake = 1;
             if (Control.HANDBRAKE.hit(x, y, width, height)) handbrake = 1;
         }
-        steer = tilt ? tiltAxis(input.getAccelerometerY(),input.getRotation())
+        steer = usingTilt() ? tiltAxis(input.getAccelerometerY(),input.getRotation())
                 : left == right ? 0 : right ? 1 : -1;
     }
 

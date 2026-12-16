@@ -212,6 +212,13 @@ final class WorldStream implements Disposable {
         Gdx.app.log("World","Cell "+x+","+z+" retained="+active.size()+" target="+desired.size());
     }
 
+    float progress() {
+        if (desired.isEmpty()) return 0;
+        int loaded=0;
+        for (Tile tile:desired) if (tile.data!=null) loaded++;
+        return (float)loaded/desired.size();
+    }
+
     boolean belowMap(float y) {
         Tile tile=catalog.get(current);
         return tile!=null && tile.data!=null && y<tile.data.lowest-65;

@@ -22,6 +22,8 @@ public final class Garage implements Disposable {
     private int category;
     private boolean engine,changed;
     private final MenuCanvas ui=new MenuCanvas();
+    private final FirstVisit visit=new FirstVisit();
+    private final GarageTip tip=new GarageTip();
     private final PaintShop paint;
     private final MenuMusic music;
     private final PlayerProgress player;
@@ -46,7 +48,17 @@ public final class Garage implements Disposable {
         category=0;
     }
 
-    public void enter() {
+    public void setFirstVisitListener(FirstVisit.Listener listener) {
+        visit.setListener(listener);
+    }
+
+    public void enter(boolean starterCashAwarded,boolean hasSelectedPhysics,boolean hasSelectedControls) {
+        visit.enter(starterCashAwarded,hasSelectedPhysics,hasSelectedControls);
+        tip.reset(starterCashAwarded);
+        resetPreview();
+    }
+
+    private void resetPreview() {
         closePreview();
         engine=false;
         yaw=pitch=panX=panY=noticeTime=0;
@@ -97,6 +109,7 @@ public final class Garage implements Disposable {
 
     public Action back() {
         down=false;
+        if (visit.back()) return Action.NONE;
         if (confirm) confirm=false;
         else if (category!=0) {
             engine=category<=10;
@@ -117,7 +130,25 @@ public final class Garage implements Disposable {
         noticeTime=2;
     }
 
+    // The button canvas scales with width. Its controls are anchored to the bottom edge.
+    enum Button { NONE, MUSIC, UPGRADES, PLAY, BUY }
+
+    static Button button(float x,float y,float width,boolean owned,boolean upgradesAvailable) {
+        float scale=WIDTH/width;
+        float left=x*scale,bottom=(HEIGHT-y)*scale;
+        if (bottom>=16 && bottom<=112) {
+            if (left>=56 && left<184) return Button.MUSIC;
+            if (owned && left>=WIDTH-208 && left<WIDTH-16) return Button.PLAY;
+            if (owned && upgradesAvailable && left>=200 && left<=620) return Button.UPGRADES;
+        }
+        if (!owned && bottom>=32 && bottom<=160 && left>=WIDTH-392 && left<WIDTH-32)
+            return Button.BUY;
+        return Button.NONE;
+    }
+
     public Action input(String id,float dt) {
+        visit.advance(dt);
+        tip.advance(dt);
         noticeTime-=dt;
         float unit=HEIGHT/Gdx.graphics.getHeight(), w=Gdx.graphics.getWidth()*unit;
         float x=Gdx.input.getX()*unit,y=Gdx.input.getY()*unit;
@@ -130,7 +161,8 @@ public final class Garage implements Disposable {
             prevY=Gdx.input.getY();
             startX=x;
             startY=y;
-            orbit=!confirm && !upgrades && y>145 && y<952 && ((!paint.open && category==0) || dx>495);
+            orbit=visit.panel()==FirstVisit.Panel.NONE && !confirm && !upgrades &&
+                    dy>145 && dy<h-128 && ((!paint.open && category==0) || dx>495);
         }
         if (down) {
             if (Math.abs(x-startX)>14 || Math.abs(y-startY)>14) drag=true;
@@ -162,24 +194,30 @@ public final class Garage implements Disposable {
             closePreview();
             return Action.HOME;
         }
-        if (Math.abs(y-78)<64 && Math.abs(Math.abs(x-w/2)-364)<64) {
-            enter();
+        boolean owned=player.owns(id);
+        Button target=button(x,y,w,owned,visit.upgradesAvailable());
+        if (target==Button.MUSIC) {
+            music.toggle();
+            return Action.NONE;
+        }
+        if (visit.panel()!=FirstVisit.Panel.NONE)
+            return owned && visit.choose(w,x,y) ? Action.SELECT : Action.NONE;
+        if (Math.abs(dy-78)<64 && Math.abs(Math.abs(dx-WIDTH/2)-364)<64) {
+            resetPreview();
             return x<w/2 ? Action.PREVIOUS : Action.NEXT;
         }
-        if (y>=968 && y<=1064) {
-            if (x>=200 && x<=620 && player.owns(id)) {
-                closePreview();
-                engine=false;
-                upgrades=!upgrades;
-                return Action.NONE;
-            }
-            if (player.owns(id) && x>=w-208 && x<w-16) {
-                closePreview();
-                return Action.SELECT;
-            }
-            if (x>=56 && x<184) music.toggle();
+        if (target==Button.UPGRADES) {
+            closePreview();
+            engine=false;
+            upgrades=!upgrades;
+            return Action.NONE;
         }
-        if (!player.owns(id) && x>=w-390 && x<w-33 && y>=920 && y<1048) {
+        if (target==Button.PLAY) {
+            closePreview();
+            engine=upgrades=false;
+            return visit.play() ? Action.SELECT : Action.NONE;
+        }
+        if (target==Button.BUY) {
             if (player.canBuy(id)) confirm=true;
             else message("INSUFFICIENT "+(player.currency(id)==PlayerProgress.Currency.GOLD?"GOLD":"CREDITS"));
             return Action.NONE;
@@ -210,7 +248,7 @@ public final class Garage implements Disposable {
                 UpgradeShop.Part part=parts.options(category).get(key);
                 boolean fit=parts.owns(part) && !parts.equipped(part);
                 if (parts.preview(part) && fit) changed=true;
-            } else if (wantsPart() && buyHit(x,y,w)) {
+            } else if (wantsPart() && buyHit(dx,dy-h+HEIGHT,WIDTH)) {
                 if (parts.buy()) changed=true;
                 else message("INSUFFICIENT CREDITS");
             }
@@ -218,7 +256,7 @@ public final class Garage implements Disposable {
         if (paint.open) {
             int key=swatch(dx,dy,h,scroll,paint.options().size());
             if (key>=0) paint.preview(key);
-            else if (!paint.owned() && buyHit(x,y,w)) {
+            else if (!paint.owned() && buyHit(dx,dy-h+HEIGHT,WIDTH)) {
                 if (!paint.buy()) message("INSUFFICIENT CREDITS");
             }
         }
@@ -252,48 +290,48 @@ public final class Garage implements Disposable {
     public void draw(String id) {
         refresh(id);
         boolean owned=player.owns(id);
+        boolean setup=visit.panel()!=FirstVisit.Panel.NONE;
         float w=HEIGHT*Gdx.graphics.getWidth()/Gdx.graphics.getHeight(),center=w/2;
+        float h=HEIGHT*WIDTH/w;
         String name=stats.get(index(id)).getString("name");
         ui.begin(w,HEIGHT);
-        ui.image("home",40,22,77,67,1,.8f);
+        tip.draw(ui,w);
+        float iconScale=(float)Math.sqrt(w/WIDTH);
+        ui.image("home",42*iconScale,22*iconScale,77*iconScale,67*iconScale,1,.8f);
         ui.text("title","LV: "+player.level()+" XP: "+player.xp(),1,124,48,false,.86f);
-        ui.text("title",player.xp()+" / "+player.nextLevelXp(),1,159,24,false,.63f);
-        ui.strip(0,205,399,44,.04f,.58f,.87f,.81f,false);
-        ui.strip(0,257,399,44,.04f,.58f,.87f,.6f,false);
-        ui.shade(0,307,279,44,.60f);
-        ui.text("wide","CR  "+player.credits(),4,227,44,false,.84f);
-        ui.text("wide","TOKENS: "+parts.tokens(),6,279,32,false,.84f);
-        ui.image("gold",7,317,46,30,1,1);
-        ui.text("wide",Integer.toString(player.gold()),65,328,43,false,.86f);
+        ui.text("title",player.xp()+" / "+player.nextLevelXp(),1,159,24,false,.5f,0,0,0);
+        drawHeader(name,w,owned);
+        ui.end();
 
-        ui.text("wide",name.toUpperCase(Locale.ROOT),center,29,45,true,.84f);
-        ui.symbol("right",center-364+64,14,-128,128,.76f);
-        ui.symbol("right",center+364-64,14,128,128,.76f);
-        if (owned && !upgrades) {
-            ui.strip(center-195,151,390,44,.01f,.59f,.9f,.87f,true);
-            ui.text("wide","OWNED",center,172,36,true,.85f);
-        }
-        if (!upgrades) drawStats(w-532,name);
+        ui.begin(WIDTH,h);
+        ui.symbol("right",WIDTH/2-364+64,14,-128,128,.76f);
+        ui.symbol("right",WIDTH/2+364-64,14,128,128,.76f);
+        if (!upgrades && !setup) drawStats(WIDTH-532,paintTop(h),name);
         if ((paint.open && !paint.owned()) || wantsPart()) {
-            ui.panel(center-180,877,360,94,.8f);
-            ui.frame(center-180,877,360,94);
-            ui.text("title","Buy for "+(wantsPart()?parts.current().cost:paint.cost()),center,924,42,true,1);
+            ui.panel(WIDTH/2-180,h-203,360,94,.8f);
+            ui.frame(WIDTH/2-180,h-203,360,94);
+            ui.text("title","Buy for "+(wantsPart()?parts.current().cost:paint.cost()),WIDTH/2,h-156,42,true,1);
         }
-        ui.panel(56,968,128,96,.72f);
-        ui.symbol("music",88,984,64,64,music.playing()?1:.5f);
+        ui.panel(56,h-112,128,96,.72f);
+        ui.symbol("music",88,h-96,64,64,music.playing()?1:.5f);
         if (owned) {
-            ui.panel(200,968,420,96,.72f);
-            ui.symbol("wrench",220,984,64,64,.88f);
-            ui.text("title","UPGRADES",302,1016,42,false,.94f);
-            ui.symbol("paint",544,984,64,64,.88f);
-            ui.panel(w-208,968,192,96,.72f);
-            ui.symbol("play",w-148,980,71,71,1);
+            if (visit.upgradesAvailable()) {
+                ui.panel(200,h-112,420,96,.72f);
+                ui.symbol("wrench",220,h-96,64,64,.88f);
+                ui.text("label","UPGRADES",410,h-64,42,true,.94f);
+                ui.symbol("paint",544,h-96,64,64,.88f);
+            }
+            if (visit.playVisible()) {
+                ui.panel(WIDTH-208,h-112,192,96,.72f);
+                ui.symbol("play",WIDTH-148,h-100,71,71,1);
+            }
         } else {
-            ui.panel(w-390,920,357,128,.77f);
-            ui.text("title","BUY CAR",w-212,984,42,true,.96f);
+            ui.panel(WIDTH-392,h-160,360,128,.77f);
+            ui.frame(WIDTH-392,h-160,360,128);
+            ui.text("title","BUY CAR",WIDTH-212,h-96,42,true,.96f);
         }
         ui.end();
-        if (upgrades || paint.open || category!=0) panel(HEIGHT*WIDTH/w);
+        if (upgrades || paint.open || category!=0) panel(h);
         if (noticeTime>0 || confirm) {
             ui.begin(w,HEIGHT);
             if (confirm) {
@@ -309,15 +347,36 @@ public final class Garage implements Disposable {
             }
             ui.end();
         }
+        visit.draw(ui,w);
     }
 
-    private void drawStats(float left,String name) {
-        values[6]=parts.upgradedClass();
-        ui.text("title",name,left+230,174,36,true,.94f);
-        for (int i=0;i<LABELS.length;i++) {
-            float y=244+84*i;
-            ui.fill(left,y,460,70,.16f,.16f,.16f,.94f);
-            ui.text("title",LABELS[i],left+16,y+36,36,false,.91f);
+    private void drawHeader(String name,float width,boolean owned) {
+        // This canvas blends width and height scales at 0.2 on a 2340 by 1080 design.
+        float s=(float)Math.pow(width/2340,.8);
+        ui.strip(0,240*s,470*s,50*s,0,.69f,1,.95f,false);
+        ui.strip(0,300*s,460*s,50*s,.63f,.84f,.93f,.88f,false);
+        ui.strip(0,360*s,384*s,50*s,.17f,.17f,.17f,.84f,false);
+        ui.text("wide","CR "+player.credits(),4*s,266*s,42*s,false,.84f);
+        ui.text("wide","TOKENS: "+parts.tokens(),4*s,326*s,32*s,false,.84f);
+        ui.image("gold",8*s,371*s,56*s,28*s,1,1);
+        ui.text("wide",Integer.toString(player.gold()),77*s,383*s,32*s,false,.86f);
+        ui.text("wide",name.toUpperCase(Locale.ROOT),width/2,32*s,48*s,true,.84f);
+        if (owned && !upgrades) {
+            ui.strip(width/2-230*s,176.67f*s,460*s,50*s,0,.75f,1,.78f,true);
+            ui.text("wide","OWNED",width/2,201.67f*s,36*s,true,.85f);
+        }
+    }
+
+    private void drawStats(float left,float top,String name) {
+        int rows=LABELS.length;
+        if (visit.upgradesAvailable()) values[6]=parts.upgradedClass();
+        else rows--;
+        ui.panel(left,top,460,720,.20f);
+        ui.text("title",name,left+230,top+25,30,true,1,1,1,1,1,1.5f);
+        for (int i=0;i<rows;i++) {
+            float y=top+96+84*i;
+            ui.fill(left,y,460,72,.16f,.16f,.16f,.94f);
+            ui.text("label",LABELS[i],left+16,y+36,36,false,.98f);
             if (i==1 || i==3) {
                 int before=(int)Math.rint(i==1?parts.fittedHorsepower():parts.fittedWeight());
                 int after=(int)Math.rint(i==1?parts.horsepower():parts.weight());
@@ -326,9 +385,9 @@ public final class Garage implements Disposable {
                     ui.text("title",before+" >",left+178,y+36,35,false,.93f);
                     ui.text("title",String.valueOf(after),left+(before>999?306:287),y+36,35,false,1,1,.51f,.13f);
                     ui.right("title","("+change+")",left+444,y+36,34,.9f);
-                } else ui.right("title",Integer.toString(after),left+444,y+36,36,.93f);
-            } else if (i<5) ui.right("title",values[i],left+444,y+36,36,.93f);
-            else ui.text("title",values[i],left+426,y+36,36,true,.96f,.97f,i==5?.5f:.87f,.22f);
+                } else ui.right("label",Integer.toString(after),left+444,y+36,36,.98f);
+            } else if (i<5) ui.right("label",values[i],left+444,y+36,36,.98f);
+            else ui.right("label",values[i],left+444,y+36,36,.98f,1,i==5?.53f:.855f,.235f);
         }
     }
 

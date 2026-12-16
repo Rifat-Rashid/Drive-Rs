@@ -121,6 +121,19 @@ final class MenuCanvas implements Disposable {
         batch.draw(art.computeIfAbsent(name,k->load(ART+k+".png")),x,height-y-h,w,h);
     }
 
+    void asset(String path,float x,float y,float w,float h,float alpha) {
+        asset(path,x,y,w,h,alpha,0,1,1,1);
+    }
+
+    void asset(String path,float x,float y,float w,float h,float alpha,
+               float rotation,float r,float g,float b) {
+        batch.setShader(null);
+        batch.setColor(r,g,b,alpha*opacity);
+        Texture image=art.computeIfAbsent(path,MenuCanvas::load);
+        batch.draw(image,x,height-y-h,w*.5f,h*.5f,w,h,1,1,rotation,
+                0,0,image.getWidth(),image.getHeight(),false,false);
+    }
+
     void race(String name,float x,float y,float w,float h,float alpha) {
         race(name,x,y,w,h,alpha,1,1,1);
     }
@@ -208,14 +221,19 @@ final class MenuCanvas implements Disposable {
         faces.computeIfAbsent(name,k->new Face(path,new JsonReader().parse(Gdx.files.internal(path+".json"))));
     }
 
+    float width(String name,String value,float size) {
+        Face f=faces.computeIfAbsent(name,k->new Face(k,metrics.require(k)));
+        float advance=0;
+        for (int i=0;i<value.length();i++) advance+=f.get(value.charAt(i)).advance;
+        return advance*size/f.size;
+    }
+
     void right(String name,String value,float right,float y,float size,float alpha) {
         right(name,value,right,y,size,alpha,1,1,1);
     }
 
     void right(String name,String value,float right,float y,float size,float alpha,float r,float g,float b) {
-        Face f=faces.computeIfAbsent(name,k->new Face(k,metrics.require(k)));
-        for (int i=0;i<value.length();i++) right-=f.get(value.charAt(i)).advance*size/f.size;
-        text(name,value,right,y,size,false,alpha,r,g,b);
+        text(name,value,right-width(name,value,size),y,size,false,alpha,r,g,b);
     }
 
     void text(String face,String value,float x,float centerY,float size,boolean centered,float alpha) {
@@ -229,13 +247,14 @@ final class MenuCanvas implements Disposable {
 
     void text(String name,String value,float x,float centerY,float size,boolean centered,
               float alpha,float r,float g,float b,float stretch) {
+        text(name,value,x,centerY,size,centered,alpha,r,g,b,stretch,0);
+    }
+
+    void text(String name,String value,float x,float centerY,float size,boolean centered,
+              float alpha,float r,float g,float b,float stretch,float letterSpacing) {
         Face face=faces.computeIfAbsent(name,k->new Face(k,metrics.require(k)));
         float scale=size/face.size, sx=scale*stretch;
-        if (centered) {
-            float length=0;
-            for(int i=0;i<value.length();i++) length+=face.get(value.charAt(i)).advance;
-            x-=length*sx*.5f;
-        }
+        if (centered) x-=(width(name,value,size)*stretch+letterSpacing*Math.max(0,value.length()-1))*.5f;
         batch.setShader(sdf);
         batch.flush();
         boolean bold="heading".equals(name) || "italic".equals(name) || "wide".equals(name);
@@ -248,7 +267,7 @@ final class MenuCanvas implements Disposable {
                 float h=c.image.getRegionHeight()*scale;
                 batch.draw(c.image,x+c.bearing*sx,baseline+c.ascent*scale-h,c.image.getRegionWidth()*sx,h);
             }
-            x+=c.advance*sx;
+            x+=c.advance*sx+letterSpacing;
         }
     }
 

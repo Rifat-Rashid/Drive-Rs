@@ -3,6 +3,14 @@ package com.genius.drivers;
 import android.content.pm.ApplicationInfo;
 import android.os.Bundle;
 import android.view.Display;
+import android.opengl.GLSurfaceView;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import com.badlogic.gdx.backends.android.AndroidApplicationBase;
+import com.badlogic.gdx.backends.android.AndroidGraphics;
+import com.badlogic.gdx.backends.android.surfaceview.FillResolutionStrategy;
+import com.badlogic.gdx.backends.android.surfaceview.GLSurfaceView20;
+import com.badlogic.gdx.backends.android.surfaceview.ResolutionStrategy;
 import android.view.WindowManager;
 import com.badlogic.gdx.backends.android.AndroidApplication;
 import com.badlogic.gdx.backends.android.AndroidApplicationConfiguration;
@@ -23,6 +31,24 @@ public final class MainActivity extends AndroidApplication {
         String test = debug ? getIntent().getStringExtra("run") : null;
         FrameRate refresh=new FrameRate(supportsHighRate(),this::requestRate);
         initialize(new DriveGame(test,refresh), configuration);
+    }
+
+    // Keep hardware controls out of the IME. Profile editing has its own native EditText.
+    @Override protected AndroidGraphics createGraphics(AndroidApplicationConfiguration config) {
+        ResolutionStrategy fit=config.resolutionStrategy==null ? new FillResolutionStrategy() : config.resolutionStrategy;
+        return new AndroidGraphics(this,config,fit) {
+            @Override protected GLSurfaceView20 createGLSurfaceView(AndroidApplicationBase app,ResolutionStrategy size) {
+                if (!checkGL20()) throw new IllegalStateException("OpenGL ES required");
+                GLSurfaceView20 surface=new GLSurfaceView20(app.getContext(),size,3) {
+                    @Override public InputConnection onCreateInputConnection(EditorInfo out) { return null; }
+                };
+                GLSurfaceView.EGLConfigChooser chooser=getEglConfigChooser();
+                if (chooser!=null) surface.setEGLConfigChooser(chooser);
+                else surface.setEGLConfigChooser(config.r,config.g,config.b,config.a,config.depth,config.stencil);
+                surface.setRenderer(this);
+                return surface;
+            }
+        };
     }
 
     @SuppressWarnings("deprecation")

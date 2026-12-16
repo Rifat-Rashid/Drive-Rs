@@ -144,6 +144,8 @@ public final class DriveRenderer implements Disposable {
         return circuit!=null || world.update(x,z);
     }
 
+    public float worldProgress() { return world.progress(); }
+
     public boolean belowMap(float y) { return circuit!=null?circuit.belowMap(y):world.belowMap(y); }
 
     public void resize(int w, int h) {
@@ -152,7 +154,7 @@ public final class DriveRenderer implements Disposable {
         camera.update();
     }
 
-    public void drawHome(VehicleState s,DriveCommand input) {
+    public void prepareHangar() {
         if (showroom!=null) {
             showroom.dispose();
             showroom=null;
@@ -160,7 +162,13 @@ public final class DriveRenderer implements Disposable {
             camera.far=610;
             camera.update();
         }
+        loadFloor();
+        if (hangar==null) hangar=new Geometry("local/warehouse/","hangar.drz");
         if (light==null) light=new MenuLight();
+    }
+
+    public void drawHome(VehicleState s,DriveCommand input) {
+        prepareHangar();
         long minute=System.currentTimeMillis()/60000;
         if (lastMinute!=minute) {
             lastMinute=minute;
@@ -168,20 +176,24 @@ public final class DriveRenderer implements Disposable {
             light.setTime(now.get(java.util.Calendar.HOUR_OF_DAY),now.get(java.util.Calendar.MINUTE));
         }
         home=true;
-        drawGarage(s,input);
+        draw(s,input,0,false,true,false);
         home=false;
     }
 
-    public void drawShowroom(VehicleState s,DriveCommand input,float yaw,float pitch) {
+    public void prepareShowroom() {
         if (showroom==null) showroom=new Showroom();
         if (hangar!=null) { hangar.dispose(); hangar=null; }
         if (floor!=null) { floor.dispose(); floor=null; }
+    }
+
+    public void drawShowroom(VehicleState s,DriveCommand input,float yaw,float pitch) {
+        prepareShowroom();
         showroom.position(camera,yaw,pitch);
         draw(s,input,0,false,true,false);
         showroom.capture();
     }
 
-    private void drawGarage(VehicleState s,DriveCommand input) {
+    private void loadFloor() {
         if (floor==null) {
             floorAlbedo=new com.badlogic.gdx.utils.JsonReader()
                     .parse(Gdx.files.internal("local/showfloor/floor.json")).getString("albedo");
@@ -189,8 +201,6 @@ public final class DriveRenderer implements Disposable {
             floor.setWrap(Texture.TextureWrap.Repeat,Texture.TextureWrap.Repeat);
             floor.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
         }
-        if (hangar==null) hangar=new Geometry("local/warehouse/","hangar.drz");
-        draw(s,input,0,false,true,false);
     }
 
     public void draw(VehicleState s,DriveCommand input,float braking,boolean showTraffic) {

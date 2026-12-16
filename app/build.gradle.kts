@@ -34,7 +34,7 @@ android {
     }
     sourceSets["main"].jniLibs.srcDir(nativeLibs.get().asFile)
     sourceSets["main"].assets.srcDir("src/main/cpp/notices")
-    androidResources { noCompress += listOf("ogg", "drz") }
+    androidResources { noCompress += listOf("ogg", "drz", "mp4") }
     compileSdk {
         version = release(37)
     }
