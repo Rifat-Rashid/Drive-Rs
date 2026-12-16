@@ -21,10 +21,23 @@ public final class EngineAudio implements Disposable {
     private float accelerator;
 
     public EngineAudio(String id) {
+        this(id, null);
+    }
+
+    /** Use the fitted vehicle so previewing a part cannot change the driving mix. */
+    public EngineAudio(JsonValue vehicle) {
+        this(vehicle.getString("id"), vehicle.get("upgrade"));
+    }
+
+    private EngineAudio(String id, JsonValue upgrade) {
         FileHandle root = Gdx.files.internal("local/audio");
-        JsonValue data = new JsonReader().parse(root.child("engines.json"));
-        JsonValue effects = new JsonReader().parse(root.child("effects.json"));
-        mixer = new EngineMixer(root, data, id, new Random(), effects);
+        JsonReader reader = new JsonReader();
+        JsonValue data = reader.parse(root.child("engines.json"));
+        JsonValue effects = reader.parse(root.child("effects.json"));
+        FileHandle parts = root.parent().child("audio27/parts.json");
+        JsonValue bank = upgrade != null && upgrade.has("fittedHorsepower") && parts.exists()
+                ? reader.parse(parts) : null;
+        mixer = new EngineMixer(root, data, id, new Random(), effects, bank, upgrade);
         worker = new Thread(this::play, "Engine audio");
         worker.setDaemon(true);
         worker.start();
@@ -39,6 +52,17 @@ public final class EngineAudio implements Disposable {
     /** Player contact entry. Supply the other collider layer, impulse in N s, speed in m/s. */
     public synchronized void impact(int layer, float impulse, float speed) {
         if (!paused && !closed) mixer.impact(layer, impulse, speed, System.nanoTime());
+    }
+
+    /** Load only the selected cue at challenge start, outside the audio thread's lock. */
+    public void prepareExplosion() {
+        FileHandle root = Gdx.files.internal("local");
+        FileHandle file = root.child("audio27/challenge.json");
+        if (file.exists()) mixer.prepareExplosion(root, new JsonReader().parse(file));
+    }
+
+    public synchronized void explosion() {
+        if (!paused && !closed) mixer.explosion();
     }
 
     /** Called after the controller's fixed step. Tire classification uses its preceding hit. */

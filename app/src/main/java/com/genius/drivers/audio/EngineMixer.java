@@ -105,11 +105,12 @@ final class EngineMixer {
     private final Loop compressor, valve;
     private final Random random;
     private final Exhaust exhaust;
-    private final Group pops, impacts;
+    private final Group pops, clatter, impacts;
     private long lastImpact;
     private boolean hasImpact;
-    private final float popPitch, globalPitch;
+    private final float popPitch, clatterPitch, globalPitch;
     private final Loop[] voices;
+    private Loop explosion;
     private final float turboVolume, valveVolume, rpmThreshold, valveDelay;
     private int valveRecovery;
 
@@ -118,6 +119,11 @@ final class EngineMixer {
     }
 
     EngineMixer(FileHandle root, JsonValue audio, String id, Random random, JsonValue effects) {
+        this(root, audio, id, random, effects, null, null);
+    }
+
+    EngineMixer(FileHandle root, JsonValue audio, String id, Random random, JsonValue effects,
+                JsonValue bank, JsonValue upgrade) {
         this.random = random;
         if (audio.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Engine audio version");
         JsonValue car = audio.require("vehicles").require(id);
@@ -158,23 +164,41 @@ final class EngineMixer {
         awd = fx != null && fx.getBoolean("awd");
         voices = new Loop[effects == null ? 0 : effects.getInt("maxSounds")];
         impacts = effects == null ? null : new Group(root, effects.require("impact"));
-        if (veyron == null && fx != null && fx.has("exhaustHP")) {
-            exhaust = new Exhaust(fx.getFloat("exhaustHP"), random);
-            pops = new Group(root, effects.require("exhaust"));
-            popPitch = effects.getFloat("popBangPitch");
+        if (bank != null && bank.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Parts audio version");
+        JsonValue profile = bank == null || upgrade == null ? null : bank.require("vehicles").get(id);
+        float ratedHp = profile != null && profile.getBoolean("hasExhaust")
+                ? upgrade.getFloat("fittedHorsepower") : fx == null ? 0 : fx.getFloat("exhaustHP", 0);
+        if (veyron == null && ratedHp >= Exhaust.MIN_HP) {
+            int level = profile == null ? 0 : upgrade.getInt("exhaustLevel", 0);
+            exhaust = new Exhaust(ratedHp, random, level);
+            if (level > 0) {
+                JsonValue tier = bank.require("tiers").require(Integer.toString(level));
+                pops = new Group(root.parent(), tier.require("pop"));
+                clatter = new Group(root.parent(), tier.require("clatter"));
+                popPitch = tier.getFloat("pitch");
+                clatterPitch = bank.getFloat("clatterPitch");
+            } else {
+                pops = new Group(root, effects.require("exhaust"));
+                clatter = null;
+                popPitch = effects.getFloat("popBangPitch");
+                clatterPitch = 0;
+            }
             globalPitch = effects.getFloat("globalPitch");
         } else {
             exhaust = null;
-            pops = null;
-            popPitch = globalPitch = 0;
+            pops = clatter = null;
+            popPitch = clatterPitch = globalPitch = 0;
         }
-        if (veyron == null && fx != null && fx.has("turboVolume")) {
+        boolean fittedTurbo = profile != null && upgrade.getInt("turboLevel", 0) > 0;
+        JsonValue turbo = fittedTurbo ? profile : fx;
+        if (veyron == null && turbo != null && turbo.has("turboVolume")) {
             compressor = new Loop(root, effects.require("compressor"), null);
-            valve = new Loop(root, effects.require("valve"), null);
-            turboVolume = fx.getFloat("turboVolume");
-            valveVolume = fx.getFloat("turboValveVolume");
-            rpmThreshold = fx.getFloat("turboSoundRPMThreshold");
-            valveDelay = fx.getFloat("valveSoundPressureThreshold");
+            valve = fittedTurbo ? new Loop(root.parent(), bank.require("valve"), null)
+                    : new Loop(root, effects.require("valve"), null);
+            turboVolume = turbo.getFloat("turboVolume");
+            valveVolume = turbo.getFloat("turboValveVolume");
+            rpmThreshold = turbo.getFloat("turboSoundRPMThreshold");
+            valveDelay = turbo.getFloat("valveSoundPressureThreshold");
         } else {
             compressor = valve = null;
             turboVolume = valveVolume = rpmThreshold = valveDelay = 0;
@@ -212,19 +236,36 @@ final class EngineMixer {
             default:
                 return;
         }
-        play(impacts, Math.min(1, volume), 1);
+        play(impacts.choose(random), Math.min(1, volume), 1);
     }
 
     void exhaust(float dt, float outputHp, float rpmScale, float throttle, int gear) {
         if (exhaust == null) return;
         Exhaust.Burst event = exhaust.step(dt, outputHp, rpmScale, throttle, gear);
-        if (event != null) play(pops, event.volume, popPitch * event.pitch * globalPitch);
+        if (event != null) {
+            float rate = event.clattering ? clatterPitch : popPitch;
+            play((event.clattering ? clatter : pops).choose(random), event.volume, rate * event.pitch * globalPitch);
+        }
     }
 
-    private void play(Group group, float volume, float pitch) {
+    void prepareExplosion(FileHandle root, JsonValue bank) {
+        if (bank.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Challenge audio version");
+        JsonValue group = bank.require("explosion");
+        JsonValue choices = group.require("choices");
+        int clip = choices.getInt(random.nextInt(choices.size));
+        explosion = new Loop(root, group.require("clips").require(clip), null);
+    }
+
+    void explosion() {
+        if (explosion == null) return;
+        play(explosion, 1, 1);
+        explosion = null;
+    }
+
+    private void play(Loop clip, float volume, float pitch) {
         for (int i = 0; i < voices.length; ++i) {
             if (voices[i] != null && voices[i].active) continue;
-            voices[i] = group.choose(random);
+            voices[i] = clip;
             voices[i].trigger(pitch, volume);
             return;
         }

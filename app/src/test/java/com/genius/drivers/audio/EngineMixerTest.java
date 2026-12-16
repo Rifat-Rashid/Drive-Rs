@@ -165,6 +165,21 @@ public final class EngineMixerTest {
         }
     }
 
+    @Test public void challengePreloadsOnlyChosenClipAndConsumesItOnceAtNormalPitch() {
+        effects();
+        JsonValue cues = new JsonReader().parse("{schemaVersion:1,explosion:{choices:[1],"
+                + "clips:[{path:unused,sampleRate:44100},{path:soft,sampleRate:44100}]}}");
+        mixer.prepareExplosion(root, cues);
+        mixer.resetEffects();
+        expect(0);
+        mixer.explosion();
+        short[] block = renderBlock();
+        assertEquals(7000, block[31]);
+        assertEquals(0, block[32]);
+        mixer.explosion();
+        expect(0);
+    }
+
     private static Exhaust hotExhaust(float rated) {
         Exhaust exhaust = new Exhaust(rated, new Random() {
             @Override public float nextFloat() { return .8f; }
@@ -195,5 +210,85 @@ public final class EngineMixerTest {
         assertEquals(1.06f, pop.pitch, .0001f);
         assertEquals(.126f, pop.duration, .0001f);
         assertEquals(.126f, pop.delay, .0001f);
+    }
+
+    private void upgraded(float hp, float draw) {
+        JsonReader reader = new JsonReader();
+        JsonValue fx = reader.parse("{schemaVersion:1,vehicles:{test:{wheels:4,awd:false}},"
+                + "maxSounds:4,globalPitch:0.5,compressor:{path:highAccelClip,sampleRate:22050},"
+                + "impact:{clips:[{path:idleClip,sampleRate:44100}],choices:[0]}}");
+        JsonValue parts = reader.parse("{schemaVersion:1,vehicles:{test:{hasExhaust:true,"
+                + "turboVolume:0.5,turboValveVolume:0.75,turboSoundRPMThreshold:0.5,"
+                + "valveSoundPressureThreshold:1}},clatterPitch:4,"
+                + "valve:{path:audio/lowAccelClip,sampleRate:32000},tiers:{1:{pitch:2,"
+                + "pop:{clips:[{path:audio/highDecelClip,sampleRate:44100}],choices:[0]},"
+                + "clatter:{clips:[{path:audio/lowDecelClip,sampleRate:44100}],choices:[0]}}}}");
+        JsonValue upgrade = reader.parse("{fittedHorsepower:" + hp + ",turboLevel:1,exhaustLevel:1}");
+        FileHandle audio = root.child("audio");
+        audio.mkdirs();
+        for (FileHandle f : root.list()) if (!f.isDirectory()) f.copyTo(audio.child(f.name()));
+        mixer = new EngineMixer(audio, config, "test", new Random(10) {
+            @Override public float nextFloat() { return draw; }
+        }, fx, parts, upgrade);
+        for (int i = 0; i < 1200; ++i) mixer.exhaust(.01f, 1500, 1, 1, 1);
+    }
+
+    @Test public void fittedTurboAddsCompressorAndDistinctValveToNaturallyAspiratedCar() {
+        upgraded(200, .5f);
+        mixer.turbo(1, 1, 2, 1);
+        expect(500);
+        mixer.turbo(0, 1, 2, 0);
+        short[] block = renderBlock();
+        assertEquals(1500, block[44]);
+        assertEquals(0, block[45]);
+    }
+
+    @Test public void fittedHorsepowerUnlocksLouderShiftPopAndTierPitch() {
+        upgraded(274, .5f);
+        mixer.exhaust(.01f, 1500, 1, 1, 2);
+        expect(0);
+        upgraded(275, .5f);
+        mixer.exhaust(.01f, 1500, 1, 1, 2);
+        short[] block = renderBlock();
+        assertEquals(1800, block[31]);
+        assertEquals(0, block[32]);
+    }
+
+    @Test public void clatterHasSeparateClipPitchAndReducedVolume() {
+        upgraded(700, .8f);
+        for (int i = 0; i < 10; ++i) mixer.exhaust(.01f, 1500, 1, 0, 1);
+        short[] block = renderBlock();
+        assertEquals(1344, block[14]);
+        assertEquals(0, block[15]);
+        mixer.resetEffects();
+        for (int i = 0; i < 100; ++i) mixer.exhaust(.01f, 0, 0, 0, 1);
+        expect(0);
+    }
+
+    @Test public void fittedExhaustQueuesTwoOrThreePopsOrSevenToTenClatters() {
+        assertEquals(2, releaseCount(.77f, 0, false));
+        assertEquals(3, releaseCount(.95f, 0, false));
+        assertEquals(7, releaseCount(.8f, 0, true));
+        assertEquals(10, releaseCount(.8f, 3, true));
+    }
+
+    private static int releaseCount(float draw, int extra, boolean clatter) {
+        Exhaust hot = new Exhaust(700, new Random() {
+            int draws;
+            @Override public float nextFloat() {
+                return draws++ == 0 && !clatter ? .77f : draw;
+            }
+            @Override public int nextInt(int bound) { assertEquals(4, bound); return extra; }
+        }, 4);
+        for (int i = 0; i < 1200; ++i) hot.step(.01f, 1500, 1, 1, 1);
+        int count = 0;
+        for (int i = 0; i < 200; ++i) {
+            Exhaust.Burst burst = hot.step(.01f, 1500, 1, i < 10 ? 0 : 1, 1);
+            if (burst != null) {
+                assertEquals(clatter, burst.clattering);
+                ++count;
+            }
+        }
+        return count;
     }
 }
