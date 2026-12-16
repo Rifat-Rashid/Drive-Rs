@@ -15,12 +15,7 @@ import com.genius.drivers.physics.VehicleState;
 final class RearView implements Disposable {
     static final float WIDTH=320, HEIGHT=80, TOP=10;
     private static final float VERTICAL_FOV=25;
-    private final FrameBuffer target=new FrameBuffer(Pixmap.Format.RGBA8888,640,160,true) {
-        @Override protected void build() {
-            textureAttachments.clear();
-            super.build();
-        }
-    };
+    private final FrameBuffer target=new RenderTarget(640,160,true);
     private final ShaderProgram shader=new ShaderProgram(Gdx.files.internal("shaders/type.vert"),
             Gdx.files.internal("shaders/mirror.frag"));
     private final SpriteBatch batch;

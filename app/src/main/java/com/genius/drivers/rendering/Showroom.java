@@ -31,7 +31,7 @@ final class Showroom implements Disposable {
         slabs.setWrap(Texture.TextureWrap.Repeat,Texture.TextureWrap.Repeat);
         slabs.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
     }
-    private boolean ready;
+    private Texture captured;
 
     private Vector3 vector(String key) {
         float[] v=data.require(key).asFloatArray();
@@ -71,8 +71,8 @@ final class Showroom implements Disposable {
         int h=Math.max(1,Gdx.graphics.getBackBufferHeight()/4);
         if (display==null || display.getWidth()!=w || display.getHeight()!=h) {
             if (display!=null) display.dispose();
-            display=new FrameBuffer(Pixmap.Format.RGBA8888,w,h,false);
-            ready=false;
+            display=new RenderTarget(w,h,false);
+            captured=null;
         }
         slabs.bind(7);
         lights.bind(shader);
@@ -92,7 +92,7 @@ final class Showroom implements Disposable {
     }
 
     void screen(ShaderProgram shader) {
-        if (!ready) return;
+        if (captured!=display.getColorBufferTexture()) return;
         for (Geometry.Part p:geometry.parts) if ((p.flags&128)!=0) {
             display.getColorBufferTexture().bind(0);
             shader.setUniformi("u_mode",128);
@@ -106,7 +106,7 @@ final class Showroom implements Disposable {
         gl.glBlitFramebuffer(0,0,Gdx.graphics.getBackBufferWidth(),Gdx.graphics.getBackBufferHeight(),
                 0,0,display.getWidth(),display.getHeight(),GL20.GL_COLOR_BUFFER_BIT,GL20.GL_LINEAR);
         FrameBuffer.unbind();
-        ready=true;
+        captured=display.getColorBufferTexture();
     }
 
     @Override public void dispose() {

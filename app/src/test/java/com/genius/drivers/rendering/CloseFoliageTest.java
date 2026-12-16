@@ -97,6 +97,26 @@ public final class CloseFoliageTest {
                 new float[VergeGrass.MAX_VERTICES*VergeGrass.STRIDE],f.offset(-10,2),-10,2));
     }
 
+    @Test public void enhancedRangesCoverBothSidesOfEveryPatchBoundary() {
+        assertEquals(2,VergeGrass.CLUMPS_PER_ROOT);
+        assertEquals(18,VergeGrass.PLANES*6);
+        assertEquals(31.9f,VergeGrass.FADE_END,.0001f);
+        assertEquals(68.2f,CloseFoliage.FADE_END,.0001f);
+        assertEquals(671,DriveRenderer.WORLD_FAR*DriveRenderer.DETAIL_SCALE,.001f);
+        assertTrue(VergeGrass.REACH>VergeGrass.FADE_END);
+        assertTrue(VergeGrass.RADIUS*VergeGrass.SIDE>=VergeGrass.REACH);
+        for (int cx:new int[]{-249,-1,0,1,249}) for (int cz:new int[]{-149,0,199}) {
+            boolean[] slots=new boolean[VergeGrass.SPAN*VergeGrass.SPAN];
+            int r=VergeGrass.RADIUS;
+            for (int x=cx-r;x<=cx+r;x++) for (int z=cz-r;z<=cz+r;z++) {
+                int index=VergeGrass.patchIndex(x,z);
+                assertFalse("Visible patches alias each other",slots[index]);
+                slots[index]=true;
+            }
+            for (boolean visited:slots) assertTrue(visited);
+        }
+    }
+
     @Test public void clumpsHaveDistinctCutoutsAndTransparentTileEdges() {
         int[] rgba=VergeGrass.atlas();
         assertArrayEquals(rgba,VergeGrass.atlas());

@@ -43,13 +43,12 @@ final class DriveLighting implements Disposable {
     private float sinceFace, blend;
 
     /** Depth-only framebuffer with filtered hardware comparisons, including on GL context reload. */
-    private static final class Depth extends FrameBuffer {
+    private static final class Depth extends RenderTarget {
         boolean dirty;
         Depth(int w,int h) {
             super(new FrameBufferBuilder(w,h).addDepthTextureAttachment(GL30.GL_DEPTH_COMPONENT24,GL20.GL_UNSIGNED_INT));
         }
         @Override protected void build() {
-            textureAttachments.clear();
             super.build();
             dirty=true;
         }
@@ -70,6 +69,7 @@ final class DriveLighting implements Disposable {
         @Override protected void build() {
             textureAttachments.clear();
             super.build();
+            RenderTarget.keepSingleRegistration(this);
             dirty=true;
         }
         void attach(Cubemap.CubemapSide side) { bindSide(side); }
@@ -191,12 +191,7 @@ final class DriveLighting implements Disposable {
             return false;
         }
         if (puddles==null) {
-            puddles=new FrameBuffer(Pixmap.Format.RGBA8888,512,288,true) {
-                @Override protected void build() {
-                    textureAttachments.clear();
-                    super.build();
-                }
-            };
+            puddles=new RenderTarget(512,288,true);
         }
         sincePuddle+=Gdx.graphics.getDeltaTime();
         float interval=atRest?1f/30:1f/60;

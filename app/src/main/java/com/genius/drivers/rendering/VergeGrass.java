@@ -1,5 +1,6 @@
 package com.genius.drivers.rendering;
 
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Camera;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.GL20;
@@ -20,7 +21,12 @@ import java.util.Random;
 final class VergeGrass implements Disposable {
     static final int SIDE=20, N=24, MASK=N*N/8, PLANES=3, STRIDE=9;
     static final int TILE=128, VARIANTS=4, WIDTH=VARIANTS*TILE;
-    static final int MAX_VERTICES=N*N*PLANES*6;
+    static final int MAX_VERTICES=N*N*PLANES*6, CLUMPS_PER_ROOT=2;
+    static final float FADE_START=17*DriveRenderer.DETAIL_SCALE;
+    static final float FADE_END=29*DriveRenderer.DETAIL_SCALE;
+    // One metre of slack includes blades leaning into the fade from the next patch.
+    static final float REACH=FADE_END+1;
+    static final int RADIUS=(int)Math.ceil(REACH/SIDE), SPAN=RADIUS*2+1;
     static final String PATH=CloseFoliage.BASE+"verges.drz";
 
     /** One bit per possible root followed by centimetre heights of the occupied samples. */
@@ -62,7 +68,7 @@ final class VergeGrass implements Disposable {
     private final Texture texture;
     private final Pixmap pixels;
     private final float[] vertices=new float[MAX_VERTICES*STRIDE];
-    private final Patch[] cache=new Patch[16];
+    private final Patch[] cache=new Patch[SPAN*SPAN];
 
     VergeGrass() {
         field=new Field(Geometry.read(PATH,0x31475256));
@@ -191,19 +197,21 @@ final class VergeGrass implements Disposable {
         patch.offset=offset;
     }
 
+    static int patchIndex(int x,int z) {
+        return Math.floorMod(x,SPAN)+SPAN*Math.floorMod(z,SPAN);
+    }
+
     void draw(Camera camera,ShaderProgram shader,WorldStream world) {
-        // The shader has already lowered every tip into the soil at 29 m.
-        // A centred 4 x 4 window includes at least 30 m along each edge.
         float px=camera.position.x,pz=-camera.position.z;
-        int cx=Math.round(px/SIDE), cz=Math.round(pz/SIDE);
+        int cx=(int)Math.floor(px/SIDE), cz=(int)Math.floor(pz/SIDE);
         boolean bound=false;
-        for (int z=cz-2;z<cz+2;z++) for (int x=cx-2;x<cx+2;x++) {
+        for (int z=cz-RADIUS;z<=cz+RADIUS;z++) for (int x=cx-RADIUS;x<=cx+RADIUS;x++) {
             int offset=field.offset(x,z);
             if (offset==0) continue;
             float mx=(x+.5f)*SIDE, mz=(z+.5f)*SIDE;
             float dx=Math.max(0,Math.abs(mx-px)-10), dz=Math.max(0,Math.abs(mz-pz)-10);
-            if (dx*dx+dz*dz>900 || !world.loaded(mx,mz)) continue;
-            Patch p=cache[(x&3)+4*(z&3)];
+            if (dx*dx+dz*dz>REACH*REACH || !world.loaded(mx,mz)) continue;
+            Patch p=cache[patchIndex(x,z)];
             if (p.offset!=offset) load(p,offset,x,z);
             if (!camera.frustum.boundsInFrustum(mx,p.y,-mz,11,p.halfHeight,11)) continue;
             if (!bound) {
@@ -211,7 +219,11 @@ final class VergeGrass implements Disposable {
                 texture.bind(0);
                 bound=true;
             }
-            p.mesh.render(shader,GL20.GL_TRIANGLES);
+            // Both sets share the same baked heights and GPU buffer. surface.vert
+            // separates the two stems and varies the second clump's cutout.
+            p.mesh.bind(shader);
+            Gdx.gl30.glDrawArraysInstanced(GL20.GL_TRIANGLES,0,p.mesh.getNumVertices(),CLUMPS_PER_ROOT);
+            p.mesh.unbind(shader);
         }
     }
 

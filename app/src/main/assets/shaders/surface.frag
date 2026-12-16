@@ -20,6 +20,8 @@ uniform vec4 u_scale;
 uniform sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
 uniform bool u_garage, u_room, u_city;
 uniform bool u_enhanced;
+uniform vec4 u_foliageRange;
+uniform float u_worldScale;
 uniform vec3 u_citySun, u_cityDir, u_cityFog;
 uniform vec2 u_cityRange;
 uniform float u_cityPower;
@@ -143,7 +145,7 @@ vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
     float phase = facing*facing;
     vec3 horizon = mix(u_haze,u_scatter,phase*phase);
     float density = (u_city ? .00056 : .00135) + .003*u_weather.y + .005*u_weather.z;
-    float air = max(0.,distanceToEye-14.)*density;
+    float air = max(0.,distanceToEye/max(1.,u_worldScale)-14.)*density;
     color=mix(color,horizon,(air+fog)/(1.+air));
     if (u_shaftScale.x>0.) {
         // Stop in front of this surface. A single filtered lookup interpolates
@@ -432,7 +434,7 @@ void main() {
     // its crossed cards with complementary, stable screen-space thresholds.
     int level=(u_mode>>24)&3;
     if (level!=0) {
-        float fade=smoothstep(42.,62.,length(ray.xz));
+        float fade=smoothstep(u_foliageRange.z,u_foliageRange.w,length(ray.xz));
         float threshold=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
         if ((level==1)==(threshold<fade)) discard;
     }
@@ -594,7 +596,7 @@ void main() {
     if (u_enhanced && !u_garage) {
         float meters = length(ray);
         float fog = u_city ? smoothstep(u_cityRange.x,u_cityRange.y,meters) :
-                             smoothstep(76.,575.,meters);
+                             smoothstep(76.,575.,meters/max(1.,u_worldScale));
         vec3 low = max(vec3(0.),1.-lit);
         lit += vec3(.013,.023,.038)*low*low;
         result = vec4(atmosphere(lit,v,meters,fog),alpha);

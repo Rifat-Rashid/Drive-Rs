@@ -15,6 +15,9 @@ final class WorldStream implements Disposable {
     private static final String BASE="local/chunks/";
     private static final String STRUCTURES="local/structures/";
     private static final int SIDE=500;
+    // Start streaming just ahead of the far plane to cover the chase camera and decoding time.
+    static final float MARGIN=DriveRenderer.WORLD_FAR*DriveRenderer.DETAIL_SCALE+35-SIDE;
+    private int edgeX,edgeZ,nearCount;
     private final ExecutorService worker=Executors.newSingleThreadExecutor(task->new Thread(task,"World data"));
     private final Map<String,Texture> textures=new HashMap<>();
     private final Map<Integer,Tile> catalog=new HashMap<>();
@@ -39,7 +42,7 @@ final class WorldStream implements Disposable {
         final String stem;
         Geometry geometry, overlay;
         TerrainMaterial material;
-        boolean structures, collidable;
+        boolean structures, collidable, simulated;
         Data data;
         int ground, pavement, scenery;
 
@@ -64,8 +67,22 @@ final class WorldStream implements Disposable {
             if (data.solids!=null) scenery=world.addRoad(data.solids,0);
         }
 
+        void simulate(boolean enabled) {
+            if (simulated==enabled) return;
+            simulated=enabled;
+            if (enabled) {
+                attach(physics);
+                traffic.addRoad(data.terrain,9,x,z);
+                if (data.road!=null) traffic.addRoad(data.road,15,x,z);
+            } else {
+                detach(physics);
+                traffic.removeRoad(data.terrain);
+                if (data.road!=null) traffic.removeRoad(data.road);
+            }
+        }
+
         void refreshProps() {
-            if (sites==null || physics==null) return;
+            if (!simulated || sites==null || physics==null) return;
             if (cones!=null) {
                 if (!physics.supportsCones(sites)) removeProps();
                 return;
@@ -163,6 +180,22 @@ final class WorldStream implements Disposable {
     static int cell(float p) { return (int)Math.floor(p/SIDE); }
     static int id(int x,int z) { return (x<<16) | (z&65535); }
 
+    static int edge(float p,int cell,boolean enhanced) {
+        if (!enhanced) return 0;
+        float within=p-cell*SIDE;
+        return within<MARGIN ? -1 : within>SIDE-MARGIN ? 1 : 0;
+    }
+
+    static boolean near(int dx,int dz) {
+        return Math.abs(dx)<=1 && Math.abs(dz)<=1;
+    }
+
+    static boolean horizon(int dx,int dz,int ex,int ez) {
+        // The outer diagonal begins at sqrt(2)*SIDE, beyond the visible horizon.
+        return (ex!=0 && dx==2*ex && Math.abs(dz)<=1)
+                || (ez!=0 && dz==2*ez && Math.abs(dx)<=1);
+    }
+
     boolean loaded(float x,float z) {
         int cx=cell(x), cz=cell(z);
         for (int i=0;i<active.size();i++) {
@@ -176,7 +209,7 @@ final class WorldStream implements Disposable {
         if (physics==scene) return;
         for (Tile t : active) t.detach(physics);
         physics=scene;
-        for (Tile t : active) t.attach(scene);
+        for (Tile t : active) if (t.simulated) t.attach(scene);
         for (Tile t : active) t.refreshProps();
     }
 
@@ -196,9 +229,7 @@ final class WorldStream implements Disposable {
         }
         tile.geometry=new Geometry(BASE,data.render,textures);
         data.render=null;
-        tile.attach(physics);
-        traffic.addRoad(data.terrain,9,tile.x,tile.z);
-        if (data.road!=null) traffic.addRoad(data.road,15,tile.x,tile.z);
+        tile.simulate(desired.indexOf(tile)<nearCount);
         active.add(tile);
         for (Tile t : active) if (t.cones==null) t.refreshProps();
         visible.add(tile.geometry);
@@ -222,15 +253,24 @@ final class WorldStream implements Disposable {
             Tile t=catalog.get(id(i,j));
             if (t!=null) desired.add(t);
         }
-        desired.sort(Comparator.comparingDouble(t->t.distance(px,pz)));
+        Comparator<Tile> order=Comparator.comparingDouble(t->t.distance(px,pz));
+        desired.sort(order);
+        nearCount=desired.size();
+        // Append render-only rows after the original 3x3 core. Never delay the spawn for them.
+        if (edgeX!=0 || edgeZ!=0) {
+            for (int i=-2;i<=2;i++) for (int j=-2;j<=2;j++) {
+                if (!horizon(i,j,edgeX,edgeZ)) continue;
+                Tile t=catalog.get(id(x+i,z+j));
+                if (t!=null) desired.add(t);
+            }
+            desired.subList(nearCount,desired.size()).sort(order);
+        }
         for (int i=active.size()-1;i>=0;i--) {
             Tile t=active.get(i);
+            t.simulate(near(t.x-x,t.z-z));
             if (desired.contains(t)) continue;
             active.remove(i);
             visible.remove(t.geometry);
-            t.detach(physics);
-            traffic.removeRoad(t.data.terrain);
-            if (t.data.road!=null) traffic.removeRoad(t.data.road);
             if (t.overlay!=null) {
                 visible.remove(t.overlay);
                 t.overlay.dispose();
@@ -241,7 +281,7 @@ final class WorldStream implements Disposable {
             t.data.close();
             t.data=null;
         }
-        for (Tile t : active) if (t.cones!=null) t.refreshProps();
+        for (Tile t : active) t.refreshProps();
         Set<Texture> used=new HashSet<>();
         for (Geometry geo:visible) for (Geometry.Part p:geo.parts) {
             used.add(p.texture);
@@ -259,10 +299,10 @@ final class WorldStream implements Disposable {
     }
 
     float progress() {
-        if (desired.isEmpty()) return 0;
+        if (nearCount==0) return 0;
         int loaded=0;
-        for (Tile tile:desired) if (tile.data!=null) loaded++;
-        return (float)loaded/desired.size();
+        for (int i=0;i<nearCount;i++) if (desired.get(i).data!=null) loaded++;
+        return (float)loaded/nearCount;
     }
 
     boolean belowMap(float y) {
@@ -270,9 +310,14 @@ final class WorldStream implements Disposable {
         return tile!=null && tile.data!=null && y<tile.data.lowest-65;
     }
 
-    boolean update(float px,float pz) {
+    boolean update(float px,float pz,boolean enhanced) {
         int x=cell(px),z=cell(pz);
-        if (id(x,z)!=current) select(x,z,px,pz);
+        int ex=edge(px,x,enhanced),ez=edge(pz,z,enhanced);
+        if (id(x,z)!=current || edgeX!=ex || edgeZ!=ez) {
+            edgeX=ex;
+            edgeZ=ez;
+            select(x,z,px,pz);
+        }
         Tile here=catalog.get(current);
         if (here==null) return false;
         if (request!=null && (pending==here || request.isDone())) upload(pending,finish());
@@ -291,8 +336,8 @@ final class WorldStream implements Disposable {
     @Override public void dispose() {
         worker.shutdown();
         if (request!=null) finish().close();
-        bind(null);
         for (Tile tile:active) {
+            tile.simulate(false);
             tile.geometry.dispose();
             if (tile.overlay!=null) tile.overlay.dispose();
             tile.data.close();

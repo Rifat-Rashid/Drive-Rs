@@ -83,6 +83,7 @@ public final class DriveRenderer implements Disposable {
     public void setPaint(Material material) { paint=material; }
     private WorldStream world;
     private CloseFoliage foliage;
+    static final float WORLD_FAR=610f, DETAIL_SCALE=1.10f;
     private CircuitScene circuit;
     private RaceField field;
     private final java.util.Set<String> wheelImages=new java.util.HashSet<>();
@@ -108,7 +109,7 @@ public final class DriveRenderer implements Disposable {
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
         world = new WorldStream(traffic);
         camera.near = .16f;
-        camera.far = 610;
+        camera.far = WORLD_FAR;
     }
 
     public void setVehicle(VehicleConfig config, String base, String file, String id, float[] size) {
@@ -156,7 +157,7 @@ public final class DriveRenderer implements Disposable {
             circuit.dispose();
             circuit=null;
             camera.near=.16f;
-            camera.far=610;
+            camera.far=WORLD_FAR;
             world=new WorldStream(traffic);
         }
     }
@@ -206,7 +207,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     public boolean stream(float x,float z) {
-        return circuit!=null || world.update(x,z);
+        return circuit!=null || world.update(x,z,enhanced);
     }
 
     public float worldProgress() { return world.progress(); }
@@ -220,11 +221,11 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void prepareHangar() {
-        if (showroom!=null) {
-            showroom.dispose();
+        if (showroom!=null || camera.far!=WORLD_FAR) {
+            if (showroom!=null) showroom.dispose();
             showroom=null;
             camera.near=.16f;
-            camera.far=610;
+            camera.far=WORLD_FAR;
             camera.update();
         }
         loadFloor();
@@ -275,6 +276,13 @@ public final class DriveRenderer implements Disposable {
     public void drawDriving(VehicleState s,DriveCommand input,float braking,boolean showTraffic,boolean showMirror) {
         if (hangar!=null) { hangar.dispose(); hangar=null; }
         if (floor!=null) { floor.dispose(); floor=null; }
+        if (world!=null) {
+            float far=enhanced ? WORLD_FAR*DETAIL_SCALE : WORLD_FAR;
+            if (camera.far!=far) {
+                camera.far=far;
+                camera.update();
+            }
+        }
         draw(s,input,braking,showTraffic,false,showMirror);
     }
 
@@ -372,6 +380,9 @@ public final class DriveRenderer implements Disposable {
             lighting.bind(shader,camera,rear);
             lighting.shafts.bind(shader,rear);
             FoliageWind.bind(shader,weather);
+            shader.setUniformf("u_worldScale",city==null ? DETAIL_SCALE : 1f);
+            shader.setUniformf("u_foliageRange",VergeGrass.FADE_START,VergeGrass.FADE_END,
+                    CloseFoliage.FADE_START,CloseFoliage.FADE_END);
             showcase.bindHeadlights(shader,carPose,headlights);
             sky.bindSurface(shader);
         }

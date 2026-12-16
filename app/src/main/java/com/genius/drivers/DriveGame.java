@@ -133,7 +133,7 @@ final class DriveGame extends ApplicationAdapter {
         hud.setProgress(progress);
         view.tilt=view.hasTilt() && run==null && save.getBoolean("tilt",false);
         hud.metric=run==null && save.getBoolean("metric",false);
-        options=new OptionsMenu(refresh,view,hud,run==null?save:null);
+        options=new OptionsMenu(refresh,view,hud,run==null?save:null,Float.isFinite(weatherStart));
         paint = new PaintShop(save,progress);
         if (run==null) {
             music=new MenuMusic(save);
@@ -268,7 +268,9 @@ final class DriveGame extends ApplicationAdapter {
     private void startScene() {
         scene = new VehiclePhysics(sceneConfig());
         flat = choosing || aeroTest || "flat".equals(run) || "turn".equals(run) || "drift".equals(run);
-        trafficEnabled = !flat && !"road".equals(run) && !"manual".equals(run) && !"cones".equals(run);
+        // The grove preview parks on a live lane for fixed-camera foliage comparisons.
+        trafficEnabled = !flat && !"road".equals(run) && !"manual".equals(run)
+                && !"cones".equals(run) && !"grove".equals(run);
         if (city!=null) {
             trafficEnabled=false;
             spawn=new float[4];
@@ -450,8 +452,8 @@ final class DriveGame extends ApplicationAdapter {
             advanceTransition();
             return;
         }
+        renderer.enhanced=options.enhancedGraphics();
         if (!flat && !renderer.stream(scene.state().x,scene.state().z)) reset();
-        renderer.enhanced=options.enhancedGraphics() || (run!=null && Float.isFinite(weatherStart));
         if (!options.mirrorEnabled()) renderer.releaseMirror();
         view.cameraInput(!flat && !choosing && !paused && !map.visible() && !progress.lowFuel()
                 && !resultReady() && (city==null || city.driving()) && (circuit==null || circuit.racing()),

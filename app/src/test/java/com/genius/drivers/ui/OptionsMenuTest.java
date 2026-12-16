@@ -58,6 +58,22 @@ public final class OptionsMenuTest {
         assertEquals(Boolean.FALSE,stored.get("minimap"));
         assertEquals(Boolean.TRUE,stored.get("enhanced"));
         assertTrue(restored.select(OptionsMenu.hit(640,629,1280,720)));
+        assertFalse(restored.select(8));
+        assertFalse(new OptionsMenu(null,null,null,prefs,true).enhancedGraphics());
+        assertFalse(restored.select(9));
+        assertTrue(new OptionsMenu(null,null,null,prefs).enhancedGraphics());
+    }
+
+    @Test public void weatherPreviewHonorsLiveGraphicsSelectionWithoutSaving() {
+        OptionsMenu menu=new OptionsMenu(null,null,null,null,true);
+        assertTrue(menu.enhancedGraphics());
+        assertFalse(menu.select(OptionsMenu.hit(1422,848,2560,1440)));
+        assertFalse(menu.enhancedGraphics());
+        assertTrue(menu.mirrorEnabled());
+        assertTrue(menu.minimapEnabled());
+        assertFalse(menu.select(OptionsMenu.hit(1722,848,2560,1440)));
+        assertTrue(menu.enhancedGraphics());
+        assertFalse(new OptionsMenu(null,null,null,null).enhancedGraphics());
     }
 
     @Test public void rearViewAlsoWorksWithoutAProfile() {

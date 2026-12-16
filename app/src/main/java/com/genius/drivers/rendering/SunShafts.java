@@ -3,7 +3,6 @@ package com.genius.drivers.rendering;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Camera;
 import com.badlogic.gdx.graphics.GL20;
-import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.glutils.FrameBuffer;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.utils.Disposable;
@@ -36,12 +35,7 @@ final class SunShafts implements Disposable {
         int w=(width+3)/4,h=(height+3)/4;
         if (field==null || field.getWidth()!=w || field.getHeight()!=h) {
             if (field!=null) field.dispose();
-            field=new FrameBuffer(Pixmap.Format.RGBA8888,w,h,false) {
-                @Override protected void build() {
-                    textureAttachments.clear();
-                    super.build();
-                }
-            };
+            field=new RenderTarget(w,h,false);
         }
         field.begin();
         GL20 gl=Gdx.gl;

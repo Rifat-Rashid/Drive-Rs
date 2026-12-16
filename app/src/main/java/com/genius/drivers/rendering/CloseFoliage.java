@@ -18,7 +18,8 @@ import java.util.Map;
 /** Main Enhanced view only. The original crossed cards stay in the streamed world. */
 final class CloseFoliage implements Disposable {
     static final String BASE="local/canopy/";
-    private static final float FADE_END=62;
+    static final float FADE_START=42*DriveRenderer.DETAIL_SCALE;
+    static final float FADE_END=62*DriveRenderer.DETAIL_SCALE;
     private final Matrix4 model=new Matrix4();
     private final Map<String,Texture> textures=new HashMap<>();
     private final Grove grove;

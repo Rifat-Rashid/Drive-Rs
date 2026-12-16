@@ -23,12 +23,17 @@ public final class OptionsMenu implements Disposable {
     private final Preferences save;
 
     public OptionsMenu(FrameRate rate,DriveView view,DriveHud hud,Preferences save) {
+        this(rate,view,hud,save,false);
+    }
+
+    /** An unsaved weather preview can start Enhanced. Subsequent selections still apply. */
+    public OptionsMenu(FrameRate rate,DriveView view,DriveHud hud,Preferences save,boolean previewWeather) {
         this.rate=rate;
         this.view=view;
         this.hud=hud;
         this.save=save;
         minimap=save==null || save.getBoolean("minimap",true);
-        enhanced=save!=null && save.getBoolean("enhanced",false);
+        enhanced=save==null ? previewWeather : save.getBoolean("enhanced",false);
         mirror=save==null || save.getBoolean("mirror",true);
         freeCamera=save==null || save.getBoolean("freeCamera",true);
     }

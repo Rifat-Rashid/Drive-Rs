@@ -10,6 +10,7 @@ uniform bool u_enhanced, u_garage;
 uniform mat4 u_fixedVP, u_movingVP;
 out vec3 fixedShadow, movingShadow;
 uniform vec3 u_eye;
+uniform vec4 u_foliageRange; // grass start/end, tree start/end
 out vec2 tex;
 out vec3 normal;
 out vec3 ray;
@@ -48,17 +49,28 @@ vec3 inWind(vec3 p) {
 }
 void main() {
     vec4 world = u_model * vec4(a_position, 1.);
+    tex = a_texCoord0;
     if (u_enhanced && !u_garage) {
-        world.xyz=inWind(world.xyz);
-        // Let the grass tips sink to the roots before the next streamed row expires.
         if (((u_mode>>21)&7)==6) {
-            float fade=smoothstep(17.,29.,distance(world.xz,u_eye.xz));
-            world.y-=.5*(1.-a_texCoord0.y)*fade;
+            // Three crossed quads share one anchor. Vary the axis per anchor,
+            // keeping both roots inside the baked clearance around the road.
+            highp int seed=gl_VertexID/18;
+            float angle=float(seed)*2.39996323;
+            vec2 axis=vec2(cos(angle),sin(angle));
+            float offset=.16+.04*fract(float(seed)*.618034);
+            world.xz+=axis*(gl_InstanceID==0 ? -offset : offset);
+            world.y-=.09*a_texCoord0.y;
+            if (gl_InstanceID==1) {
+                tex.x=1.-tex.x;
+                world.y+=.026*(1.-a_texCoord0.y);
+            }
+            float fade=smoothstep(u_foliageRange.x,u_foliageRange.y,distance(world.xz,u_eye.xz));
+            world.y-=.57*(1.-a_texCoord0.y)*fade;
         }
+        world.xyz=inWind(world.xyz);
     }
     ray = u_eye - world.xyz;
     normal = mat3(u_model) * a_normal;
-    tex = a_texCoord0;
     tint = a_color;
     if (u_enhanced && !u_garage) {
         fixedShadow=(u_fixedVP*world).xyz*.5+.5;
