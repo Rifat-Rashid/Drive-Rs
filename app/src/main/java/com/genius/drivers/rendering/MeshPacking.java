@@ -29,6 +29,29 @@ final class MeshPacking {
         data.putInt(0,0x31535244);
     }
 
+    /** Expand indexed collision geometry to the same ordered triangle list used for cooking. */
+    static ByteBuffer terrain(ByteBuffer data) {
+        if (data.getInt(0)!=0x54535244) return data;
+        int faces=data.getInt(4), vertices=data.getInt(8);
+        if (faces<1 || faces>(67108864-8)/36 || vertices<=0 || vertices>65535 ||
+                12L+vertices*12L+faces*6L!=data.remaining())
+            throw new IllegalArgumentException("Invalid terrain header");
+        byte[] scratch=new byte[Math.max(vertices*12,faces*6)];
+        data.position(12);
+        expandBlock(data,scratch,vertices,12);
+        expandBlock(data,scratch,faces*3,2);
+        ByteBuffer result=ByteBuffer.allocate(8+36*faces).order(data.order());
+        result.putInt(0x43535244).putInt(faces);
+        int start=12+vertices*12;
+        for(int corner=0;corner<faces*3;corner++) {
+            int index=data.getShort(start+2*corner)&65535;
+            if(index>=vertices) throw new IllegalArgumentException("Invalid terrain vertex");
+            result.put(data.array(),data.arrayOffset()+12+index*12,12);
+        }
+        result.position(0);
+        return result;
+    }
+
     static void expandBlock(ByteBuffer data, byte[] scratch, int rows, int width) {
         int offset = data.position();
         int size = rows*width;

@@ -32,6 +32,26 @@ public final class MeshPackingTest {
         }
     }
 
+    @Test public void collisionRecordsKeepFaceOrderAndBitPatterns() {
+        ByteBuffer data=ByteBuffer.allocate(12+24+6).order(ByteOrder.LITTLE_ENDIAN);
+        data.putInt(0x54535244).putInt(1).putInt(2);
+        for(int i=0;i<12;i++) data.put((byte)(i+1)).put((byte)100);
+        data.put(new byte[]{1,-1,0,0,0,0});
+        data.position(0);
+        ByteBuffer vertices=MeshPacking.terrain(data);
+        assertEquals(0x43535244,vertices.getInt());
+        assertEquals(1,vertices.getInt());
+        for(int i=0;i<36;i++) assertEquals(i%12+1+(i<12?100:0),vertices.get()&255);
+        assertFalse(vertices.hasRemaining());
+    }
+
+    @Test(expected=IllegalArgumentException.class)
+    public void rejectsOutOfBoundsCorner() {
+        ByteBuffer data=ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN);
+        data.putInt(0,0x54535244).putInt(4,1).putInt(8,1).put(24,(byte)1);
+        MeshPacking.terrain(data);
+    }
+
     @Test(expected=IllegalArgumentException.class)
     public void rejectsInvalidBatchCount() {
         ByteBuffer data = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
