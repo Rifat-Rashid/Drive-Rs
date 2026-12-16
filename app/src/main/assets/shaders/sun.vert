@@ -5,6 +5,8 @@ in vec2 a_texCoord0;
 in vec4 a_color;
 uniform mat4 u_light, u_model;
 out vec3 uvAlpha;
+out vec2 canopyOffset;
+uniform vec3 u_treeZone;
 uniform highp int u_mode;
 uniform vec2 u_wind; // one turn per weather cycle, strength
 // Shared by surface, directional shadow and reflection passes.
@@ -41,5 +43,6 @@ void main() {
     vec4 pos=u_model*vec4(a_position,1.);
     pos.xyz=inWind(pos.xyz);
     gl_Position=u_light*pos;
+    canopyOffset=pos.xz-u_treeZone.xy;
     uvAlpha=vec3(a_texCoord0,a_color.a);
 }

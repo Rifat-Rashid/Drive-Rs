@@ -17,10 +17,10 @@ public class CameraOrbitTest {
         assertFalse(orbit.begin(1,.50f,.05f,10));
         assertTrue(orbit.begin(2,.5f,.5f,20));
         assertFalse(orbit.begin(3,.45f,.45f,25));
-        assertTrue(orbit.drag(2,.91f,.22f));
+        assertTrue(orbit.drag(2,.91f,.78f));
         assertTrue(orbit.controls(2));
         advance(45);
-        assertTrue(orbit.yaw>150);
+        assertEquals(-161.95f,orbit.yaw,.01f);
         assertEquals(1.4f,orbit.lift,.01f);
         assertFalse(orbit.end(1,30,false));
         assertTrue(orbit.end(2,35,false));
@@ -28,6 +28,15 @@ public class CameraOrbitTest {
         assertEquals(0,orbit.yaw,.01f);
         assertEquals(1.4f,orbit.lift,.01f);
         assertFalse(orbit.controls(2));
+    }
+
+    @Test public void leftAndDownDragRotatePositiveAndRaiseTheCamera() {
+        orbit.enable(true);
+        assertTrue(orbit.begin(0,.55f,.40f,100));
+        assertTrue(orbit.drag(0,.35f,.65f));
+        advance(0);
+        assertEquals(79,orbit.yaw,.02f);
+        assertEquals(1.25f,orbit.lift,.01f);
     }
 
     @Test public void keyboardLooksAroundAndCentersOnRequest() {
@@ -39,8 +48,8 @@ public class CameraOrbitTest {
         orbit.key(Input.Keys.UP,false);
         orbit.key(Input.Keys.LEFT,false);
         advance(0);
-        assertEquals(72.5f,orbit.yaw,.02f);
-        assertEquals(.90f,orbit.lift,.01f);
+        assertEquals(-72.5f,orbit.yaw,.02f);
+        assertEquals(-.46f,orbit.lift,.01f);
         assertTrue(orbit.key(Input.Keys.C,true));
         advance(0);
         assertEquals(0,orbit.yaw,.01f);
@@ -53,7 +62,8 @@ public class CameraOrbitTest {
         orbit.drag(0,.71f,.31f);
         orbit.end(0,10,false);
         advance(0);
-        assertTrue(orbit.yaw>100);
+        assertTrue(orbit.yaw< -100);
+        assertEquals(-.46f,orbit.lift,.01f);
         for (int i=1;i<=2;i++) {
             orbit.begin(0,.45f,.42f,100000000L*i);
             orbit.end(0,100000000L*i+20000000L,false);

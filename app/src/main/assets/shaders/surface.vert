@@ -7,8 +7,8 @@ in vec4 a_color;
 uniform mat4 u_viewProjection;
 uniform mat4 u_model;
 uniform bool u_enhanced, u_garage;
-uniform mat4 u_fixedVP, u_movingVP;
-out vec3 fixedShadow, movingShadow;
+uniform mat4 u_fixedVP, u_farVP, u_movingVP;
+out vec3 fixedShadow, farShadow, movingShadow;
 uniform vec3 u_eye;
 uniform vec4 u_foliageRange; // grass start/end, tree start/end
 out vec2 tex;
@@ -74,6 +74,7 @@ void main() {
     tint = a_color;
     if (u_enhanced && !u_garage) {
         fixedShadow=(u_fixedVP*world).xyz*.5+.5;
+        farShadow=(u_farVP*world).xyz*.5+.5;
         movingShadow=(u_movingVP*world).xyz*.5+.5;
     }
     gl_Position = u_viewProjection * world;

@@ -33,7 +33,8 @@ public final class EnhancedContextTest {
             Array<?> list=buffers.get(Gdx.app);
             if (list!=null) for (Object item:list) {
                 GLFrameBuffer<?> target=(GLFrameBuffer<?>)item;
-                assertEquals(1,target.getTextureAttachments().size);
+                int count=target.getTextureAttachments().size;
+                assertTrue("Unexpected attachment count "+count,count==1 || count==2);
                 assertNull("Repeated target",attachments.put(target,target.getColorBufferTexture()));
             }
             return attachments;
@@ -45,7 +46,13 @@ public final class EnhancedContextTest {
             FutureTask<Map<GLFrameBuffer<?>,Object>> read=new FutureTask<>(Registry::snapshot);
             activity.onActivity(host->host.postRunnable(read));
             Map<GLFrameBuffer<?>,Object> targets=read.get(30,TimeUnit.SECONDS);
-            if (targets.size()>=5) return targets;
+            if (targets.size()>=8) {
+                int scene=0;
+                for (GLFrameBuffer<?> target:targets.keySet())
+                    if (target.getTextureAttachments().size==2) scene++;
+                assertEquals("Expected one color + depth scene",1,scene);
+                return targets;
+            }
             Thread.sleep(100);
         }
         throw new AssertionError("No Enhanced lighting targets");

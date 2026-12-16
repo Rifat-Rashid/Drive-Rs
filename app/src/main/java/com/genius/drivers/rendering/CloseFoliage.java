@@ -112,23 +112,29 @@ final class CloseFoliage implements Disposable {
     boolean hasTrees() { return grove!=null; }
 
     void draw(Camera camera,ShaderProgram shader,WorldStream world) {
-        if (grove!=null) drawTrees(camera,shader);
+        if (grove!=null) drawTrees(camera,shader,camera.position,false);
         if (grass!=null) grass.draw(camera,shader,world);
     }
 
-    private void drawTrees(Camera camera,ShaderProgram shader) {
-        Vector3 eye=camera.position;
+    void castTrees(Camera light,ShaderProgram shader,Vector3 anchor) {
+        drawTrees(light,shader,anchor,true);
+        shader.setUniformi("u_cutout",0);
+        shader.setUniformi("u_mode",0);
+    }
+
+    private void drawTrees(Camera camera,ShaderProgram shader,Vector3 eye,boolean shadow) {
         for (int i=grove.start(eye.x-reach);i<grove.entries.length;i++) {
             Tree t=grove.entries[i];
             if (t.x>eye.x+reach) break;
             // Transition is per fragment. Include crowns reaching inside the fade radius.
-            float dx=t.x-eye.x, dz=t.z-eye.z, limit=FADE_END+t.radius;
+            float dx=t.x-eye.x, dz=t.z-eye.z, limit=(shadow?FADE_START:FADE_END)+t.radius;
             if (dx*dx+dz*dz>limit*limit || !camera.frustum.boundsInFrustum(
                     t.x,t.y+(t.high+t.low)*.5f,t.z,t.radius,(t.high-t.low)*.5f,t.radius)) continue;
             shader.setUniformMatrix("u_model",t.transform(model));
             Geometry tree=trees[t.species];
             for (int j=0;j<tree.parts.size();j++) {
                 Geometry.Part p=tree.parts.get(j);
+                if (shadow) shader.setUniformi("u_cutout",p.flags&1);
                 shader.setUniformi("u_mode",16|p.flags|FoliageWind.NEAR|FoliageWind.mode(p.name));
                 p.texture.bind(0);
                 p.mesh.render(shader,GL20.GL_TRIANGLES);

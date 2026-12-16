@@ -61,8 +61,8 @@ final class CameraOrbit {
         if (id!=pointer) return false;
         if (!moved && Math.abs(x-startX)+Math.abs(y-startY)<.012f) return true;
         moved=true;
-        targetYaw=wrap(targetYaw+(x-lastX)*395);
-        targetLift=MathUtils.clamp(targetLift+(lastY-y)*5,MIN_LIFT,MAX_LIFT);
+        targetYaw=wrap(targetYaw+(lastX-x)*395);
+        targetLift=MathUtils.clamp(targetLift+(y-lastY)*5,MIN_LIFT,MAX_LIFT);
         lastX=x;
         lastY=y;
         return true;
@@ -92,8 +92,8 @@ final class CameraOrbit {
     void update(float dt,float speed) {
         if (!enabled) return;
         boolean looking=left || right || pointer>=0;
-        if (left!=right) targetYaw=wrap(targetYaw+dt*(left?145:-145));
-        if (up!=down) targetLift=MathUtils.clamp(targetLift+dt*(up?1.8f:-1.8f),MIN_LIFT,MAX_LIFT);
+        if (left!=right) targetYaw=wrap(targetYaw+dt*(left?-145:145));
+        if (up!=down) targetLift=MathUtils.clamp(targetLift+dt*(up?-1.8f:1.8f),MIN_LIFT,MAX_LIFT);
         // Leave the chosen height in place. Return behind a moving car after a side glance.
         boolean following=!looking && speed>1.5f;
         if (following) targetYaw=0;

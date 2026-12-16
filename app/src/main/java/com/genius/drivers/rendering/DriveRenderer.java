@@ -91,6 +91,7 @@ public final class DriveRenderer implements Disposable {
     private final Sky sky = new Sky(weather);
     public boolean enhanced;
     private DriveLighting lighting;
+    private EnhancedPost post;
     private RearView mirror;
     private float bodyHeight;
     private final Vector3 lightOrigin=new Vector3();
@@ -113,6 +114,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void setVehicle(VehicleConfig config, String base, String file, String id, float[] size) {
+        if (post!=null) post.invalidate();
         halfSize.set(size[0]*.5f,size[2]*.5f);
         bodyHeight=size[1];
         showcase.select(id);
@@ -131,6 +133,7 @@ public final class DriveRenderer implements Disposable {
     public void setWeatherTime(float seconds) {
         weather.seek(seconds);
         if (lighting!=null) lighting.invalidate();
+        if (post!=null) post.invalidate();
     }
 
     static int[] bindWheels(VehicleConfig vehicle,Geometry car) {
@@ -150,6 +153,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void bind(VehiclePhysics scene) {
+        if (post!=null) post.invalidate();
         if (scene==null && lighting!=null) lighting.invalidate();
         if (world!=null) world.bind(scene);
         if (scene==null && circuit!=null) {
@@ -163,6 +167,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void circuit(String root,String eventName,VehiclePhysics scene) {
+        if (post!=null) post.invalidate();
         if (world!=null) world.dispose();
         world=null;
         circuit=new CircuitScene(root,eventName,scene);
@@ -215,6 +220,7 @@ public final class DriveRenderer implements Disposable {
     public boolean belowMap(float y) { return circuit!=null?circuit.belowMap(y):world.belowMap(y); }
 
     public void resize(int w, int h) {
+        if (post!=null) post.invalidate();
         camera.viewportWidth = w;
         camera.viewportHeight = h;
         camera.update();
@@ -304,10 +310,13 @@ public final class DriveRenderer implements Disposable {
             foliage=null;
         }
         if (enhanced && !garage) {
-            if (lighting==null) lighting=new DriveLighting(weather);
+            if (lighting==null) {
+                lighting=new DriveLighting(weather);
+                post=new EnhancedPost();
+            }
             java.util.List<Geometry> scene=circuit==null ? world.visible : circuit.visible;
             Coordinates.vector(lightOrigin,s.x,s.y,s.z);
-            lighting.beginShadows(scene,lightOrigin);
+            lighting.beginShadows(scene,lightOrigin,foliage);
             actors(showTraffic,null);
             vehicle(s,vehicle,input,car,mounts,braking,true);
             lighting.endShadows();
@@ -330,6 +339,8 @@ public final class DriveRenderer implements Disposable {
         } else if (lighting!=null) {
             lighting.dispose();
             lighting=null;
+            post.dispose();
+            post=null;
         }
         if (showMirror) {
             if (mirror==null) mirror=new RearView();
@@ -342,7 +353,10 @@ public final class DriveRenderer implements Disposable {
             if (garage) releaseMirror();
             else mirror.invalidate();
         }
-        if (lighting!=null) lighting.shafts.prepare(camera,lighting,sky,weather);
+        if (lighting!=null) {
+            post.prepare();
+            lighting.shafts.prepare(camera,lighting,sky,weather,post.width(),post.height());
+        }
         drawView(camera,s,input,braking,showTraffic,garage,city,false);
     }
 
@@ -353,6 +367,8 @@ public final class DriveRenderer implements Disposable {
         front.set(0,0,-1).rot(carPose.set(position,rotation));
         front.y = 0;
         front.nor();
+        boolean resolve=post!=null && !rear;
+        if (resolve) post.begin(camera,carPose);
         GL20 gl = Gdx.gl;
         gl.glEnable(GL20.GL_DEPTH_TEST);
         gl.glDepthMask(true);
@@ -370,6 +386,7 @@ public final class DriveRenderer implements Disposable {
         equipment.bind(shader,rotation);
         shader.setUniformf("u_brake",braking);
         shader.setUniformi("u_enhanced",enhanced?1:0);
+        shader.setUniformi("u_resolve",resolve?1:0);
         shader.setUniformi("u_garage",garage?1:0);
         shader.setUniformi("u_room",showroom!=null?1:0);
         shader.setUniformi("u_city",city==null?0:1);
@@ -458,17 +475,24 @@ public final class DriveRenderer implements Disposable {
         }
         if (showroom==null) sky.draw(camera,garage ? light : null,city,enhanced);
         shader.bind();
+        if (resolve) shader.setUniformi("u_resolve",2);
         actors(showTraffic,camera);
         if (!rear) {
             paint(paint);
-            if (lighting!=null) shader.setUniformf("u_capture",lighting.capture());
+            if (resolve) {
+                shader.setUniformi("u_resolve",3);
+                shader.setUniformf("u_capture",lighting.capture());
+            }
             vehicle(s,vehicle,input,car,mounts,braking,false);
+            if (resolve) gl.glColorMask(true,true,true,false);
             if (aero instanceof ActiveWing && !garage) flames.draw(camera,carPose);
             if (home) showcase.drawLights(camera,carPose,light.hour);
             else if (lighting!=null) showcase.drawBulbs(camera,carPose,headlights);
             else if (city!=null) showcase.drawLights(camera,carPose,city.light.hour);
+            if (resolve) gl.glColorMask(true,true,true,true);
         }
         gl.glDisable(GL20.GL_CULL_FACE);
+        if (resolve) post.resolve(camera);
         if (lighting!=null) lighting.drawRain(camera,s.vx,s.vy,-s.vz);
         gl.glDisable(GL20.GL_DEPTH_TEST);
     }
@@ -546,7 +570,10 @@ public final class DriveRenderer implements Disposable {
             if ((part.flags&2)!=0) {
                 gl.glDepthMask(false);
                 gl.glEnable(GL20.GL_BLEND);
-                gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
+                // Glass leaves both the depth and the material ID of the opaque receiver intact.
+                if (post!=null && post.drawing)
+                    gl.glBlendFuncSeparate(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA,GL20.GL_ZERO,GL20.GL_ONE);
+                else gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
             }
             shader.setUniformMatrix("u_model", transform);
             render(part,(part.flags & MATERIAL_BITS)|(showroom!=null && (part.mount!=0 || wheelImages.contains(part.name)) ? 1024 : 0));
@@ -569,6 +596,7 @@ public final class DriveRenderer implements Disposable {
         if (testStraight!=null) testStraight.dispose();
         releaseMirror();
         if (lighting!=null) lighting.dispose();
+        if (post!=null) post.dispose();
         equipment.dispose();
         showcase.dispose();
         if (showroom!=null) showroom.dispose();

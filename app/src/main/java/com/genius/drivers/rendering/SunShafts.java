@@ -26,11 +26,10 @@ final class SunShafts implements Disposable {
         return clear*clear*(1-.45f*cover)*(1-.9f*rain);
     }
 
-    void prepare(Camera camera,DriveLighting lighting,Sky sky,WeatherCycle weather) {
+    void prepare(Camera camera,DriveLighting lighting,Sky sky,WeatherCycle weather,int width,int height) {
         invWidth=invHeight=0;
         float strength=transmission(weather.clouds,weather.storm,weather.rain);
         if (strength<.008f) return;
-        int width=Gdx.graphics.getBackBufferWidth(), height=Gdx.graphics.getBackBufferHeight();
         if (width<=0 || height<=0) return;
         int w=(width+3)/4,h=(height+3)/4;
         if (field==null || field.getWidth()!=w || field.getHeight()!=h) {

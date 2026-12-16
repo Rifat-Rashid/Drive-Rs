@@ -13,7 +13,8 @@ uniform mat4 u_puddleVP;
 uniform sampler2D u_pavement;
 uniform vec2 u_roadParams;
 uniform float u_capture;
-in vec3 fixedShadow, movingShadow;
+in vec3 fixedShadow, farShadow, movingShadow;
+uniform int u_resolve;
 uniform vec3 u_eye;
 uniform vec2 u_origin;
 uniform vec4 u_scale;
@@ -72,8 +73,38 @@ float sunlightAt(highp sampler2DShadow depth, vec3 p, vec2 halfStep) {
     return mix(.5*lit,1.,smoothstep(.35,.49,border));
 }
 
+float shadowBorder(vec3 p) {
+    vec3 e=abs(p-.5);
+    return max(max(e.x,e.y),e.z);
+}
+
+// Each half of the atlas is a complete sun view with a distinct texel footprint.
+// Stop sampling before the filter kernel reaches the shared tile boundary.
+float staticSun(vec3 local,vec3 distant) {
+    float border=shadowBorder(local);
+    const vec2 pixel=vec2(1./2048.,1./1024.);
+    float close=1.;
+    if (border<.47) {
+        vec3 p=vec3(local.x*.5,local.y,local.z-.000066);
+        vec3 a=vec3(pixel*vec2(.66,.28),0.);
+        vec3 b=vec3(pixel*vec2(-.28,.66),0.);
+        close=.25*(texture(u_landscape,p+a)+texture(u_landscape,p-a)
+                +texture(u_landscape,p+b)+texture(u_landscape,p-b));
+        if (border<=.34) return close;
+    }
+    float outer=shadowBorder(distant);
+    float broad=1.;
+    if (outer<.49) {
+        vec3 q=vec3(.5+distant.x*.5,distant.y,distant.z-.00024);
+        vec3 tap=vec3(pixel*vec2(.43,.38),0.);
+        float shade=.5*(texture(u_landscape,q-tap)+texture(u_landscape,q+tap));
+        broad=mix(shade,1.,smoothstep(.39,.49,outer));
+    }
+    return mix(close,broad,smoothstep(.34,.47,border));
+}
+
 float daylight() {
-    float scenery=sunlightAt(u_landscape,fixedShadow,vec2(.46/1280.,.36/768.));
+    float scenery=staticSun(fixedShadow,farShadow);
     float vehicles=sunlightAt(u_moving,movingShadow,vec2(.39/768.,-.38/512.));
     return min(scenery,vehicles);
 }
@@ -160,7 +191,7 @@ vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
 
 // Two scales of stationary runoff define the puddles. A shallow film darkens
 // the surrounding asphalt but only standing water gives a clear reflection.
-vec3 wetRoad(vec3 base, vec3 n, vec3 v, float grazing) {
+vec3 wetRoad(vec3 base, vec3 n, vec3 v, float grazing, out float reflectivity) {
     vec3 world = u_eye-ray;
     float field = texture(u_waterBreakup,world.xz*.043).r;
     float fine = texture(u_waterBreakup,world.zx*.151+vec2(.37,.21)).r;
@@ -193,6 +224,7 @@ vec3 wetRoad(vec3 base, vec3 n, vec3 v, float grazing) {
         reflection = mix(reflection,captured*captured,valid*pooling);
     }
     float fresnel = .16+.66*grazing*grazing;
+    reflectivity = wet*(.14+.86*pooling)*(.36+.64*grazing);
     return mix(base*(1.-.47*wet),reflection,fresnel*wet*(.17+.83*pooling));
 }
 
@@ -466,6 +498,7 @@ void main() {
         diffuse = base;
     }
     float alpha = 1.;
+    float reflectivity = 0.;
     vec3 lit;
     if (u_room) {
         vec4 room = showroom(n,v,diffuse,albedo.r,wet,gloss,painted);
@@ -503,6 +536,9 @@ void main() {
             } else {
                 float metal = painted ? u_finish.z : floorSurface ? wet.b : (u_mode & 4096)!=0 ? .21 : 0.;
                 color = mix(.96*color,diffuse*env,metal);
+                if (u_resolve==3 && !floorSurface) {
+                    reflectivity = smoothstep(.32,.90,gloss)*(.47+.3*metal+.23*edge);
+                }
                 if (floorSurface) color += env*(.04+.51*edge)*gloss;
             }
             if (!floorSurface) color = clearcoat(color,env,r,edge,gloss,glass,visibility);
@@ -515,7 +551,7 @@ void main() {
             float sheen=(.022+.20*glossRoad)*grazing*grazing;
             color+=u_haze*u_haze*sheen*mix(.40,1.,visibility);
             if (u_weather.w>0.) {
-                color=wetRoad(color,n,v,grazing);
+                color=wetRoad(color,n,v,grazing,reflectivity);
                 rough=mix(rough,.24,u_weather.w*.68);
             }
             color+=sunlightColor()*(.024+.012*detail.a)
@@ -599,6 +635,11 @@ void main() {
                              smoothstep(76.,575.,meters/max(1.,u_worldScale));
         vec3 low = max(vec3(0.),1.-lit);
         lit += vec3(.013,.023,.038)*low*low;
+        // Opaque scene alpha stores material data only for the main temporal pass.
+        if (u_resolve!=0 && (u_mode & 2)==0) {
+            float spec=.25*clamp(reflectivity,0.,1.);
+            alpha=u_resolve==3 ? .75+spec : u_resolve==2 ? .5 : spec;
+        }
         result = vec4(atmosphere(lit,v,meters,fog),alpha);
         return;
     }
