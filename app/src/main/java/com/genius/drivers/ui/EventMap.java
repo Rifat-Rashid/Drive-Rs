@@ -23,7 +23,7 @@ public final class EventMap implements Disposable {
     private DriftEvent event;
     private static final String[] MEDALS = {"GOLD","SILVER","BRONZE","FINISHED"};
     private static final int PITCH=93;
-    private final Vector2 point = new Vector2(), last = new Vector2();
+    private final Minimap minimap = new Minimap();
     private final Color cyan = Color.valueOf("7de8ff");
     private final Color gold = Color.valueOf("ffc54e");
     private final Color panel = new Color(.022f,.043f,.062f,.91f);
@@ -116,40 +116,13 @@ public final class EventMap implements Disposable {
         ui.rect(x,y,w,h);
     }
 
-    private void routePoint(Vector2 out, int i, VehicleState state, float x, float y) {
-        // A north-up inset of the nearby course with the car at its centre.
-        out.set(event.x(i)-state.x,event.z(i)-state.z).scl(.4f).add(x,y);
-    }
-
-    private void course(VehicleState state) {
-        float cx=width-116,cy=604;
-        ui.setColor(panel);
-        ui.circle(cx,cy,102,56);
-        ui.setColor(cyan);
-        int from=Math.max(event.startIndex(),event.currentWaypoint()-20);
-        int to=Math.min(event.finishIndex(),event.currentWaypoint()+24);
-        routePoint(last,from,state,cx,cy);
-        for (int i=from+1;i<=to;i++) {
-            routePoint(point,i,state,cx,cy);
-            if (last.dst2(cx,cy)<9604 && point.dst2(cx,cy)<9604)
-                ui.rectLine(last.x,last.y,point.x,point.y,5);
-            last.set(point);
-        }
-        if (to==event.finishIndex() && point.dst2(cx,cy)<9604) {
-            ui.setColor(gold);
-            ui.circle(point.x,point.y,7,16);
-        }
-        float dx=2*(state.qx*state.qz+state.qw*state.qy);
-        float dz=1-2*(state.qx*state.qx+state.qy*state.qy);
-        ui.setColor(Color.WHITE);
-        ui.triangle(cx+dx*13,cy+dz*13,cx-dx*9+dz*8,cy-dz*9-dx*8,cx-dx*9-dz*8,cy-dz*9+dx*8);
-    }
-
-    public void draw(VehicleState state) {
+    public void draw(VehicleState state, boolean showMinimap) {
         layout();
         projection.setToOrtho2D(0,0,width,720);
         batch.setProjectionMatrix(projection);
         ui.setProjectionMatrix(projection);
+        if (showMinimap && !open && !event.finished() && !player.lowFuel())
+            minimap.draw(batch,state,player,width);
         if (open) {
             if (map==null) {
                 map=PackTexture.open("local/map/world.png");
@@ -193,7 +166,6 @@ public final class EventMap implements Disposable {
         } else {
             if (!event.active() && !player.lowFuel()) panel(width-151,653,151,67);
             if (near || event.active()) panel(center-230,605,460,115);
-            if (event.active()) course(state);
         }
         ui.end();
         batch.begin();
@@ -241,6 +213,7 @@ public final class EventMap implements Disposable {
     }
 
     @Override public void dispose() {
+        minimap.dispose();
         if (map!=null) map.dispose();
         font.dispose();
         batch.dispose();

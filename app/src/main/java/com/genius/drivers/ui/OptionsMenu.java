@@ -8,10 +8,12 @@ import com.genius.drivers.world.DriveView;
 
 /** The same options are available in the hangar and while driving is paused. */
 public final class OptionsMenu implements Disposable {
-    private static final int CLOSE=6, NONE=-1;
-    private static final String[] NAMES={"FRAME RATE","STEERING","SPEED UNITS"};
-    private static final String[] VALUES={"60 FPS","120 FPS","ARROWS","TILT","MPH","KM/H"};
-    private static final int TOP=-108, STEP=74, LEFT=0, WIDTH=142, GAP=8, HEIGHT=60;
+    private static final String[] NAMES={"FRAME RATE","STEERING","SPEED UNITS","MINIMAP","GRAPHICS"};
+    private static final int CLOSE=2*NAMES.length, NONE=-1;
+    private static final String[] VALUES={"60 FPS","120 FPS","ARROWS","TILT","MPH","KM/H","OFF","ON","LEGACY","ENHANCED"};
+    private static final int TOP=-182, STEP=74, LEFT=0, WIDTH=142, GAP=8, HEIGHT=60;
+    private static final int DONE=194, CROSS=-243;
+    private boolean minimap, enhanced;
     private final MenuCanvas ui=new MenuCanvas();
     private final FrameRate rate;
     private final DriveView view;
@@ -23,16 +25,21 @@ public final class OptionsMenu implements Disposable {
         this.view=view;
         this.hud=hud;
         this.save=save;
+        minimap=save==null || save.getBoolean("minimap",true);
+        enhanced=save!=null && save.getBoolean("enhanced",false);
     }
+
+    public boolean enhancedGraphics() { return enhanced; }
+    public boolean minimapEnabled() { return minimap; }
 
     private static float scale(float w,float h) { return Math.min(w/1280,h/720); }
 
     static int hit(float px,float py,float w,float h) {
         float s=scale(w,h), x=(px-w/2)/s, y=(py-h/2)/s;
-        if (Math.abs(x)<142 && y>=120 && y<196) return CLOSE;
-        if (x>=247 && x<327 && y>=-210 && y<-130) return CLOSE;
+        if (Math.abs(x)<142 && y>=DONE && y<DONE+76) return CLOSE;
+        if (x>=247 && x<327 && Math.abs(y-CROSS)<40) return CLOSE;
         float dx=x-LEFT,dy=y-TOP;
-        if (dx<0 || dx>=2*WIDTH+GAP || dy<0 || dy>=3*STEP ||
+        if (dx<0 || dx>=2*WIDTH+GAP || dy<0 || dy>=NAMES.length*STEP ||
                 dx%(WIDTH+GAP)>=WIDTH || dy%STEP>=HEIGHT) return NONE;
         return 2*(int)(dy/STEP)+(int)(dx/(WIDTH+GAP));
     }
@@ -56,9 +63,28 @@ public final class OptionsMenu implements Disposable {
                 hud.metric=right;
                 if (save!=null) save.putBoolean("metric",right);
                 break;
+            case 3:
+                minimap=right;
+                if (save!=null) save.putBoolean("minimap",right);
+                break;
+            case 4:
+                enhanced=right;
+                if (save!=null) save.putBoolean("enhanced",right);
+                break;
         }
         if (save!=null) save.flush();
         return false;
+    }
+
+    private boolean rightSelected(int row) {
+        switch (row) {
+            case 0: return rate.target()==120;
+            case 1: return view.tilt;
+            case 2: return hud.metric;
+            case 3: return minimap;
+            case 4: return enhanced;
+            default: throw new IllegalArgumentException();
+        }
     }
 
     public void draw(boolean inDrive) {
@@ -66,29 +92,29 @@ public final class OptionsMenu implements Disposable {
         float x=w/(2*s),y=h/(2*s);
         ui.begin(2*x,2*y);
         ui.shade(0,0,2*x,2*y,.54f);
-        ui.panel(x-334,y-211,668,422,.93f);
-        ui.text("heading","OPTIONS",x,y-165,38,true,1);
-        ui.image("close",x+263,y-190,42,42,1,.85f);
-        ui.strip(x-299,y-127,598,2,.14f,.82f,1,.95f,true);
-        for(int i=0;i<3;i++) {
+        ui.panel(x-334,y-285,668,570,.93f);
+        ui.text("heading","OPTIONS",x,y-239,38,true,1);
+        ui.image("close",x+263,y+CROSS-21,42,42,1,.85f);
+        ui.strip(x-299,y-201,598,2,.14f,.82f,1,.95f,true);
+        for(int i=0;i<NAMES.length;i++) {
             float top=y+TOP+i*STEP;
             ui.text("title",NAMES[i],x-292,top+HEIGHT/2,24,false,.95f);
-            int chosen=i==0?(rate.target()==120?1:0):i==1?(view.tilt?1:0):(hud.metric?1:0);
+            boolean right=rightSelected(i);
             for(int j=0;j<2;j++) {
                 boolean enabled=j==0 || (i==0?rate.highSupported:i!=1 || view.hasTilt());
-                boolean current=j==chosen;
+                boolean current=(j==1)==right;
                 float left=x+LEFT+j*(WIDTH+GAP);
                 ui.fill(left,top,WIDTH,HEIGHT,.13f,.19f,.24f,enabled?.95f:.46f);
                 if (current) {
                     ui.fill(left,top,WIDTH,HEIGHT,.01f,.39f,.54f,1);
                     ui.fill(left,top+HEIGHT-4,WIDTH,4,.12f,.86f,1,1);
                 }
-                ui.text("title",VALUES[2*i+j],left+WIDTH/2,top+HEIGHT/2,23,true,
+                ui.text("title",VALUES[2*i+j],left+WIDTH/2,top+HEIGHT/2,i==4?20:23,true,
                         current?1:enabled?.78f:.34f);
             }
         }
-        ui.panel(x-142,y+120,284,76,.88f,.25f,.51f,1);
-        ui.text("heading",inDrive?"RESUME":"DONE",x,y+158,29,true,1);
+        ui.panel(x-142,y+DONE,284,76,.88f,.25f,.51f,1);
+        ui.text("heading",inDrive?"RESUME":"DONE",x,y+DONE+38,29,true,1);
         ui.end();
     }
 

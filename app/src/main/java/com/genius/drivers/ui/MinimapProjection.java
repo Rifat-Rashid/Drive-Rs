@@ -1,0 +1,38 @@
+package com.genius.drivers.ui;
+
+import com.genius.drivers.physics.VehicleState;
+import com.genius.drivers.world.DriveView;
+
+/** Heading-up HUD in a 720-high viewport. Physics positions are in metres, +Z north. */
+final class MinimapProjection {
+    static final float RADIUS=88, EXTENT=104;
+    private static final float TEXEL=2.375f;
+    static final float WIDTH=4096*TEXEL, HEIGHT=3072*TEXEL;
+    float x, y, scale, range, east, north=1;
+
+    static float u(float worldX) { return (worldX+4736)/WIDTH; }
+    static float v(float worldZ) { return (4160-worldZ)/HEIGHT; }
+
+    void update(float width,VehicleState state) {
+        // Make room below the steering cluster even on extra-wide phones.
+        DriveView.Control key=DriveView.Control.RIGHT;
+        float pedals=key.canvas().scale(width,720);
+        float gap=720-pedals*(key.centerY(720/pedals)+key.height*360);
+        scale=Math.max(0,Math.min(Math.min(1,width/1120),gap/(2*EXTENT+10)));
+        x=(EXTENT+10)*scale;
+        y=(EXTENT+5)*scale;
+        // The original overhead camera looks down at a horizontal plane at Y=5.
+        range=Math.max(300,(state.y+720-5)*.57735027f);
+        float dx=2*(state.qx*state.qz+state.qw*state.qy);
+        float dz=1-2*(state.qx*state.qx+state.qy*state.qy);
+        float length=(float)Math.sqrt(dx*dx+dz*dz);
+        // At vertical pitch there is no horizontal heading. Retain the last valid one.
+        if (length>.001f) {
+            east=dx/length;
+            north=dz/length;
+        }
+    }
+
+    float right(float dx,float dz) { return (north*dx-east*dz)*RADIUS/range; }
+    float ahead(float dx,float dz) { return (east*dx+north*dz)*RADIUS/range; }
+}

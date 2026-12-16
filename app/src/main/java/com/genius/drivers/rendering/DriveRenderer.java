@@ -17,6 +17,7 @@ public final class DriveRenderer implements Disposable {
     private final Matrix4 carPose = new Matrix4(), transform = new Matrix4(), identity = new Matrix4();
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
     private VehicleConfig vehicle;
+    private final Vector2 halfSize=new Vector2();
     private Geometry car, hangar;
     private final Showcase showcase=new Showcase();
     private final Accessories equipment=new Accessories();
@@ -36,6 +37,7 @@ public final class DriveRenderer implements Disposable {
     private RaceField field;
     private final java.util.Set<String> wheelImages=new java.util.HashSet<>();
     private final Sky sky = new Sky();
+    public boolean enhanced;
     private final ShaderProgram shader;
     private final Cubemap outdoors = ReflectionMap.open("local/reflections/world.cube");
     private final Cubemap indoors = ReflectionMap.open("local/reflections/garage.cube");
@@ -54,7 +56,8 @@ public final class DriveRenderer implements Disposable {
         camera.far = 610;
     }
 
-    public void setVehicle(VehicleConfig config, String base, String file, String id) {
+    public void setVehicle(VehicleConfig config, String base, String file, String id, float[] size) {
+        halfSize.set(size[0]*.5f,size[2]*.5f);
         showcase.select(id);
         if (car!=null) car.dispose();
         vehicle = config;
@@ -209,8 +212,10 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformf("u_eye",camera.position);
         shader.setUniformf("u_body",eye.set(camera.position).sub(position));
         shader.setUniformf("u_front",front);
+        if (enhanced) shader.setUniformf("u_halfSize",halfSize);
         equipment.bind(shader,rotation);
         shader.setUniformf("u_brake",braking);
+        shader.setUniformi("u_enhanced",enhanced?1:0);
         shader.setUniformi("u_garage",garage?1:0);
         shader.setUniformi("u_room",showroom!=null?1:0);
         CityLight city=circuit==null ? null : circuit.daylight;
@@ -272,7 +277,7 @@ public final class DriveRenderer implements Disposable {
             }
         }
         if (circuit!=null && circuit.cones!=null) drawProps();
-        if (showroom==null) sky.draw(camera,garage ? light : null,city);
+        if (showroom==null) sky.draw(camera,garage ? light : null,city,enhanced);
         shader.bind();
         if (showTraffic) for (TrafficSystem.Car actor:traffic.cars) {
             if (!actor.active) continue;

@@ -156,7 +156,7 @@ final class DriveGame extends ApplicationAdapter {
         paint.select(vehicle.getString("id"),offer,vehicle.get("paint"),vehicle.getBoolean("paintAvailable",!offer));
         renderer.setPaint(loaner && paint.available() ? PaintShop.factory(vehicle.get("paint"))
                 : paint.available()?paint.material:null);
-        renderer.setVehicle(config,offer?"local/dealer/":GEOMETRY,vehicle.getString("mesh"),vehicle.getString("id"));
+        renderer.setVehicle(config,offer?"local/dealer/":GEOMETRY,vehicle.getString("mesh"),vehicle.getString("id"),size);
         renderer.accessories(loaner?null:parts,false);
         startScene();
         Gdx.app.log("Drive","Ready "+vehicle.getString("name")+" wheels="+config.count+" mass="+config.mass);
@@ -329,6 +329,7 @@ final class DriveGame extends ApplicationAdapter {
         if (bench!=null) { bench.render(); return; }
         float delta = Math.min(.1f,Gdx.graphics.getDeltaTime());
         if (!flat && !renderer.stream(scene.state().x,scene.state().z)) reset();
+        renderer.enhanced=options.enhancedGraphics();
         view.sample();
         boolean back=run==null && Gdx.input.isKeyJustPressed(Input.Keys.BACK);
         if (atHome) {
@@ -451,12 +452,12 @@ final class DriveGame extends ApplicationAdapter {
                 default: break;
             }
             if (map.visible()) {
-                map.draw(scene.state());
+                map.draw(scene.state(),options.minimapEnabled());
                 return;
             }
             if (event.finished()) {
                 renderer.draw(scene.state(),command,driver.brake(),trafficEnabled);
-                map.draw(scene.state());
+                map.draw(scene.state(),options.minimapEnabled());
                 return;
             }
         }
@@ -513,7 +514,7 @@ final class DriveGame extends ApplicationAdapter {
         else hud.draw(view,driver,city!=null || circuit!=null);
         if (city!=null && !paused) city.hud.draw(city.course,progress,mode.ordinal());
         else if (circuit!=null && !paused) circuit.hud.draw(circuit.race,circuit.mode);
-        else if (!flat && !paused) map.draw(scene.state());
+        else if (!flat && !paused) map.draw(scene.state(),options.minimapEnabled());
         if (log!=null) log.frame(step);
     }
 

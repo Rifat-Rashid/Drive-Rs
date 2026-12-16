@@ -11,6 +11,7 @@ uniform vec2 u_origin;
 uniform vec4 u_scale;
 uniform sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
 uniform bool u_garage, u_room, u_city;
+uniform bool u_enhanced;
 uniform vec3 u_citySun, u_cityDir, u_cityFog;
 uniform vec2 u_cityRange;
 uniform float u_cityPower;
@@ -32,12 +33,77 @@ vec3 linearRGB(vec3 c) {
 vec3 displayRGB(vec3 c) {
     return mix(12.92*c,1.055*pow(max(c,vec3(0.)),vec3(1./2.4))-.055,step(.0031308,c));
 }
+
+// Enhanced lighting is evaluated in linear RGB. Match the key in sky.frag.
+const vec3 sunset = normalize(vec3(.50,.22,-.85));
+vec3 filmRGB(vec3 color) {
+    // A soft shoulder leaves the body color intact below the highlight range.
+    vec3 excess = max(vec3(0.),color-.76);
+    return displayRGB(color - excess*excess/(excess+.24));
+}
+
+vec3 eveningLight(vec3 n, float sunlight, bool cutout) {
+    vec3 bounce = mix(vec3(.072,.082,.113),vec3(.175,.234,.338),clamp(1.+n.y,0.,1.));
+    vec3 sky = mix(bounce,vec3(.423,.507,.630),max(n.y,0.));
+    float key = max(0.,.91*sunlight+.09);
+    // Thin cutouts transmit part of the backlight.
+    if (cutout) key += .36*max(0.,-sunlight);
+    return sky + vec3(1.90,1.20,.535)*key;
+}
+
+// Add a dielectric top layer over the existing color or metal, using the same
+// environment lookup as the base layer. Gloss controls both coverage and focus.
+vec3 clearcoat(vec3 base, vec3 probe, vec3 r, float edge, float gloss, bool glass) {
+    float finish = glass ? 1. : smoothstep(.24,.94,gloss);
+    float fresnel = mix(glass ? .195 : .052,.835,edge);
+    vec3 source;
+    if (u_garage) {
+        // The room probes contain the fixtures but very little of the walls.
+        // Model their broad reflected light separately from the sharp highlights.
+        float ceiling = smoothstep(-.12,.38,r.y);
+        float h = r.y-.31+.13*r.x;
+        float strip = 1./(1.+1900.*h*h);
+        source = probe*2.15 + vec3(.09,.128,.19)*ceiling;
+        source += vec3(.68,.833,1.)*strip*(.30+.70*finish);
+    } else {
+        float toward = clamp(dot(r,sunset),0.,1.);
+        float sky = smoothstep(-.08,.22,r.y);
+        vec3 tint = mix(vec3(.50,.54,.65),vec3(.19,.47,.89),sky);
+        source = mix(probe*vec3(1.08,1.,.78),tint,.24*sky);
+        // The baked probe has a midday sky. Blend in the warm horizon and
+        // resolve the small solar reflection analytically at full resolution.
+        float horizon = 1./(1.+65.*r.y*r.y);
+        source += mix(vec3(.39,.53,.69),vec3(1.7,.95,.44),toward*toward)*horizon;
+        float spread = 1.-toward;
+        float bloom = 1./(1.+128.*spread);
+        float disk = 1./(1.+3300.*spread);
+        source += vec3(1.,.701,.397)*(4.5*bloom*bloom + 52.*disk*disk*finish);
+    }
+    return mix(base,source,fresnel*finish);
+}
+
+vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
+    float facing = clamp(dot(-v,sunset),0.,1.);
+    float phase = facing*facing;
+    vec3 horizon = mix(vec3(.675,.795,.905),vec3(1.,.754,.535),phase*phase);
+    float air = max(0.,distanceToEye-14.)*(u_city ? .00056 : .00135);
+    return mix(color,horizon,(air+fog)/(1.+air));
+}
+
 uniform float u_brake;
 uniform bool u_neon;
 uniform highp mat4 u_projector;
 uniform vec4 u_neonShape, u_neonColor;
 uniform vec3 u_body;
 uniform vec3 u_front;
+uniform vec2 u_halfSize;
+
+// Soft, rounded footprint on receivers near the player. No extra shadow pass.
+float footprint(vec2 point) {
+    vec2 local = vec2(dot(point,vec2(-u_front.z,u_front.x)),dot(point,u_front.xz));
+    vec2 outside = max(abs(local)-u_halfSize+.36,vec2(0.));
+    return length(outside)-.36;
+}
 out vec4 result;
 vec3 terrain(vec2 world) {
     vec2 uv = (world-u_origin)*.001 + vec2(0.,1.);
@@ -165,6 +231,15 @@ vec4 showroom(vec3 n, vec3 v, vec3 base, float red, vec4 wet, float gloss, bool 
     }
     if (wheel) spec *= .2;
     vec3 sum = base*light*k + spec*f0 + indirect;
+    if (u_enhanced && (painted || glass)) {
+        vec3 reflectionRay = reflect(-v,n);
+        vec3 layer = glass ? base*light*.18 + spec*f0 :
+                     base*light*k + spec*f0 + indirect*metal;
+        layer += vec3(.052,.078,.12)*base*(.5+.5*n.y);
+        vec3 coat = clearcoat(layer,reflection,reflectionRay,edge,gloss,glass);
+        float opacity = glass ? ((u_mode & 16)!=0 ? .27843 : tint.a) : 1.;
+        return vec4(filmRGB(coat),opacity);
+    }
     if (painted) sum = mix(sum,vec3(dot(sum,vec3(.2126,.7152,.0722))),.06);
     vec3 lit = displayRGB(sum);
     float alpha = 1.;
@@ -222,6 +297,42 @@ void main() {
         vec4 room = showroom(n,v,diffuse,albedo.r,wet,gloss,painted);
         lit = room.rgb;
         alpha = room.a;
+    } else if (u_enhanced) {
+        vec3 light;
+        if (u_garage) {
+            // Keep the roof's sun occlusion, with cooler skylight on upward faces.
+            vec3 irradiance = mix(u_wall,n.y>0. ? u_roof : u_floorLight,abs(n.y));
+            light = 1.43*linearRGB(irradiance)*u_ambient + vec3(.077,.102,.145)*(.75+.55*n.y);
+            light += vec3(.31,.194,.104)*max(0.,dot(n,vec3(.46,.33,.823)));
+        } else {
+            light = eveningLight(n,dot(n,sunset),(u_mode & 1)!=0);
+        }
+        vec3 color = light*diffuse;
+        if ((u_mode & 6)!=0 || floorSurface) {
+            bool glass = (u_mode & 2)!=0;
+            float nv = clamp(dot(n,v),0.,1.);
+            float edge = (1.-nv)*(1.-nv);
+            edge *= edge;
+            float rough = 1.-clamp(gloss,0.,1.);
+            float lod = rough*(1.7-.7*rough)*(floorSurface ? 6. : 4.);
+            vec3 r = reflect(-v,n);
+            vec3 env = textureLod(u_environment,r,lod).rgb * ((u_garage || u_city) ? u_reflect : .84);
+            if (glass) {
+                color = vec3(.006,.015,.027) + diffuse*.055;
+                alpha = u_garage ? ((u_mode & 16)!=0 ? .27843 : tint.a) : .78;
+            } else {
+                float metal = painted ? u_finish.z : floorSurface ? wet.b : 0.;
+                color = mix(.96*color,diffuse*env,metal);
+                if (floorSurface) color += env*(.04+.51*edge)*gloss;
+            }
+            if (!floorSurface) color = clearcoat(color,env,r,edge,gloss,glass);
+        } else if (!u_garage && (u_mode & 17)==16 && !ground && n.y>.72) {
+            // Broad, weak grazing reflection on solid pavement.
+            float facing = max(0.,dot(reflect(-v,n),sunset));
+            float sheen = smoothstep(.935,1.,facing);
+            color += vec3(.111,.064,.025)*sheen*sheen;
+        }
+        lit = filmRGB(color);
     } else {
         vec3 sun = u_city ? u_cityDir : normalize(vec3(0.,.9135,-.4067));
         float direct = max(0.,dot(n,sun));
@@ -258,10 +369,20 @@ void main() {
     if ((u_mode & 8) != 0) lit += vec3(.78,.06,.02)*u_brake;
     if ((u_mode & 16) != 0) {
         vec3 offset = u_body - ray;
-        float along = dot(offset.xz,u_front.xz);
-        float across = dot(offset.xz,vec2(-u_front.z,u_front.x));
-        float shade = smoothstep(.45,1.4,max(abs(across),abs(along)*.49));
-        if (abs(offset.y)<1.2) lit *= .44+.56*shade;
+        if (u_enhanced) {
+            if (dot(offset,offset)<36. && n.y>.25) {
+                float proximity = 1.-smoothstep(1.,1.8,abs(offset.y));
+                float contact = 1.-smoothstep(-.17,.49,footprint(offset.xz));
+                float sunShadow = u_garage ? 0. :
+                    1.-smoothstep(-.12,.67,footprint(offset.xz+sunset.xz*1.07));
+                lit *= 1.-proximity*max(vec3(.68*contact),vec3(.43,.35,.25)*sunShadow);
+            }
+        } else {
+            float along = dot(offset.xz,u_front.xz);
+            float across = dot(offset.xz,vec2(-u_front.z,u_front.x));
+            float shade = smoothstep(.45,1.4,max(abs(across),abs(along)*.49));
+            if (abs(offset.y)<1.2) lit *= .44+.56*shade;
+        }
     }
     if (u_neon && (u_mode & 2)==0) {
         // Project onto opaque receivers while their world positions are available.
@@ -274,6 +395,15 @@ void main() {
             float a = smoothstep(0.,1.,(1.-min(1.,pow(d,u_neonShape.w)))*u_neonColor.a);
             lit = displayRGB(mix(linearRGB(lit),linearRGB(u_neonColor.rgb),a));
         }
+    }
+    if (u_enhanced && !u_garage) {
+        float meters = length(ray);
+        float fog = u_city ? smoothstep(u_cityRange.x,u_cityRange.y,meters) :
+                             smoothstep(76.,575.,meters);
+        vec3 low = max(vec3(0.),1.-lit);
+        lit += vec3(.013,.023,.038)*low*low;
+        result = vec4(atmosphere(lit,v,meters,fog),alpha);
+        return;
     }
     if (u_room) {
         float fog = clamp((length(ray)-u_roomFog.x)/(u_roomFog.y-u_roomFog.x),0.,1.);

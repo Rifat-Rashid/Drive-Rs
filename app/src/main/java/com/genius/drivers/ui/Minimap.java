@@ -1,0 +1,128 @@
+package com.genius.drivers.ui;
+
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.graphics.Pixmap;
+import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.SpriteBatch;
+import com.badlogic.gdx.graphics.glutils.PixmapTextureData;
+import com.badlogic.gdx.graphics.glutils.ShaderProgram;
+import com.badlogic.gdx.utils.Disposable;
+import com.genius.drivers.physics.VehicleState;
+import com.genius.drivers.progression.DriftEvent;
+import com.genius.drivers.progression.PlayerProgress;
+
+/** Single-quad moving map. Only the active route needs a dynamically generated texture. */
+final class Minimap implements Disposable {
+    private final MinimapProjection view=new MinimapProjection();
+    private Texture roads, route;
+    private ShaderProgram shader;
+    private DriftEvent course;
+    private Pixmap path;
+    private float left, top;
+    private static final float STEP=2; // metres per route texel
+
+    private void load() {
+        shader=new ShaderProgram(Gdx.files.internal("shaders/type.vert"),
+                Gdx.files.internal("shaders/minimap.frag"));
+        if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
+        // Single-channel PNG. libGDX maps grayscale bytes to GL_ALPHA.
+        roads=new Texture(Gdx.files.internal("local/map/roads.png"),false);
+        roads.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
+    }
+
+    private void setCourse(DriftEvent next) {
+        if (course==next) return;
+        if (route!=null) {
+            route.dispose();
+            path.dispose();
+            route=null;
+            path=null;
+        }
+        course=next;
+        if (next==null) return;
+
+        // Stamp the whole polyline once on entry. The disc clips it even at sharp turns.
+        int start=next.startIndex(), end=next.finishIndex();
+        left=next.startX();
+        top=next.startZ();
+        float right=left,bottom=top;
+        for (int i=start+1;i<=end;i++) {
+            left=Math.min(left,next.x(i));
+            right=Math.max(right,next.x(i));
+            bottom=Math.min(bottom,next.z(i));
+            top=Math.max(top,next.z(i));
+        }
+        left-=20;
+        top+=20;
+        path=new Pixmap((int)Math.ceil((right+20-left)/STEP),
+                (int)Math.ceil((top+20-bottom)/STEP),Pixmap.Format.Alpha);
+        path.setColor(1,1,1,1);
+        for (int i=start;i<end;i++) {
+            float x=(next.x(i)-left)/STEP,z=(top-next.z(i))/STEP;
+            float dx=(next.x(i+1)-next.x(i))/STEP,dz=(next.z(i)-next.z(i+1))/STEP;
+            int count=Math.max(1,(int)Math.ceil(Math.sqrt(dx*dx+dz*dz)));
+            for (int j=0;j<=count;j++)
+                path.fillCircle((int)(x+dx*j/count),(int)(z+dz*j/count),5);
+        }
+        // Retain the small mask so a GL context recreation can re-upload it.
+        route=new Texture(new PixmapTextureData(path,null,false,false,true));
+        route.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
+    }
+
+    private void marker(VehicleState state,PlayerProgress player) {
+        float dx=0,dz=0,kind=0;
+        if (course!=null) {
+            dx=course.finishX()-state.x;
+            dz=course.finishZ()-state.z;
+            kind=3;
+        } else {
+            float nearest=view.range*view.range;
+            for (int i=0;i<player.eventCount();i++) {
+                DriftEvent item=player.event(i);
+                float x=item.mapX()-state.x, z=item.mapZ()-state.z;
+                float distance=x*x+z*z;
+                if (distance<nearest && item.mapAvailable()) {
+                    nearest=distance;
+                    dx=x;
+                    dz=z;
+                    kind=item.timed()?1:2;
+                }
+            }
+        }
+        shader.setUniformf("u_marker",view.right(dx,dz),view.ahead(dx,dz),kind);
+    }
+
+    void draw(SpriteBatch batch,VehicleState state,PlayerProgress player,float width) {
+        view.update(width,state);
+        if (view.scale<=0) return;
+        if (roads==null) load();
+        setCourse(player.event().active()?player.event():null);
+        if (route!=null) {
+            route.bind(1);
+            Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
+        }
+        batch.setShader(shader);
+        batch.begin();
+        shader.setUniformf("u_half",MinimapProjection.EXTENT,MinimapProjection.RADIUS);
+        shader.setUniformf("u_heading",view.east,view.north);
+        shader.setUniformf("u_roads",MinimapProjection.u(state.x),MinimapProjection.v(state.z),
+                view.range/MinimapProjection.WIDTH,-view.range/MinimapProjection.HEIGHT);
+        shader.setUniformi("u_route",route==null?0:1);
+        if (route!=null) {
+            float w=path.getWidth()*STEP,h=path.getHeight()*STEP;
+            shader.setUniformf("u_track",(state.x-left)/w,(top-state.z)/h,view.range/w,-view.range/h);
+        } else shader.setUniformf("u_track",0,0,0,0);
+        marker(state,player);
+        float side=MinimapProjection.EXTENT*view.scale;
+        batch.draw(roads,view.x-side,view.y-side,2*side,2*side);
+        batch.end();
+        batch.setShader(null);
+    }
+
+    @Override public void dispose() {
+        setCourse(null);
+        if (roads!=null) roads.dispose();
+        if (shader!=null) shader.dispose();
+    }
+}
