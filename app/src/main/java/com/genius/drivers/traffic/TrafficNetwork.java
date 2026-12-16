@@ -82,10 +82,11 @@ final class TrafficNetwork {
     final Random random;
     final Point[] points;
     final Lane[] lanes;
-    private final Point[] spawn, candidates;
+    private final Point[] spawn, denseSpawn, candidates;
+    private final int checks;
     private final float minimum2, visible2;
     final float outer2, reach2;
-    private int cursor, count, available;
+    private int cursor, count, denseCount, available;
 
     TrafficNetwork(byte[] bytes, JsonValue settings, Random random) {
         this.random = random;
@@ -134,8 +135,17 @@ final class TrafficNetwork {
             }
         }
         spawn = new Point[points.length];
-        candidates = new Point[settings.getInt("maxChecksPerFrame")];
-        for (Point p : points) if (random.nextInt(3) == 1 && p.next != null) spawn[count++] = p;
+        denseSpawn = new Point[points.length];
+        checks = settings.getInt("maxChecksPerFrame");
+        candidates = new Point[Math.multiplyExact(checks,2)];
+        // Use the same single random draw per waypoint in either graphics mode.
+        // Every original candidate remains available in the denser population.
+        for (Point p : points) {
+            int pick = random.nextInt(3);
+            if (p.next == null) continue;
+            if (pick == 1) spawn[count++] = p;
+            if (pick != 0) denseSpawn[denseCount++] = p;
+        }
     }
 
     private static float square(float f) { return f*f; }
@@ -151,10 +161,17 @@ final class TrafficNetwork {
     }
 
     void scan(VehicleState player, PerspectiveCamera camera) {
+        scan(player,camera,false);
+    }
+
+    void scan(VehicleState player, PerspectiveCamera camera, boolean enhanced) {
         available = 0;
-        for (int i = 0; i < Math.min(count, candidates.length); ++i) {
-            if (cursor >= count) cursor = 0;
-            Point p = spawn[cursor++];
+        Point[] source = enhanced ? denseSpawn : spawn;
+        int size = enhanced ? denseCount : count;
+        int end = Math.min(size,enhanced ? checks*2 : checks);
+        for (int i = 0; i < end; ++i) {
+            if (cursor >= size) cursor = 0;
+            Point p = source[cursor++];
             if (p.cooling > 0 && --p.cooling > 0) continue;
             float d2 = p.distance2(player);
             if (d2 >= outer2 || d2 <= minimum2) continue;

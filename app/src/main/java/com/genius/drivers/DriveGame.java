@@ -455,6 +455,7 @@ final class DriveGame extends ApplicationAdapter {
             return;
         }
         renderer.enhanced=options.enhancedGraphics();
+        if (trafficEnabled) traffic.setEnhanced(renderer.enhanced,scene.state());
         boolean interior=options.cockpit() && !flat && !choosing && !atHome && !resultReady()
                 && !progress.lowFuel() && !map.visible() && (city==null || city.driving())
                 && (circuit==null || circuit.racing());
@@ -748,7 +749,7 @@ final class DriveGame extends ApplicationAdapter {
         if (!Float.isFinite(state.x+state.y+state.z)) throw new IllegalStateException("Nonfinite pose at step "+step);
         ++step;
         if (log!=null && step%200==0) {
-            StringBuilder report=new StringBuilder("vehicles="+traffic.activeCount());
+            StringBuilder report=new StringBuilder("vehicles="+traffic.activeCount()+" limit="+traffic.limit());
             for (TrafficSystem.Car actor:traffic.cars) if (actor.active)
                 report.append(" ").append(actor.model).append('@').append(actor.state.x)
                         .append(',').append(actor.state.y).append(',').append(actor.state.z);
