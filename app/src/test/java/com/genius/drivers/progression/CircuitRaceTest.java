@@ -8,7 +8,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.*;
 
-/** Synthetic closed route, with no dependency on the private circuit files. */
+/** Synthetic routes with no dependency on private course files. */
 public final class CircuitRaceTest {
     private static final String RACE = "{schemaVersion:1,name:Test,level:1,"
             + "startPoint:0,finPoint:95,numLaps:2,numOpponents:23,xpReward:400,"
@@ -284,5 +284,160 @@ public final class CircuitRaceTest {
             assertEquals(credits[i]+200, run.race.credits(2));
             assertEquals(xp[i], run.race.xp());
         }
+    }
+
+    private static CircuitRace sprint(int start, int finish, int count, int difficulty, JsonValue poses) {
+        String settings = RACE.replace("level:1", "isTrack:false,raceIndex:3,sourceId:42,raceDifficulty:"+difficulty)
+                .replace("startPoint:0,finPoint:95,numLaps:2,numOpponents:23,xpReward:400",
+                        "startPoint:"+start+",finPoint:"+finish+",numLaps:1,numOpponents:5,xpReward:300")
+                .replace("performanceClass:2", "performanceClass:5")
+                .replace("raceRewardMultiplier:1.5", "raceRewardMultiplier:1")
+                .replace("cpuSpacingOverride:16,cpuSpacing:20", "cpuSpacingOverride:0,cpuSpacing:7.5")
+                .replace("maxMPHAdjustment2:-10", "maxMPHAdjustment2:0,speedCount:11");
+        JsonValue route = new JsonValue(JsonValue.ValueType.array);
+        for (int i=0; i<count; i++) {
+            JsonValue row = new JsonValue(JsonValue.ValueType.array);
+            for (int value : new int[]{Math.max(0,i-finish)*16,0,Math.min(i,finish)*16,100+i})
+                row.addChild(new JsonValue(value));
+            route.addChild(row);
+        }
+        return new CircuitRace(new JsonReader().parse(settings), route, poses);
+    }
+
+    private static VehicleState[] startSprint(CircuitRace race) {
+        VehicleState[] field = new VehicleState[race.fieldSize()];
+        float[] grid = new float[4];
+        for (int i=0; i<field.length; i++) {
+            race.grid(i, .5f, grid);
+            VehicleState state = field[i] = new VehicleState(4);
+            state.x = grid[0];
+            state.y = grid[1] + .5f;
+            state.z = grid[2];
+        }
+        race.begin();
+        return field;
+    }
+
+    @Test public void openCourseKeepsItsPhysicalGoalAndFullRawArraySeparate() {
+        CircuitRace sprint = sprint(3,27,31,0,null);
+        assertTrue(sprint.world);
+        assertEquals(0,sprint.levelRequired());
+        assertEquals(42,sprint.sourceId());
+        assertEquals(384,sprint.lengthMetres(),0);
+        assertEquals(3,sprint.markerCount());
+        sprint.markerPose(2,true,pose);
+        assertEquals(26*16,pose[2],0);
+        sprint.sample(-10,0,pose);
+        assertEquals(48,pose[2],0);
+        assertEquals(110,sprint.sample(800,0,pose),0);
+        assertEquals(27*16,pose[2],0);
+        assertEquals(28,sprint.next(27));
+        assertEquals(-1,sprint.next(30));
+        sprint.goalPose(pose);
+        assertEquals(-.5f,pose[1],0);
+        assertEquals(16/Math.hypot(16,.5),pose[3],.00001);
+        assertTrue(pose[4]>0);
+        assertEquals(0,pose[5],0);
+        assertEquals(45.75f,sprint.gridDistance(5),0);
+        assertEquals(94,sprint.targetMph(0),0);
+        assertEquals(109,sprint(3,27,31,2,null).targetMph(0),0);
+    }
+
+    @Test public void matchingSplinePosesSelectEveryGridAndBothSidesOfSmoke() {
+        String row = "[1,2,3,4]";
+        JsonValue poses = new JsonReader().parse("{raceIndex:3,sourceId:42,grid:[" + row + ","
+                + row+","+row+","+row+","+row+",[8,9,10,11]],markerPairs:[["+row+","+row+"],"
+                + "[[5,6,7,8],[9,10,11,12]],["+row+","+row+"]]}");
+        CircuitRace sprint = sprint(3,27,31,1,poses);
+        float[] p = new float[4];
+        sprint.grid(5,0,p);
+        assertArrayEquals(new float[]{8,9,10,11},p,0);
+        assertEquals(4,sprint.initialOffset(5),0);
+        sprint.markerPose(1,false,p);
+        assertArrayEquals(new float[]{5,6,7,8},p,0);
+        sprint.markerPose(1,true,p);
+        assertArrayEquals(new float[]{9,10,11,12},p,0);
+        poses.get("sourceId").set(43,null);
+        assertThrows(IllegalArgumentException.class,()->sprint(3,27,31,1,poses));
+    }
+
+    @Test public void openFinishRequiresTheCheckpointAndRestartsClearTheAttempt() {
+        CircuitRace sprint = sprint(0,17,24,1,null);
+        VehicleState[] field = startSprint(sprint);
+        field[0].z = 17*16;
+        sprint.step(.01f,field);
+        assertFalse(sprint.finished());
+        assertEquals(0,sprint.xp());
+        assertTrue(sprint.recover(0,pose));
+        assertEquals(8*16,pose[2],0);
+        for (int i=8; i<=17; i++) {
+            field[0].z = i*16;
+            sprint.step(.01f,field);
+        }
+        assertTrue(sprint.finished());
+        assertEquals(1,sprint.position());
+        assertEquals(100,sprint.progressPercent());
+        assertEquals(1200,sprint.credits(0));
+        assertEquals(300,sprint.xp());
+        float time = sprint.elapsed();
+        sprint.step(.2f,field);
+        assertEquals(time,sprint.elapsed(),0);
+        assertEquals(0,sprint.attempt());
+        sprint.reset();
+        assertEquals(1,sprint.attempt());
+        assertEquals(0,sprint.elapsed(),0);
+        assertEquals(0,sprint.progressPercent());
+        assertEquals(0,sprint.credits(2));
+        assertEquals(6,sprint.position());
+        assertTrue(sprint.introPose(pose));
+    }
+
+    @Test public void terminalRankHasNoFractionAndRecoveryUsesIncomingHeading() {
+        CircuitRace sprint=sprint(3,27,28,1,null);
+        VehicleState[] field=startSprint(sprint);
+        field[0].x=22;
+        for (int i=3;i<=27;i++) {
+            field[0].z=i*16;
+            sprint.step(.01f,field);
+        }
+        assertFalse(sprint.finished());
+        assertEquals(27,sprint.waypoint(0));
+        assertEquals(0,sprint.segmentAlpha(0),0);
+        assertEquals(384,sprint.distance(0),0);
+        field[0].y=-25;
+        sprint.step(.01f,field);
+        assertTrue(sprint.recover(0,pose));
+        assertEquals(0,pose[3],0);
+        assertEquals(432,pose[2],0);
+    }
+
+    @Test public void worldWrongWayWarnsThenRecoversAndForwardTravelCancels() {
+        CircuitRace sprint=sprint(3,27,28,1,null);
+        VehicleState[] field=startSprint(sprint);
+        field[0].vz=-4;
+        sprint.step(5,field);
+        assertEquals(3,sprint.recoverySeconds(),0);
+        field[0].vz=4;
+        sprint.step(.1f,field);
+        assertEquals(0,sprint.recoverySeconds(),0);
+        field[0].vz=-4;
+        sprint.step(1.1f,field);
+        sprint.step(3.1f,field);
+        assertTrue(sprint.recover(0,pose));
+        assertEquals(48,pose[2],0);
+        assertEquals(0,sprint.recoverySeconds(),0);
+    }
+
+    @Test public void lateGridOpponentAlreadyInsideMiddleCanLeaveAtItsUpperEdge() {
+        CircuitRace sprint = sprint(13,23,24,1,null);
+        VehicleState[] field = startSprint(sprint);
+        // One tick normally elapses between target selection and initial movement.
+        sprint.startOpponent(5,15);
+        for (int i=15; i<=23; i++) {
+            field[5].z=i*16;
+            sprint.step(.01f,field);
+        }
+        assertTrue(sprint.finished(5));
+        assertFalse(sprint.finished());
     }
 }

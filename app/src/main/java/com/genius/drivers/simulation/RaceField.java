@@ -18,7 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Random;
 
-/** The circuit opponents share the player's physics scene. The caller alone steps and closes it. */
+/** All opponents share the player's physics scene. The caller alone steps and closes it. */
 public final class RaceField implements Disposable {
     private static final float RAY_START = 12f, RAY_LENGTH = 32f;
 
@@ -34,10 +34,11 @@ public final class RaceField implements Disposable {
         private final HandlingConfig.Controller controls;
         private final float width, height, length;
 
-        private Actor(CircuitRace race, int slot, VehiclePhysics scene, JsonValue vehicle, Random random) {
+        private Actor(CircuitRace race, int slot, VehiclePhysics scene, JsonValue vehicle, Random random,
+                      RaceOpponent.Exit exit) {
             this.slot = slot;
             this.vehicle = vehicle;
-            ai = new RaceOpponent(race, slot, vehicle.getString("id"), random);
+            ai = new RaceOpponent(race, slot, vehicle.getString("id"), random, exit);
             JsonValue size = vehicle.require("size");
             width = size.getFloat(0);
             height = size.getFloat(1);
@@ -103,7 +104,8 @@ public final class RaceField implements Disposable {
     private final CircuitRace race;
     private final VehiclePhysics scene;
     private final VehicleState[] states;
-    private final int playerClass;
+    private final int playerClass, gridLayerMask;
+    private final RaceOpponent.Exit exit;
     private final float roadGrip, dirtGrip;
     private final Random random;
     private final float[] pose = new float[4], ray = new float[6];
@@ -117,7 +119,21 @@ public final class RaceField implements Disposable {
 
     /** Supply a shared draw sequence to replay the same grid and lateral choices. */
     public RaceField(CircuitRace race, VehiclePhysics scene, int playerClass, Random random) {
+        this(race, scene, playerClass, random, null);
+    }
+
+    /** For a world event pass the same course row used to construct the race. */
+    public RaceField(CircuitRace race, VehiclePhysics scene, int playerClass, Random random, JsonValue course) {
         if (playerClass < 0 || playerClass > 5) throw new IllegalArgumentException("Player class");
+        if (course == null && race.world)
+            throw new IllegalArgumentException("Missing world race data");
+        if (course != null && (!race.name().equals(course.getString("name")) || !race.world
+                || race.sourceId() != course.getInt("sourceId", 0)
+                || race.fieldSize() != course.getInt("numOpponents") + 1))
+            throw new IllegalArgumentException("World race mismatch");
+        gridLayerMask = course == null ? 0 : course.getInt("gridLayerMask");
+        if (course != null && gridLayerMask == 0) throw new IllegalArgumentException("Empty race ground mask");
+        exit = course == null ? null : new RaceOpponent.Exit(course);
         this.random = java.util.Objects.requireNonNull(random);
         this.race = race;
         this.scene = scene;
@@ -129,7 +145,7 @@ public final class RaceField implements Disposable {
         for (JsonValue car : racers) {
             if (car.getInt("schemaVersion") != 1 || car.getInt("controlSystem") != 2
                     || models.put(car.getString("id"), car) != null)
-                throw new IllegalArgumentException("Invalid circuit vehicle");
+                throw new IllegalArgumentException("Invalid race vehicle");
         }
         JsonValue surfaces = reader.parse(Gdx.files.internal("local/surfaces.json")).require("rows");
         roadGrip = surfaces.get(0).getFloat("grip");
@@ -142,7 +158,7 @@ public final class RaceField implements Disposable {
         for (int i = 0; i < cars.size(); i++) cars.get(i).driver.setMode(mode);
     }
 
-    /** Call once after loading the pavement. Returns player X, pavement Y, Z, yaw in spawn.
+    /** Call once after loading grid collision. Returns player X, surface Y, Z, yaw in spawn.
      * The owner remains responsible for positioning the player with its own clearance. */
     public void place(float[] spawn) {
         if (closed || !cars.isEmpty()) throw new IllegalStateException("Field already placed or disposed");
@@ -152,9 +168,9 @@ public final class RaceField implements Disposable {
             for (int slot = 1; slot < states.length; ++slot) {
                 String name = race.opponent(slot, playerClass, random.nextFloat());
                 JsonValue car = models.get(name);
-                if (car == null) throw new IllegalArgumentException("Missing circuit vehicle " + name);
+                if (car == null) throw new IllegalArgumentException("Missing race vehicle " + name);
                 grid(slot, pose);
-                Actor actor = new Actor(race, slot, scene, car, random);
+                Actor actor = new Actor(race, slot, scene, car, random, exit);
                 cars.add(actor);
                 actor.place(pose, mode);
                 states[slot] = actor.state;
@@ -165,18 +181,46 @@ public final class RaceField implements Disposable {
         }
     }
 
+    /** Once the grid is loaded again, replay with the same actors and mode.
+     * As for place(), the owner positions the player using the returned ground height. */
+    public void restart(float[] spawn) {
+        if (closed || cars.isEmpty()) throw new IllegalStateException("No race field");
+        if (spawn.length < 4) throw new IllegalArgumentException("Player pose");
+        race.reset();
+        started = false;
+        grid(0, spawn);
+        for (Actor car : cars) {
+            grid(car.slot, pose);
+            car.ai.restart();
+            car.command.reset(car.config);
+            car.driver.reset();
+            car.controls.extraBrakePower = car.ai.extraBrakePower();
+            car.place(pose, mode);
+        }
+    }
+
     private void grid(int slot, float[] out) {
         race.grid(slot, random.nextFloat(), out);
         float from = out[1] + RAY_START + (slot == 0 ? 1 : 0);
-        float y = scene.roadHeight(out[0], from, out[2]);
-        if (!Float.isFinite(y) || from - y > RAY_LENGTH)
-            throw new IllegalStateException("Missing pavement at circuit slot " + slot);
-        out[1] = y;
+        if (exit == null) {
+            float y = scene.roadHeight(out[0], from, out[2]);
+            if (!Float.isFinite(y) || from - y > RAY_LENGTH)
+                throw new IllegalStateException("Missing pavement at circuit slot " + slot);
+            out[1] = y;
+            return;
+        }
+        // Dirt grids can have terrain as their only support. Use the closest
+        // surface selected by the course, including when layers overlap.
+        float gap = scene.linecastDistance(out[0], from, out[2], out[0], from - RAY_LENGTH, out[2],
+                gridLayerMask);
+        if (!Float.isFinite(gap))
+            throw new IllegalStateException("Missing ground at " + race.name() + " slot " + slot);
+        out[1] = from - gap;
     }
 
     /** Call immediately before the owner scene's single fixed step, including the countdown. */
     public void step() {
-        if (cars.isEmpty()) throw new IllegalStateException("No circuit field");
+        if (cars.isEmpty()) throw new IllegalStateException("No race field");
         if (!started && race.active()) {
             started = true;
             for (int i = 0; i < cars.size(); i++) cars.get(i).begin();
@@ -189,7 +233,7 @@ public final class RaceField implements Disposable {
 
     /** Consume the entire scene's refreshed snapshots once. Player recovery stays with the caller. */
     public void afterStep() {
-        if (cars.isEmpty()) throw new IllegalStateException("No circuit field");
+        if (cars.isEmpty()) throw new IllegalStateException("No race field");
         race.step(VehiclePhysics.STEP, states);
         for (int i = 0; i < cars.size(); i++) {
             Actor car = cars.get(i);

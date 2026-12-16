@@ -2,6 +2,7 @@ package com.genius.drivers.progression;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Preferences;
+import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.physics.VehicleState;
@@ -52,11 +53,15 @@ public final class PlayerProgress {
     private final float noticeDuration, tankSeconds;
     private final int refuelCost, dailyTickets;
     private final DriftEvent[] courses;
+    private final WorldProgress world;
+    private final PickupEvent[] pickups;
     private DriftEvent event;
+    private PickupEvent pickup;
     private CircuitRace circuit;
     private CityEvent city;
     private String cityCar;
     private int credits, gold, xp, level, tickets;
+    private int raceUnlocks, driftUnlocks;
     private float x, y, z;
     private float totalMiles, driveMiles, bestDrift, noticeSeconds;
     private float tankSize, mpg, gallons, fuelSeconds;
@@ -67,7 +72,22 @@ public final class PlayerProgress {
     /** Pass null for transient measurement runs. */
     public PlayerProgress(Preferences preferences) {
         this(preferences, new JsonReader().parse(Gdx.files.internal("local/progression/rules.json")),
-                Gdx.files.internal("local/dealer/cars.json").exists());
+                Gdx.files.internal("local/dealer/cars.json").exists(), System::currentTimeMillis,
+                openWorld("world"), openWorld("poses"), openWorld("activities"));
+        JsonValue gates = openWorld("gates");
+        if (gates != null) {
+            for (JsonValue row : WorldProgress.rows(gates, "events")) {
+                if (!row.has("grid")) continue;
+                for (DriftEvent solo : courses) {
+                    if (solo.sourceId() == row.getInt("sourceId")) solo.setGrid(row.require("grid").asFloatArray());
+                }
+            }
+        }
+    }
+
+    private static JsonValue openWorld(String asset) {
+        FileHandle file = Gdx.files.internal("local/open/" + asset + ".json");
+        return file.exists() ? new JsonReader().parse(file) : null;
     }
 
     PlayerProgress(Preferences preferences, JsonValue data) {
@@ -79,6 +99,11 @@ public final class PlayerProgress {
     }
 
     PlayerProgress(Preferences preferences, JsonValue data, boolean dealerAvailable, LongSupplier clock) {
+        this(preferences, data, dealerAvailable, clock, null, null, null);
+    }
+
+    PlayerProgress(Preferences preferences, JsonValue data, boolean dealerAvailable, LongSupplier clock,
+                   JsonValue races, JsonValue poses, JsonValue activities) {
         if (data.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Progress data version");
         this.preferences = preferences;
         this.clock = clock;
@@ -104,20 +129,39 @@ public final class PlayerProgress {
             gold = preferences.getInteger("gold", gold);
             tickets = preferences.getInteger("tickets", tickets);
             ticketResetHour = preferences.getFloat("tickets.resetHour", 0);
+            raceUnlocks = preferences.getInteger("tickets.raceUnlocks", 0);
+            driftUnlocks = preferences.getInteger("tickets.driftUnlocks", 0);
             xp = preferences.getInteger("xp", 0);
             totalMiles = preferences.getFloat("miles", 0);
             bestDrift = preferences.getFloat("bestDrift", 0);
         }
         level = levelFor(xp, thresholds);
-        JsonValue drifts = data.get("driftEvents"), tours = data.get("timedEvents");
-        courses = new DriftEvent[(drifts == null ? 0 : drifts.size) + (tours == null ? 0 : tours.size)];
         int index = 0;
-        if (drifts != null) for (JsonValue item : drifts) {
-            courses[index++] = new DriftEvent(this, item, preferences, false);
+        if (activities != null) {
+            JsonValue rows = WorldProgress.rows(activities, "events");
+            courses = new DriftEvent[rows.size];
+            for (JsonValue item : rows) {
+                int type = item.getInt("eventType");
+                if ((type != 1 && type != 4) || item.getInt("sourceId") <= 0
+                        || !item.getBoolean("isActive") || item.getInt("rewardType") != (type == 4 ? 3 : 0)
+                        || item.getInt("tickets") != (type == 4 ? 0 : 1)
+                        || (type == 4 && !item.getBoolean("allClassesUnlocked"))) {
+                    throw new IllegalArgumentException("Unsupported solo course");
+                }
+                courses[index++] = new DriftEvent(this, item, preferences, type == 4);
+            }
+        } else {
+            JsonValue drifts = data.get("driftEvents"), tours = data.get("timedEvents");
+            courses = new DriftEvent[(drifts == null ? 0 : drifts.size) + (tours == null ? 0 : tours.size)];
+            if (drifts != null) for (JsonValue item : drifts) {
+                courses[index++] = new DriftEvent(this, item, preferences, false);
+            }
+            if (tours != null) for (JsonValue item : tours) {
+                courses[index++] = new DriftEvent(this, item, preferences, true);
+            }
         }
-        if (tours != null) for (JsonValue item : tours) {
-            courses[index++] = new DriftEvent(this, item, preferences, true);
-        }
+        world = new WorldProgress(this, preferences, races, poses, courses);
+        pickups = PickupEvent.load(this, activities, preferences);
         event = courses.length == 0 ? null : courses[0];
         refreshTickets();
     }
@@ -128,9 +172,19 @@ public final class PlayerProgress {
         float hour = (float)(clock.getAsLong() / 1000L) / 3600f;
         if (hour < ticketResetHour) return;
         // A profile created before the reset clock was added keeps its existing balance.
-        if (ticketResetHour > 0) tickets = dailyTickets;
+        if (ticketResetHour > 0) {
+            tickets = dailyTickets;
+            raceUnlocks = driftUnlocks = 0;
+        }
         ticketResetHour = hour + 24f;
-        preferences.putFloat("tickets.resetHour", ticketResetHour).putInteger("tickets", tickets).flush();
+        preferences.putFloat("tickets.resetHour", ticketResetHour).putInteger("tickets", tickets)
+                .putInteger("tickets.raceUnlocks", raceUnlocks)
+                .putInteger("tickets.driftUnlocks", driftUnlocks).flush();
+    }
+
+    void countUnlock(boolean drift) {
+        if (drift) ++driftUnlocks;
+        else ++raceUnlocks;
     }
 
     float epochSeconds() { return (float)(clock.getAsLong() / 1000.0); }
@@ -160,7 +214,7 @@ public final class PlayerProgress {
     public void step(VehicleState state, SuperDriftController driver) {
         if (!driving) return;
         travel(state);
-        if (city==null && event != null) event.step(state, driver.driftIncrement(), SuperDriftController.FIXED_SECONDS);
+        if (!inRace() && event != null) event.step(state, driver.driftIncrement(), SuperDriftController.FIXED_SECONDS);
         if (drifting && !driver.drifting()) {
             finishDrift(driver.lastDriftScore(), driver.mph());
         }
@@ -199,9 +253,10 @@ public final class PlayerProgress {
 
     public void save() {
         if (preferences == null) return;
-        for (DriftEvent course : courses) course.save(preferences);
         preferences.putFloat("miles", totalMiles).putFloat("bestDrift", bestDrift)
                 .putInteger("credits", credits).putInteger("gold", gold)
+                .putInteger("tickets.raceUnlocks", raceUnlocks)
+                .putInteger("tickets.driftUnlocks", driftUnlocks)
                 .putInteger("tickets", tickets).putInteger("xp", xp).flush();
     }
 
@@ -288,20 +343,36 @@ public final class PlayerProgress {
 
     void completeEvent(DriftEvent completed) {
         refreshTickets();
-        if (event == null || event != completed || !event.finished() || tickets < event.ticketCost()) {
+        if (event == null || event != completed || inRace() || !event.finished()
+                || tickets < event.ticketCost() || !event.settle()) {
             throw new IllegalStateException("Invalid finish");
         }
         credits += event.creditsWon();
         xp += event.xpWon();
         level = levelFor(xp, thresholds);
         tickets -= event.ticketCost();
+        if (preferences != null) event.save(preferences);
         save();
+    }
+
+    public WorldProgress world() { return world; }
+
+    private boolean busy() {
+        return inRace() || (event != null && (event.active() || event.finished()));
+    }
+
+    /** A fresh world start needs a ticket. Only the result panel can retry the same field. */
+    public boolean enterWorldRace(CircuitRace race, int index, String car, int carClass, boolean retry) {
+        if (busy() || !world.enter(race, index, car, carClass, retry)) return false;
+        circuit = race;
+        return true;
     }
 
     public boolean enterRace(CircuitRace race) {
         refreshTickets();
-        if (race==null || inRace() || race.active() || race.finished() ||
+        if (race==null || race.world || busy() || race.active() || race.finished() ||
                 level<race.levelRequired() || (tickets<=0 && gold<=0)) return false;
+        world.leave();
         circuit=race;
         return true;
     }
@@ -309,11 +380,12 @@ public final class PlayerProgress {
     /** Only this attempt may use the assigned loaner. The garage and saved selection are untouched. */
     public boolean enterCity(CityEvent course,String selected) {
         refreshTickets();
-        if (course==null || inRace() || course.active() || course.finished()
+        if (course==null || busy() || course.active() || course.finished()
                 || !owns(selected) || level<course.levelRequired()) return false;
         if (tickets<course.tickets() && (course.goldFallback()<=0 || gold<course.goldFallback())) return false;
         String id=course.stunt() ? course.carOverride() : selected;
         if (!cars.containsKey(id)) return false;
+        world.leave();
         cityCar=id;
         city=course;
         return true;
@@ -358,16 +430,46 @@ public final class PlayerProgress {
         return true;
     }
 
-    public boolean inRace() { return circuit!=null || city!=null; }
+    public PickupEvent[] pickups() { return pickups; }
 
-    public void leaveRace() { circuit=null; }
+    boolean enterPickup(PickupEvent run, String selected) {
+        if (run == null || busy() || !owns(selected) || run.active() || run.finished()) return false;
+        for (PickupEvent event : pickups) {
+            if (event != run) continue;
+            world.leave();
+            pickup = run;
+            return true;
+        }
+        return false;
+    }
+
+    void leavePickup() { pickup = null; }
+
+    boolean finishPickup(PickupEvent run) {
+        if (run == null || run != pickup || !run.finished()) return false;
+        xp += run.xpWon();
+        credits += run.creditsWon();
+        level = levelFor(xp, thresholds);
+        if (preferences != null) run.save(preferences);
+        leavePickup();
+        save();
+        return true;
+    }
+
+    public boolean inRace() { return circuit!=null || city!=null || pickup!=null; }
+
+    public void leaveRace() {
+        circuit = null;
+        world.leave();
+    }
 
     public boolean finishRace(CircuitRace race,int mode) {
         if (race==null || circuit!=race || !race.finished() || mode<0 || mode>2) return false;
         refreshTickets();
+        if (tickets <= 0 && gold <= 0) return false;
+        if (race.world && !world.finish(race, preferences)) return false;
         if (tickets>0) --tickets;
-        else if (gold>0) --gold;
-        else throw new IllegalStateException("Missing circuit entry");
+        else --gold;
         credits+=race.credits(mode);
         xp+=race.xp();
         level=levelFor(xp,thresholds);
@@ -380,8 +482,18 @@ public final class PlayerProgress {
     public int eventCount() { return courses.length; }
     public DriftEvent event(int index) { return courses[index]; }
 
+    public boolean eventUnlocked(int index) {
+        return index >= 0 && index < courses.length && courses[index].gate.unlocked();
+    }
+
+    public boolean eventEligible(int index, int carClass) {
+        if (!eventUnlocked(index) || carClass < 0 || carClass > 5) return false;
+        DriftEvent course = courses[index];
+        return course.mapAvailable() && course.eligibleCar() && tickets() >= course.ticketCost();
+    }
+
     public boolean selectEvent(int index) {
-        if (index < 0 || index >= courses.length || event.active() || event.finished()) return false;
+        if (!eventUnlocked(index) || busy()) return false;
         event = courses[index];
         return true;
     }

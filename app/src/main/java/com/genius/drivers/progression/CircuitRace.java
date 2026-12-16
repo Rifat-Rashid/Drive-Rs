@@ -6,7 +6,7 @@ import com.genius.drivers.physics.VehicleState;
 import java.util.Arrays;
 
 /**
- * Closed, forward multi-lap races. Slot zero is the player. The remaining
+ * Forward circuits and point-to-point races. Slot zero is the player. The remaining
  * slots stay in spawn order even when their race positions change.
  * Positions use Unity world coordinates and headings in degrees.
  */
@@ -20,16 +20,19 @@ public final class CircuitRace {
     private static final class Racer {
         int index, lap = 1, recovery = -1, place;
         float cachedDistance, segmentAlpha, gridOffset, rank, metres, stalled, outside, reversing, warning;
+        float modelTargetMph, cornerFloorMph;
         boolean checkpoint, inGoal, finished;
     }
 
+    public final boolean world;
     private final String name;
-    private final int level, start, finish, laps, raceClass, secondaryClass, baseXp;
+    private final int sourceId, level, start, finish, laps, raceClass, secondaryClass, baseXp, speedCount;
     private final float spacing, lateral, adjustment, rubberBand, multiplier, maxDistance;
+    private final float cornerAngleMultiplier, cornerSpeedAdjustment;
     private final float length, flyDistance, flySpeed, flyHeight, flySeconds;
     private final float raceDistance, checkpointOffset;
     private final int divisions;
-    private final float[][] path;
+    private final float[][] path, gridPoses, markerPoses;
     private final float[] arc, goalCenter, goalSize;
     private final float forwardX, forwardY, forwardZ, rightX, rightZ;
     private final String[][] classes;
@@ -37,15 +40,25 @@ public final class CircuitRace {
     final float waypointRadius, angleBrakeThreshold;
     private final Racer[] field;
     private double elapsed, intro;
+    private int attempt = -1;
     private boolean started;
 
     public CircuitRace(JsonValue race, JsonValue route) {
+        this(race, route, null);
+    }
+
+    /** Supply the matching spline poses for a precomputed world grid and smoke sites. */
+    public CircuitRace(JsonValue race, JsonValue route, JsonValue poses) {
         if (race.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Race data version");
         name = race.getString("name");
-        level = race.getInt("level");
+        sourceId = race.getInt("sourceId", 0);
         start = race.getInt("startPoint");
         finish = race.getInt("finPoint");
         laps = race.getInt("numLaps");
+        // A single-lap world route can also cross a track.
+        world = laps == 1 && (race.has("raceDistance") || !race.getBoolean("isTrack", true));
+        level = world ? 0 : race.getInt("level");
+        speedCount = Math.min(route.size, race.getInt("speedCount", route.size));
         raceClass = race.getInt("performanceClass");
         secondaryClass = race.getInt("secondaryPerformanceClass");
         baseXp = race.getInt("xpReward");
@@ -55,8 +68,30 @@ public final class CircuitRace {
         lateral = race.getFloat("cpuLateralOffset");
         maxDistance = race.getFloat("maxSplineDist");
         rubberBand = race.getFloat("maxRubberBanding");
-        adjustment = race.getFloat("maxMPHAdjustment2");
-        raceDistance = race.getFloat("totalMetres");
+        int difficulty = race.getInt("raceDifficulty", 1);
+        adjustment = race.getFloat("maxMPHAdjustment2")
+                + (difficulty == 0 ? -10 : difficulty == 2 ? 5 : difficulty == 3 ? 20 : 0);
+        cornerSpeedAdjustment = difficulty == 0 ? -5 : difficulty == 2 ? 5 : difficulty == 3 ? 7.5f : 0;
+        cornerAngleMultiplier = speedCount > 0 ? 0 : race.getFloat("cornerAngleMultiplier");
+        if (start < 0 || start + 2 >= finish || finish >= route.size || route.size < 8
+                || speedCount < 0 || (!world && (finish != route.size - 1 || laps < 2 || level < 1)))
+            throw new IllegalArgumentException("Invalid race endpoints");
+        path = new float[route.size][];
+        int index = 0;
+        for (JsonValue point : route) {
+            float[] row = point.asFloatArray();
+            if (row.length != 4 || !Float.isFinite(row[3])) throw new IllegalArgumentException("Waypoint data");
+            path[index++] = row;
+        }
+        // World routes retain all the raw waypoints for ranking and recovery. Arc zero
+        // is at the event start. Only circuits include the closing chord.
+        arc = new float[path.length + (world ? 0 : 1)];
+        int origin = world ? start : 0;
+        for (int i = origin; i < arc.length - 1; i++) arc[i+1] = arc[i] + chord(i);
+        for (int i = origin - 1; i >= 0; i--) arc[i] = arc[i+1] - chord(i);
+        length = world ? arc[finish] : arc[path.length];
+        // The open marker spline ends one point before the actual goal.
+        raceDistance = world ? race.getFloat("raceDistance", arc[finish-1]) : race.getFloat("totalMetres");
         checkpointOffset = race.getFloat("checkpointOffset");
         divisions = (int)(raceDistance / race.getFloat("checkpointSpacingNew"));
         flyDistance = Math.min(race.getFloat("flyByLength"), raceDistance);
@@ -70,8 +105,7 @@ public final class CircuitRace {
         opponentProfiles = race.get("opponentProfiles");
         waypointRadius = race.getFloat("waypointRadius", Float.NaN);
         angleBrakeThreshold = race.getFloat("splineAngleBrakeThreshold", Float.NaN);
-        if (start < 0 || start + 2 >= finish || finish != route.size - 1 || route.size < 8
-                || laps < 2 || count < 1 || level < 1 || baseXp < 0 || divisions < 1
+        if (!(length > 0) || count < 1 || baseXp < 0 || divisions < 1
                 || !(checkpointOffset > 0 && raceDistance / divisions >= 32)
                 || goalCenter.length != 3 || goalSize.length != 3 || groups.size != CLASS_REWARD.length
                 || raceClass < 0 || raceClass >= groups.size || secondaryClass < 0 || secondaryClass >= groups.size
@@ -83,43 +117,71 @@ public final class CircuitRace {
             classes[i] = groups.get(i).asStringArray();
             if (classes[i].length == 0) throw new IllegalArgumentException("Empty opponent class");
         }
-        path = new float[route.size][];
-        int index = 0;
-        for (JsonValue point : route) {
-            float[] row = point.asFloatArray();
-            if (row.length != 4 || !Float.isFinite(row[3])) throw new IllegalArgumentException("Waypoint data");
-            path[index++] = row;
+        if (poses == null) {
+            gridPoses = markerPoses = null;
+        } else {
+            JsonValue grid = poses.require("grid"), pairs = poses.require("markerPairs");
+            if (!world || poses.getInt("sourceId", sourceId) != sourceId
+                    || poses.getInt("raceIndex") != race.getInt("raceIndex")
+                    || grid.size != count + 1 || pairs.size != markerCount())
+                throw new IllegalArgumentException("Race poses mismatch");
+            gridPoses = new float[grid.size][];
+            markerPoses = new float[2 * pairs.size][];
+            int slot = 0, marker = 0;
+            for (JsonValue p : grid) gridPoses[slot++] = readPose(p);
+            for (JsonValue pair : pairs) {
+                if (pair.size != 2) throw new IllegalArgumentException("Marker pair");
+                for (JsonValue p : pair) markerPoses[marker++] = readPose(p);
+            }
         }
-        arc = new float[path.length + 1];
-        for (int i = 0; i < path.length; i++) {
-            float[] a = path[i], b = path[next(i)];
-            float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
-            if (!(dx*dx + dz*dz > 0) || !Float.isFinite(dx*dx + dy*dy + dz*dz))
-                throw new IllegalArgumentException("Invalid segment");
-            arc[i+1] = arc[i] + (float)Math.sqrt(dx*dx + dy*dy + dz*dz);
-        }
-        length = arc[path.length];
-        float dx = path[finish][0] - path[finish-1][0];
-        float dy = path[finish][1] - path[finish-1][1];
-        float dz = path[finish][2] - path[finish-1][2];
+        // With an outgoing waypoint the arch looks from its lowered origin
+        // toward that waypoint. At the end it follows the incoming chord.
+        boolean outgoing = finish + 1 < path.length;
+        float[] a = path[outgoing ? finish : finish-1], b = path[outgoing ? finish+1 : finish];
+        float dx = b[0] - a[0], dy = b[1] - (a[1] - (outgoing ? .5f : 0)), dz = b[2] - a[2];
         float horizontal = (float)Math.sqrt(dx*dx + dz*dz);
         float norm = (float)Math.sqrt(dx*dx + dy*dy + dz*dz);
+        if (!(horizontal > 0)) throw new IllegalArgumentException("Goal orientation");
         forwardX = dx / norm;
         forwardY = dy / norm;
         forwardZ = dz / norm;
         rightX = dz / horizontal;
         rightZ = -dx / horizontal;
         field = new Racer[count+1];
+        reset();
+    }
+
+    private static float[] readPose(JsonValue p) {
+        float[] pose = p.asFloatArray();
+        if (pose.length != 4 || !Float.isFinite(pose[0]+pose[1]+pose[2]+pose[3]))
+            throw new IllegalArgumentException("Invalid race pose");
+        return pose;
+    }
+
+    private float chord(int i) {
+        float[] a = path[i], b = path[next(i)];
+        float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+        float squared = dx*dx + dy*dy + dz*dz;
+        if (!Float.isFinite(squared) || (dx == 0 && dz == 0 && !world))
+            throw new IllegalArgumentException("Invalid segment");
+        return (float)Math.sqrt(squared);
+    }
+
+    /** Clear one attempt. All grid placements must be applied again before GO. */
+    public void reset() {
+        attempt++;
+        elapsed = intro = 0;
+        started = false;
         for (int slot = 0; slot < field.length; slot++) {
             Racer racer = field[slot] = new Racer();
             racer.metres = gridDistance(slot);
-            racer.index = segment(wrap(racer.metres + arc[start]));
+            racer.index = segment(courseDistance(racer.metres + arc[start]));
             racer.rank = racer.index;
             racer.place = field.length - slot;
         }
     }
 
-    int next(int i) { return i == finish ? 0 : i + 1; }
+    int next(int i) { return i < path.length - 1 ? i + 1 : world ? -1 : 0; }
     int pointCount() { return path.length; }
     float[] point(int i) { return path[i]; }
     float segmentAlpha(int slot) { return field[slot].segmentAlpha; }
@@ -128,6 +190,12 @@ public final class CircuitRace {
         Racer racer = field[slot];
         racer.index = index;
         racer.rank = index;
+        // Some open courses start inside the checkpoint. A CPU at the upper
+        // edge can leave it before any change of nearest waypoint is seen.
+        int third = path.length / 3;
+        if (world && elapsed == 0 && start > third && start < 2*third
+                && index > third && index < 2*third)
+            racer.checkpoint = true;
     }
     float initialOffset(int slot) { return -field[slot].gridOffset; }
     JsonValue profile(String stem) {
@@ -136,30 +204,40 @@ public final class CircuitRace {
         return opponentProfiles.require(stem);
     }
 
-    private float wrap(float d) {
+    private float courseDistance(float d) {
+        if (world) return Math.max(0, Math.min(length, d));
         float value = d % length;
         return value < 0 ? value + length : value;
     }
 
     private int segment(float d) {
         int i = Arrays.binarySearch(arc, d);
-        return Math.min(finish, i < 0 ? -i - 2 : i);
+        i = i < 0 ? -i - 2 : i;
+        if (!world) return Math.min(finish, i);
+        // Repeated coordinates represent distinct race indices. Never divide
+        // by their zero-length spans when sampling a physical pose.
+        i = Math.max(start, Math.min(finish - 1, i));
+        while (i < finish - 1 && arc[i+1] == arc[i]) i++;
+        while (i > start && arc[i+1] == arc[i]) i--;
+        return i;
     }
 
     /** Sample the straight chords between authored points. Pose = X, Y, Z, yaw.
      * Query the ground before placing a physical vehicle. Returns the following point's speed in mph. */
     public float sample(float metres, float offset, float[] pose) {
-        float d = wrap(metres + arc[start]);
+        float d = courseDistance(metres + arc[start]);
         int i = segment(d);
         float t = (d - arc[i]) / (arc[i+1] - arc[i]);
         float[] a = path[i], b = path[next(i)];
-        float dx = b[0] - a[0], dz = b[2] - a[2];
+        int direction = tangent(i);
+        float[] heading = path[direction], ahead = path[next(direction)];
+        float dx = ahead[0] - heading[0], dz = ahead[2] - heading[2];
         float side = offset / (float)Math.sqrt(dx*dx + dz*dz);
-        pose[0] = a[0] + t * dx + side * dz;
+        pose[0] = a[0] + t * (b[0] - a[0]) + side * dz;
         pose[1] = a[1] + t * (b[1] - a[1]);
-        pose[2] = a[2] + t * dz - side * dx;
+        pose[2] = a[2] + t * (b[2] - a[2]) - side * dx;
         pose[3] = (float)Math.toDegrees(Math.atan2(dx, dz));
-        return path[Math.min(finish, i+1)][3];
+        return speedAt(i);
     }
 
     public float gridDistance(int slot) {
@@ -178,6 +256,10 @@ public final class CircuitRace {
     public void grid(int slot, float sample, float[] pose) {
         float offset = gridOffset(slot, sample);
         field[slot].gridOffset = offset;
+        if (gridPoses != null) {
+            System.arraycopy(gridPoses[slot], 0, pose, 0, 4);
+            return;
+        }
         float metres = gridDistance(slot);
         sample(metres, 0, pose);
         if (offset == 0) return;
@@ -202,11 +284,15 @@ public final class CircuitRace {
         pose[5]=forwardZ;
     }
 
-    /** Candidate pairs in driving order. Only the endpoints are enabled on these tracks. */
+    /** Candidate pairs in driving order. Circuits only display their endpoints. */
     public int markerCount() { return divisions + 1; }
 
     public void markerPose(int marker, boolean right, float[] pose) {
         if (marker < 0 || marker > divisions) throw new IndexOutOfBoundsException("Marker");
+        if (markerPoses != null) {
+            System.arraycopy(markerPoses[2*marker + (right ? 1 : 0)], 0, pose, 0, 4);
+            return;
+        }
         float distance = marker == 0 ? 12 : ((float)marker / divisions) * raceDistance;
         float offset = marker == 0 || marker == divisions ? 9 : checkpointOffset;
         sample(distance, right ? offset : -offset, pose);
@@ -300,9 +386,9 @@ public final class CircuitRace {
 
     int nearest(VehicleState car, int index, boolean all) {
         float best = Float.MAX_VALUE;
-        int found = index, end = all ? finish : index + 6;
+        int found = index, end = all ? path.length - 1 : index + 6;
         for (int k = all ? 0 : index-2; k <= end; ++k) {
-            int i = k < 0 ? path.length - 7 : k > finish ? k - path.length : k;
+            int i = k < 0 ? path.length - 7 : k >= path.length ? k - path.length : k;
             float d = distanceSquared(car, i);
             if (d < best) {
                 found = i;
@@ -324,6 +410,20 @@ public final class CircuitRace {
                 && Math.abs(depth - goalCenter[2]) <= goalSize[2] * .5f;
     }
 
+    private boolean vertical(int i) {
+        return path[i][0] == path[i+1][0] && path[i][2] == path[i+1][2];
+    }
+
+    /** Use the incoming heading at an open endpoint. Repeated points have no yaw. */
+    private int tangent(int i) {
+        if (!world) return i;
+        while (i < path.length - 1 && vertical(i)) i++;
+        if (i == path.length - 1) {
+            do i--; while (i > 0 && vertical(i));
+        }
+        return i;
+    }
+
     private void update(int slot, VehicleState car, float dt) {
         Racer r = field[slot];
         boolean entered = inGoal(car);
@@ -331,6 +431,7 @@ public final class CircuitRace {
             if (r.lap == laps) {
                 r.finished = true;
                 r.rank += 36000 - 1000 * r.place;
+                if (world) r.metres = length;
                 return;
             }
             r.lap++;
@@ -342,9 +443,10 @@ public final class CircuitRace {
         int previous = r.index;
         float distance = distanceSquared(car, previous);
         int i = nearest(car, previous, false);
+        int next = next(i);
         if (i != previous) {
             r.index = i;
-            r.cachedDistance = (float)Math.sqrt(distanceSquared(car, next(i)));
+            r.cachedDistance = next < 0 ? 0 : (float)Math.sqrt(distanceSquared(car, next));
             int third = path.length / 3;
             if (i > third && i < 2*third) r.checkpoint = true;
             if (slot == 0 && !r.checkpoint && i > 2*third) {
@@ -355,18 +457,20 @@ public final class CircuitRace {
             r.stalled = 0;
             if (slot > 0) r.outside = 0;
         } else r.stalled += dt;
-        int next = next(i);
-        float nextDistance = (float)Math.sqrt(distanceSquared(car, next));
-        float segment = nextDistance > 0 ? Math.min(1, .5f * r.cachedDistance / nextDistance) : 1;
-        r.segmentAlpha = segment;
-        r.rank = i + segment + (r.lap-1) * finish;
-        float[] a = path[i], b = path[next];
+        if (next < 0) r.segmentAlpha = 0;
+        else {
+            float nextDistance = (float)Math.sqrt(distanceSquared(car, next));
+            r.segmentAlpha = nextDistance > 0 ? Math.min(1, .5f * r.cachedDistance / nextDistance) : 1;
+        }
+        r.rank = i + r.segmentAlpha + (r.lap-1) * finish;
+        int direction = tangent(i);
+        float[] a = path[direction], b = path[next(direction)];
         float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
         float projection = (car.x-a[0])*dx + (car.y-a[1])*dy + (car.z-a[2])*dz;
         float norm = (float)Math.sqrt(dx*dx + dy*dy + dz*dz);
-        r.metres = wrap(arc[i] - arc[start] + projection/norm);
+        r.metres = courseDistance(arc[direction] - arc[start] + projection/norm);
         r.outside = distance > maxDistance * maxDistance ? r.outside + dt : 0;
-        if (car.y < a[1] - 24 || (slot > 0 && elapsed > 5 && (r.outside > 1 || r.stalled > 7.5f))) {
+        if (car.y < path[i][1] - 24 || (slot > 0 && elapsed > 5 && (r.outside > 1 || r.stalled > 7.5f))) {
             r.recovery = nearest(car, i, true);
             return;
         }
@@ -390,9 +494,11 @@ public final class CircuitRace {
         r.index = r.recovery;
         r.recovery = -1;
         r.reversing = r.stalled = r.outside = r.warning = r.cachedDistance = r.segmentAlpha = 0;
-        r.metres = wrap(arc[r.index] - arc[start]);
-        float[] p = path[r.index], q = path[next(r.index)];
-        System.arraycopy(p, 0, pose, 0, 3);
+        r.metres = courseDistance(arc[r.index] - arc[start]);
+        r.rank = r.index + (r.lap-1) * finish;
+        int direction = tangent(r.index);
+        float[] p = path[direction], q = path[next(direction)];
+        System.arraycopy(path[r.index], 0, pose, 0, 3);
         pose[3] = (float)Math.toDegrees(Math.atan2(q[0] - p[0], q[2] - p[2]));
         // A stopped opponent can be just outside the trigger at the last waypoint.
         // Preserve its prior overlap so a real entry still reaches the checkpoint test.
@@ -400,16 +506,35 @@ public final class CircuitRace {
         return true;
     }
 
+    private float rankBonus(int slot) {
+        float delta = .5f * (field[0].rank - field[slot].rank);
+        return Math.max(-rubberBand, Math.min(rubberBand, delta));
+    }
+
+    boolean hasSpeedSamples() { return speedCount > 0; }
+
+    /** Without route speeds the driver supplies its model limits and upcoming bend angles. */
+    void modelSpeed(int slot, float maximum, float corner, float bend, float mph) {
+        Racer racer = field[slot];
+        float bonus = rankBonus(slot);
+        racer.cornerFloorMph = corner + .75f * bonus + cornerSpeedAdjustment;
+        if (mph > racer.cornerFloorMph) bend *= mph / racer.cornerFloorMph;
+        racer.modelTargetMph = maximum + bonus - bend * cornerAngleMultiplier + adjustment;
+    }
+
     /** Unobstructed AI speed target before smoothing and collision responses. */
     public float targetMph(int slot) {
-        Racer racer = field[slot];
-        float delta = .5f * (field[0].rank - racer.rank);
-        return path[Math.min(finish, racer.index+1)][3]
-                + Math.max(-rubberBand, Math.min(rubberBand, delta)) + adjustment;
+        if (!hasSpeedSamples()) return field[slot].modelTargetMph;
+        return speedAt(field[slot].index) + rankBonus(slot) + adjustment;
+    }
+
+    private float speedAt(int index) {
+        return speedCount == 0 ? 0 : path[Math.min(speedCount - 1, index+1)][3];
     }
 
     public float speedLimitMph(int slot, float previous) {
-        return previous + .2f * (targetMph(slot) - previous);
+        float limit = previous + .2f * (targetMph(slot) - previous);
+        return hasSpeedSamples() ? limit : Math.max(field[slot].cornerFloorMph, limit);
     }
 
     public static int driveDemand(float mph, float limitMph) {
@@ -432,6 +557,8 @@ public final class CircuitRace {
     }
 
     public String name() { return name; }
+    public int sourceId() { return sourceId; }
+    public int attempt() { return attempt; }
     public int levelRequired() { return level; }
     public int fieldSize() { return field.length; }
     public int waypoint(int slot) { return field[slot].index; }
@@ -451,4 +578,5 @@ public final class CircuitRace {
         if (finished()) return 1;
         return Math.max(0, Math.min(1, (field[0].rank - start) / (finish * laps - start)));
     }
+    public int progressPercent() { return (int)Math.rint(100f * progress()); }
 }

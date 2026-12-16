@@ -5,19 +5,48 @@ import com.genius.drivers.physics.VehicleState;
 
 import java.util.Random;
 
-/** Circuit AI for the forward, multi-lap courses with authored speed samples.
+/** Waypoint driver for forward races with authored speed samples.
  * The caller runs the actual vehicle simulation and resolves front linecasts. */
 public final class RaceOpponent {
+    /** The first traffic segment beyond the last racing waypoint, in world metres. */
+    public static final class Exit {
+        private final float[] point, next;
+        private final float[][] choices;
+
+        public Exit(JsonValue course) {
+            if (course.getInt("numLaps") != 1)
+                throw new IllegalArgumentException("Expected a point-to-point race");
+            point = vector(course.require("exitPoint"));
+            next = course.has("exitNext") ? vector(course.get("exitNext")) : null;
+            JsonValue alternatives = course.get("exitChoices");
+            choices = new float[alternatives == null ? 0 : alternatives.size][];
+            for (int i = 0; i < choices.length; i++) choices[i] = vector(alternatives.get(i));
+            if (next == null && choices.length == 0 && course.getInt("finPoint") >= course.require("route").size - 1)
+                throw new IllegalArgumentException("Missing steering segment at finish");
+        }
+
+        private static float[] vector(JsonValue data) {
+            float[] v = data.asFloatArray();
+            if (v.length != 3 || !Float.isFinite(v[0] + v[1] + v[2]))
+                throw new IllegalArgumentException("Invalid exit waypoint");
+            return v;
+        }
+    }
+
     private final CircuitRace race;
     private final int slot, sensorMask;
     private final Random random;
     private final float maxMph, maxSteer, targetAngle, angleScale, ease;
     private final float offsetLimit, offsetStep, offsetEase, avoidanceOffset, bufferTime;
     private final float rayLength, rayOffsetX, rayOffsetZ, brakeDistance, reverseDistance;
+    private final Exit exit;
+    private final float modelLimit, cornerLimit;
+    private final boolean includeInclines;
+    private float[] exitNext;
     private int current = -1, previous = -1, entered = -1, direction, hitFrames;
     private float offset, desiredOffset, avoidanceTime, hitDistance;
     private float speedLimit = 60, steering, throttle, brake, extraBrake = .15f;
-    private boolean autoReverse, shiftToDrive;
+    private boolean autoReverse, shiftToDrive, onExit;
     private float fx, fy, fz, rx, ry, rz;
 
     public RaceOpponent(CircuitRace race, int slot, String racerName) {
@@ -25,12 +54,27 @@ public final class RaceOpponent {
     }
 
     public RaceOpponent(CircuitRace race, int slot, String racerName, Random random) {
+        this(race, slot, racerName, random, null);
+    }
+
+    public RaceOpponent(CircuitRace race, int slot, String racerName, Random random, Exit exit) {
         if (slot <= 0 || slot >= race.fieldSize()) throw new IllegalArgumentException("Opponent slot");
+        if (exit == null && race.world) throw new IllegalArgumentException("Missing open-route exit");
         this.race = race;
         this.slot = slot;
         this.random = random;
+        this.exit = exit;
         JsonValue car = race.profile(racerName);
         maxMph = car.getFloat("maxSpeed");
+        if (race.hasSpeedSamples()) {
+            modelLimit = cornerLimit = 0;
+            includeInclines = false;
+        } else {
+            modelLimit = maxMph + (2 * random.nextFloat() - 1);
+            cornerLimit = car.getFloat("cornerSpeed") + (random.nextFloat() - .5f);
+            includeInclines = car.getBoolean("includeInclinesInCornerAngle");
+            if (!(cornerLimit > 0)) throw new IllegalArgumentException("Opponent corner speed");
+        }
         maxSteer = car.getFloat("maxSteerAngle");
         targetAngle = car.getFloat("maxTargetAngle");
         angleScale = car.getFloat("ANGLE_SCALE");
@@ -82,11 +126,23 @@ public final class RaceOpponent {
             if (found >= 0) race.startOpponent(slot, found);
         }
         current = found;
+        onExit = false;
+        exitNext = null;
         previous = entered = -1;
         steering = throttle = brake = avoidanceTime = 0;
         extraBrake = .15f;
         autoReverse = shiftToDrive = false;
         hitFrames = direction = 0;
+    }
+
+    /** Reuse the selected model, but discard the previous run's steering and speed history. */
+    public void restart() {
+        current = previous = entered = -1;
+        onExit = autoReverse = shiftToDrive = false;
+        hitFrames = direction = 0;
+        speedLimit = 60;
+        steering = throttle = brake = avoidanceTime = 0;
+        extraBrake = .15f;
     }
 
     private void varyOffset() {
@@ -97,8 +153,22 @@ public final class RaceOpponent {
     private void waypoint(int point) {
         previous = current;
         current = point;
+        reconsiderOffset();
+    }
+
+    private void reconsiderOffset() {
         if (random.nextFloat() > .95f && race.elapsed() > 10 && race.rank(slot) >= .05f)
             varyOffset();
+    }
+
+    private void advanceTarget() {
+        // A world route has no seam. Its driver can enter the first traffic
+        // segment within the waypoint radius, before crossing the goal box.
+        if (exit != null && current == race.pointCount() - 1) {
+            onExit = true;
+            exitNext = exit.choices.length > 0 ? exit.choices[random.nextInt(exit.choices.length)] : exit.next;
+            reconsiderOffset();
+        } else waypoint(race.next(current));
     }
 
     /** World line segment [start X,Y,Z,end X,Y,Z]. Returns the original layer mask.
@@ -141,7 +211,11 @@ public final class RaceOpponent {
 
         direction = direction == 1 ? -1 : direction + 1;
         if (hitFrames > 0) hitFrames--;
-        float[] a = race.point(current), b = race.point(race.next(current));
+        float[] a = onExit ? exit.point : race.point(current);
+        float[] b;
+        if (onExit) b = exitNext != null ? exitNext : a;
+        else if (exit != null && current == race.pointCount() - 1) b = exit.point;
+        else b = race.point(race.next(current));
         float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
         float avoid = 0;
         if (avoidanceTime > 0) {
@@ -149,7 +223,8 @@ public final class RaceOpponent {
             avoid = side > 0 ? avoidanceOffset : -avoidanceOffset;
         }
         offset += offsetEase * (desiredOffset + avoid - offset);
-        float lateral = offset / (float)Math.sqrt(dx*dx + dy*dy + dz*dz);
+        float length = (float)Math.sqrt(dx*dx + dy*dy + dz*dz);
+        float lateral = length > 1e-5f ? offset / length : 0;
         float alpha = race.segmentAlpha(slot);
         float x = a[0] + dx*alpha - dz*lateral - car.x;
         float y = a[1] + dy*alpha - car.y;
@@ -157,8 +232,9 @@ public final class RaceOpponent {
         float angle = (float)Math.toDegrees(Math.atan2(x*rx + y*ry + z*rz, x*fx + y*fy + z*fz));
         steering = Math.max(-1, Math.min(1, angle * angleScale / targetAngle)) * ease;
         if (forward < 0) steering = -steering;
-        speedLimit = race.speedLimitMph(slot, speedLimit);
         float mph = (float)Math.sqrt(car.vx*car.vx + car.vy*car.vy + car.vz*car.vz) * 2.23694f;
+        if (!race.hasSpeedSamples()) race.modelSpeed(slot, modelLimit, cornerLimit, bend(), mph);
+        speedLimit = race.speedLimitMph(slot, speedLimit);
         int demand = CircuitRace.driveDemand(mph, speedLimit);
         throttle = demand > 0 ? 1 : 0;
         brake = demand < 0 ? 1 : 0;
@@ -169,7 +245,23 @@ public final class RaceOpponent {
             if (avoidanceTime > 0) avoidanceTime -= dt;
             extraBrake = .15f;
         }
-        advance(car, x*x + y*y + z*z);
+        if (!onExit) advance(car, x*x + y*y + z*z);
+    }
+
+    private float bend() {
+        if (onExit || current + 2 >= race.pointCount()) return 0;
+        float[] a = race.point(current), b = race.point(current+1), c = race.point(current+2);
+        float first = turn(a, b, c);
+        return current + 3 < race.pointCount() ? .5f * (first + turn(b, c, race.point(current+3))) : first;
+    }
+
+    private float turn(float[] a, float[] b, float[] c) {
+        float x = b[0]-a[0], y = includeInclines ? b[1]-a[1] : 0, z = b[2]-a[2];
+        float u = c[0]-b[0], v = includeInclines ? c[1]-b[1] : 0, w = c[2]-b[2];
+        float length = (float)Math.sqrt((x*x + y*y + z*z)*(u*u + v*v + w*w));
+        if (length < 1e-15f) return 0;
+        float dot = Math.max(-1, Math.min(1, (x*u + y*v + z*w) / length));
+        return (float)Math.toDegrees(Math.acos(dot));
     }
 
     private void obstacle(float mph, float forward) {
@@ -194,17 +286,20 @@ public final class RaceOpponent {
 
     private void advance(VehicleState car, float distanceSquared) {
         int closest = race.nearest(car, current, false);
-        if (closest != current && closest != previous) {
+        // Only a multi-lap event can reacquire an earlier waypoint across the seam.
+        boolean canWrap = exit == null && race.laps() > 1;
+        if (closest != current && closest != previous && (canWrap || closest > current)) {
             float nearestDistance = race.distanceSquared(car, closest);
             if (nearestDistance < distanceSquared) {
                 waypoint(closest);
-                waypoint(race.next(current));
+                advanceTarget();
+                if (onExit) return;
                 distanceSquared = nearestDistance;
             }
         }
         if (distanceSquared > race.waypointRadius * race.waypointRadius) entered = -1;
         else if (entered != current) {
-            waypoint(race.next(current));
+            advanceTarget();
             entered = current;
         }
     }

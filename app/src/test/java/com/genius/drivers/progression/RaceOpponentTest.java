@@ -150,4 +150,72 @@ public final class RaceOpponentTest {
 
     @Test(expected = IllegalArgumentException.class)
     public void unknownModelRejected() { new RaceOpponent(race, 1, "missing"); }
+
+    private void world(float z, boolean drag) {
+        String settings = RACE.replace("level:1", "isTrack:false,cornerAngleMultiplier:1.2")
+                .replace("numLaps:2","numLaps:1")
+                .replace("cpuSpacingOverride:16","cpuSpacingOverride:7.5")
+                .replace("maxMPHAdjustment2:-10","maxMPHAdjustment2:0")
+                .replace("maxSpeed:120","maxSpeed:120,cornerSpeed:35,includeInclinesInCornerAngle:false");
+        JsonValue course = new JsonReader().parse(settings);
+        if (drag) course.addChild("speedCount",new JsonValue(0));
+        JsonValue route = new JsonValue(JsonValue.ValueType.array);
+        for (int i=0;i<96;i++) {
+            JsonValue p = new JsonValue(JsonValue.ValueType.array);
+            for (int n : new int[]{0,0,16*i,drag?0:100}) p.addChild(new JsonValue(n));
+            route.addChild(p);
+        }
+        course.addChild("route",route);
+        course.addChild("exitPoint",new JsonReader().parse("[16,0,1520]"));
+        course.addChild("exitChoices",new JsonReader().parse("[[16,0,1536],[16,0,1504]]"));
+        race = new CircuitRace(course,route);
+        ai = new RaceOpponent(race,1,"aa",new Random(7),new RaceOpponent.Exit(course));
+        race.grid(1,.5f,new float[4]);
+        state.x=0;
+        state.z=z;
+        ai.reset(state);
+        race.begin();
+    }
+
+    @Test public void openTargetNeverWrapsAndRecoveryClearsTrafficExit() {
+        world(127,false);
+        assertEquals(8,ai.targetWaypoint());
+        state.z=103.5f;
+        ai.step(state,.01f);
+        assertEquals(8,ai.targetWaypoint());
+        state.z=1512;
+        ai.reset(state);
+        ai.step(state,.01f);
+        assertEquals(0,ai.steering(),1e-5f);
+        ai.step(state,.01f);
+        assertEquals(.5f,ai.steering(),1e-5f);
+        assertEquals(95,ai.targetWaypoint());
+        state.z=127;
+        state.x=4;
+        ai.reset(state);
+        ai.step(state,.01f);
+        assertEquals(0,ai.steering(),1e-5f);
+        assertEquals(9,ai.targetWaypoint());
+        ai.restart();
+        assertEquals(60,ai.speedLimitMph(),0);
+        assertEquals(-1,ai.targetWaypoint());
+    }
+
+    @Test public void unsampledStraightUsesRandomizedModelAndCornerMinimum() {
+        world(15,true);
+        ai.step(state,.01f);
+        float expected=120+(2*new Random(7).nextFloat()-1)-.5f;
+        assertEquals(expected,race.targetMph(1),.0001f);
+        assertEquals(60+.2f*(expected-60),ai.speedLimitMph(),.0001f);
+        assertEquals(1,ai.throttle(),0);
+        race.modelSpeed(1,120,35,90,70);
+        assertEquals(35-.375f,race.speedLimitMph(1,40),.0001f);
+    }
+
+    @Test public void terminalExitMissingItsDirectionIsRejected() {
+        JsonValue course=new JsonReader().parse("{numLaps:1,finPoint:1,route:[[],[]],exitPoint:[1,2,3]}");
+        assertThrows(IllegalArgumentException.class,()->new RaceOpponent.Exit(course));
+        course.require("route").addChild(new JsonValue(JsonValue.ValueType.array));
+        assertNotNull(new RaceOpponent.Exit(course));
+    }
 }
