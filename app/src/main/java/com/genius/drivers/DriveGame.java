@@ -129,6 +129,7 @@ final class DriveGame extends ApplicationAdapter {
         traffic = run==null ? new TrafficSystem() : new TrafficSystem(Integer.MAX_VALUE, new java.util.Random(176));
         renderer = new DriveRenderer(traffic);
         if (Float.isFinite(weatherStart)) renderer.setWeatherTime(weatherStart);
+        renderer.holdWeather="lamps".equals(run);
         hud = new DriveHud();
         hud.setProgress(progress);
         view.tilt=view.hasTilt() && run==null && save.getBoolean("tilt",false);
@@ -155,7 +156,7 @@ final class DriveGame extends ApplicationAdapter {
             activeCar=selected;
             atHome=destination==Destination.HOME;
         }
-        if ("grove".equals(run)) {
+        if ("grove".equals(run) || "lamps".equals(run)) {
             for (int i=0;i<vehicles.size;i++)
                 if (HuayraAero.ID.equals(vehicles.get(i).getString("id"))) selected=i;
         }
@@ -294,6 +295,7 @@ final class DriveGame extends ApplicationAdapter {
             traffic.bind(scene);
             String origin = "road".equals(run) || "manual".equals(run) || "highway".equals(run) ? "spawn.json" : "roundabout.json";
             spawn = "grove".equals(run) ? new float[]{-1923.75f,84.57f,-822.56f,70.1f}
+                    : "lamps".equals(run) ? new float[]{-479.2f,24.52f,3600.0f,97.4f}
                     : "cones".equals(run) ? new float[]{-494.006f,25.462f,3342.466f,90}
                     : new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
@@ -453,6 +455,18 @@ final class DriveGame extends ApplicationAdapter {
             return;
         }
         renderer.enhanced=options.enhancedGraphics();
+        boolean interior=options.cockpit() && !flat && !choosing && !atHome && !resultReady()
+                && !progress.lowFuel() && !map.visible() && (city==null || city.driving())
+                && (circuit==null || circuit.racing());
+        if (renderer.cockpit.active && !interior) {
+            renderer.cockpit.dispose();
+            if (!choosing && !atHome && !flat) {
+                view.reset();
+                view.update(renderer.camera,scene.state(),0);
+            }
+        }
+        hud.cockpit=renderer.cockpit.active=interior;
+        if (interior) renderer.cockpit.maxRpm=driver.maxRpm();
         if (!flat && !renderer.stream(scene.state().x,scene.state().z)) reset();
         if (!options.mirrorEnabled()) renderer.releaseMirror();
         view.cameraInput(!flat && !choosing && !paused && !map.visible() && !progress.lowFuel()
@@ -630,8 +644,10 @@ final class DriveGame extends ApplicationAdapter {
             progress.update(delta);
             renderer.advanceWeather(delta);
             if (progress.lowFuel() || resultReady()) audio.pause();
-            if (circuit==null || !circuit.flyby(renderer.camera)) view.update(renderer.camera,scene.state(),delta);
+            if (!interior && (circuit==null || !circuit.flyby(renderer.camera)))
+                view.update(renderer.camera,scene.state(),delta);
         }
+        if (interior) renderer.cockpit.position(renderer.camera,scene.state());
         if (!flat) renderer.interpolateProps(accumulator);
         boolean rear=options.mirrorEnabled() && !flat && !paused && !progress.lowFuel() && !resultReady()
                 && (circuit==null || circuit.racing()) && (city==null || city.driving());
@@ -640,6 +656,8 @@ final class DriveGame extends ApplicationAdapter {
                 Math.min(accumulator/VehiclePhysics.STEP,1));
         if (circuit!=null) circuit.drawMarkers(renderer.camera,paused?0:delta);
         effects.draw(renderer.camera);
+        if (interior) renderer.cockpit.draw(renderer.camera,command,driver.mph(),driver.rpm(),
+                driver.gear(),driver.shifting(),hud.metric);
         if (rear) renderer.drawMirror();
         if (paused) options.draw(true);
         else hud.draw(view,driver,city!=null || circuit!=null);

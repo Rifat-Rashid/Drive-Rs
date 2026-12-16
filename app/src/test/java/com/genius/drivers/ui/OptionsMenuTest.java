@@ -42,6 +42,9 @@ public final class OptionsMenuTest {
         OptionsMenu first=new OptionsMenu(null,null,null,prefs);
         assertTrue(first.mirrorEnabled());
         assertTrue(first.freeCamera());
+        assertFalse(first.select(OptionsMenu.hit(1146,1120,2560,1440)));
+        assertTrue(new OptionsMenu(null,null,null,prefs).cockpit());
+        assertFalse(first.freeCamera());
         assertFalse(first.select(OptionsMenu.hit(711,560,1280,720)));
         assertFalse(first.freeCamera());
         assertFalse(first.select(OptionsMenu.hit(711,492,1280,720)));
@@ -74,6 +77,27 @@ public final class OptionsMenuTest {
         assertFalse(menu.select(OptionsMenu.hit(1722,848,2560,1440)));
         assertTrue(menu.enhancedGraphics());
         assertFalse(new OptionsMenu(null,null,null,null).enhancedGraphics());
+    }
+
+    @Test public void cockpitIsExclusiveToEnhancedAndReleasesOrbitOnSelection() {
+        OptionsMenu menu=new OptionsMenu(null,null,null,null);
+        int cockpit=OptionsMenu.hit(1146,1120,2560,1440);
+        assertFalse(menu.select(cockpit));
+        assertFalse(menu.cockpit());
+        assertTrue(menu.freeCamera());
+        menu.select(9);
+        menu.select(cockpit);
+        assertTrue(menu.cockpit());
+        assertFalse(menu.freeCamera());
+        menu.select(13);
+        assertFalse(menu.cockpit());
+        assertTrue(menu.freeCamera());
+        menu.select(cockpit);
+        menu.select(8);
+        assertFalse(menu.cockpit());
+        assertTrue(menu.freeCamera());
+        menu.select(9);
+        assertFalse(menu.cockpit());
     }
 
     @Test public void rearViewAlsoWorksWithoutAProfile() {

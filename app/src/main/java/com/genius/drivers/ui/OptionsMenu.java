@@ -15,7 +15,7 @@ public final class OptionsMenu implements Disposable {
     private static final int STEP=68, LEFT=0, WIDTH=142, GAP=8, HEIGHT=54;
     private static final int HALF_PANEL=100+STEP*NAMES.length/2;
     private static final int TOP=103-HALF_PANEL, DONE=HALF_PANEL-91, CROSS=42-HALF_PANEL;
-    private boolean minimap, enhanced, mirror, freeCamera;
+    private boolean minimap, enhanced, mirror, freeCamera, cockpit;
     private MenuCanvas ui;
     private final FrameRate rate;
     private final DriveView view;
@@ -36,12 +36,14 @@ public final class OptionsMenu implements Disposable {
         enhanced=save==null ? previewWeather : save.getBoolean("enhanced",false);
         mirror=save==null || save.getBoolean("mirror",true);
         freeCamera=save==null || save.getBoolean("freeCamera",true);
+        cockpit=enhanced && save!=null && save.getBoolean("cockpit",false);
     }
 
     public boolean enhancedGraphics() { return enhanced; }
     public boolean minimapEnabled() { return minimap; }
     public boolean mirrorEnabled() { return mirror; }
-    public boolean freeCamera() { return freeCamera; }
+    public boolean freeCamera() { return freeCamera && !cockpit(); }
+    public boolean cockpit() { return enhanced && cockpit; }
 
     private static float scale(float w,float h) { return Math.min(w/1280,h/720); }
 
@@ -50,6 +52,7 @@ public final class OptionsMenu implements Disposable {
         if (Math.abs(x)<142 && y>=DONE && y<DONE+76) return CLOSE;
         if (x>=247 && x<327 && Math.abs(y-CROSS)<40) return CLOSE;
         float dx=x-LEFT,dy=y-TOP;
+        if (x>=-126 && x< -8 && dy>=6*STEP && dy<6*STEP+HEIGHT) return 15;
         if (dx<0 || dx>=2*WIDTH+GAP || dy<0 || dy>=NAMES.length*STEP ||
                 dx%(WIDTH+GAP)>=WIDTH || dy%STEP>=HEIGHT) return NONE;
         return 2*(int)(dy/STEP)+(int)(dx/(WIDTH+GAP));
@@ -83,15 +86,22 @@ public final class OptionsMenu implements Disposable {
                 break;
             case 4:
                 enhanced=right;
-                if (save!=null) save.putBoolean("enhanced",right);
+                if (!right) cockpit=false;
+                if (save!=null) save.putBoolean("enhanced",right).putBoolean("cockpit",cockpit);
                 break;
             case 5:
                 mirror=right;
                 if (save!=null) save.putBoolean("mirror",right);
                 break;
             case 6:
+                cockpit=false;
                 freeCamera=right;
-                if (save!=null) save.putBoolean("freeCamera",right);
+                if (save!=null) save.putBoolean("freeCamera",right).putBoolean("cockpit",false);
+                break;
+            case 7:
+                if (!enhanced || cell!=15) return false;
+                cockpit=true;
+                if (save!=null) save.putBoolean("cockpit",true);
                 break;
         }
         if (save!=null) save.flush();
@@ -125,9 +135,17 @@ public final class OptionsMenu implements Disposable {
             float top=y+TOP+i*STEP;
             ui.text("title",NAMES[i],x-292,top+HEIGHT/2,24,false,.95f);
             boolean right=rightSelected(i);
+            if (i==6 && enhanced) {
+                ui.fill(x-126,top,118,HEIGHT,.13f,.19f,.24f,.95f);
+                if (cockpit) {
+                    ui.fill(x-126,top,118,HEIGHT,.01f,.39f,.54f,1);
+                    ui.fill(x-126,top+HEIGHT-4,118,4,.12f,.86f,1,1);
+                }
+                ui.text("title","COCKPIT",x-67,top+HEIGHT/2,20,true,cockpit?1:.78f);
+            }
             for(int j=0;j<2;j++) {
                 boolean enabled=j==0 || (i==0?rate.highSupported:i!=1 || view.hasTilt());
-                boolean current=(j==1)==right;
+                boolean current=(j==1)==right && !(i==6 && cockpit);
                 float left=x+LEFT+j*(WIDTH+GAP);
                 ui.fill(left,top,WIDTH,HEIGHT,.13f,.19f,.24f,enabled?.95f:.46f);
                 if (current) {

@@ -47,7 +47,7 @@ final class WeatherCycle {
 
     private double seconds;
     final Vector3 sun = new Vector3(), zenith = new Vector3(), haze = new Vector3(), scatter = new Vector3();
-    float phase, clouds, storm, rain, wet, headlights;
+    float phase, clouds, storm, rain, wet, headlights, night;
 
     WeatherCycle() { seek(0); }
 
@@ -79,7 +79,8 @@ final class WeatherCycle {
         wet=mix(a.wet,b.wet,t);
         // Low sun and heavy cloud both call for dipped lights. Smooth the two
         // transitions independently so passing showers need no clock changes.
-        headlights=Math.max(ramp((.205f-sun.y)/.082f),ramp((storm-.49f)/.41f));
+        night=ramp((float)(seconds-215)/28)*ramp((float)(PERIOD-seconds)/31);
+        headlights=Math.max(night,Math.max(ramp((.205f-sun.y)/.082f),ramp((storm-.49f)/.41f)));
     }
 
     private static float ramp(float f) {

@@ -25,7 +25,7 @@ import com.genius.drivers.world.DriveView.Control;
 public final class DriveHud implements Disposable {
     private final HashMap<String,Texture> pages = new HashMap<>();
     private final HashMap<String,TextureRegion> icons = new HashMap<>();
-    public boolean metric;
+    public boolean metric, cockpit;
     private static final Color WHITE = Color.valueOf("f7fbff");
     private static final Color SILVER = Color.valueOf("c6d0da");
     private static final Color GEAR = Color.valueOf("ffe360");
@@ -106,12 +106,12 @@ public final class DriveHud implements Disposable {
         beginCanvas(Canvas.INSTRUMENTS);
         float dialX = width - 72, dialY = Math.max(65, height/2 - 252);
         shapes.setColor(.02f,.04f,.06f,.34f);
-        shapes.circle(dialX,dialY,64,64);
+        if (!cockpit) shapes.circle(dialX,dialY,64,64);
         if (progress != null) drawProgressPanels(raceScreen);
         shapes.end();
         batch.setProjectionMatrix(projection);
         batch.begin();
-        readout(dialX, dialY, driver);
+        if (!cockpit) readout(dialX, dialY, driver);
         if (progress != null) drawProgressText(driver,raceScreen);
         batch.end();
     }

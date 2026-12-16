@@ -22,6 +22,7 @@ final class DriveLighting implements Disposable {
     private final ShaderProgram sun=program("sun"), probe=program("probe"), rain=program("rain");
     private final WeatherCycle weather;
     final SunShafts shafts=new SunShafts();
+    final StreetLights streets=new StreetLights();
     // One sampler for both cascades. The surface shader already uses all sixteen ES3 units.
     static final int CASCADE_SIZE=1024;
     static final float NEAR_SPAN=56, FAR_SPAN=224;
@@ -396,7 +397,7 @@ final class DriveLighting implements Disposable {
         if (filled==6) {
             reflections.getColorBufferTexture().bind(CUBE_UNIT);
         }
-        road.beginFrame();
+        road.beginFrame(shader);
     }
 
     float capture() { return blend; }

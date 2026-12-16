@@ -57,6 +57,7 @@ final class Sky implements Disposable {
             if (light==null) {
                 atmosphere(shader);
                 shader.setUniformf("u_phase",weather.phase);
+                shader.setUniformf("u_night",city!=null && (city.light.hour<6 || city.light.hour>=20)?1:weather.night);
             } else {
                 // The hangar keeps its own real-time clock and stays sheltered.
                 shader.setUniform3fv("u_sunDirection",light.direction,0,3);
@@ -65,6 +66,7 @@ final class Sky implements Disposable {
                 shader.setUniformf("u_scatter",1f,.74f,.47f);
                 shader.setUniformf("u_weather",.34f,0,0,0);
                 shader.setUniformf("u_phase",0f);
+                shader.setUniformf("u_night",0f);
             }
         }
         if (city!=null) {

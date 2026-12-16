@@ -21,6 +21,8 @@ final class Geometry implements Disposable {
         Texture texture;
         TerrainMaterial terrain;
         String name;
+        int lampKind;
+        float[] emitters;
         float[] vertices;
         short[] indices;
     }
@@ -112,6 +114,8 @@ final class Geometry implements Disposable {
             b.asShortBuffer().get(indices);
             b.position(b.position()+ni*2);
             for (short index : indices) if ((index & 65535)>=nv) throw new IllegalArgumentException("Bad index");
+            part.lampKind=StreetLights.kind(name);
+            part.emitters=StreetLights.extract(part.lampKind,vertices,indices);
             part.vertices=vertices;
             part.indices=indices;
             upload.parts.add(part);

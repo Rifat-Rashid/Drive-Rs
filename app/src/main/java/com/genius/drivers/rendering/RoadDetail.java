@@ -1,6 +1,7 @@
 package com.genius.drivers.rendering;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
@@ -15,10 +16,12 @@ import java.util.Map;
 final class RoadDetail implements Disposable {
     private static final String ROOT = "local/road-detail/";
     private static final int UNIT = 13;
+    private static final int FLOOR_UNIT = 7;
     private final Map<String, Material> parts = new HashMap<>();
     private final Output output;
     private Material current;
     private ShaderProgram program;
+    private Texture valleys;
 
     private static final class Material {
         final String path;
@@ -38,6 +41,12 @@ final class RoadDetail implements Disposable {
 
     RoadDetail() {
         this(new JsonReader().parse(Gdx.files.internal(ROOT + "index.json")), new Textures());
+        FileHandle field = Gdx.files.internal(ROOT + "valleys.png");
+        if (field.exists()) {
+            valleys = new Texture(field);
+            valleys.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+            valleys.setWrap(Texture.TextureWrap.ClampToEdge, Texture.TextureWrap.ClampToEdge);
+        }
     }
 
     RoadDetail(JsonValue index, Output output) {
@@ -53,6 +62,18 @@ final class RoadDetail implements Disposable {
     void beginFrame() {
         current = null;
         program = null;
+    }
+
+    void beginFrame(ShaderProgram shader) {
+        beginFrame();
+        // Outdoor views can use the showroom floor sampler for the terrain field.
+        // The packed map spans 10 km by 7 km. Render Z runs opposite its rows.
+        if (valleys != null) {
+            valleys.bind(FLOOR_UNIT);
+            shader.setUniformf("u_valleyScale", 1f / 10000, -1f / 7000);
+        } else {
+            shader.setUniformf("u_valleyScale", 0f, 0f);
+        }
     }
 
     boolean bind(String partName, ShaderProgram shader) {
@@ -81,6 +102,7 @@ final class RoadDetail implements Disposable {
     @Override public void dispose() {
         beginFrame();
         parts.clear();
+        if (valleys != null) valleys.dispose();
         output.dispose();
     }
 

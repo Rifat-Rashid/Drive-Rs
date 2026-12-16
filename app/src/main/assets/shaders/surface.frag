@@ -50,11 +50,14 @@ uniform vec3 u_sunDirection, u_haze, u_scatter, u_zenith;
 uniform vec4 u_weather; // cloud cover, storm, rainfall, road wetness
 uniform sampler2D u_waterBreakup;
 uniform float u_roadCapture;
+uniform float u_night;
+uniform int u_poolCount, u_trafficCount;
+uniform vec4 u_street[10], u_autoLamp[3], u_autoDir[3];
 
 vec3 sunlightColor() {
     float height = smoothstep(.075,.45,u_sunDirection.y);
     vec3 key = mix(vec3(1.97,.88,.315),vec3(1.33,1.35,1.23),height);
-    return key*(1.-.985*u_weather.y);
+    return key*(1.-.985*u_weather.y)*(1.-.96*u_night);
 }
 
 vec3 filmRGB(vec3 color) {
@@ -109,14 +112,42 @@ float daylight() {
     return min(scenery,vehicles);
 }
 
-// Derive tangent and bitangent from each road mesh's UVs, including mirrored islands.
-vec3 roadNormal(vec3 n,vec2 packedXY) {
+// Estimate relief in metres from packed slope, roughness and marking coverage.
+// Worn grooves sit below the slab. Painted stripes are slightly raised.
+float roadRelief(vec4 detail) {
+    vec2 slope=detail.rg*2.-1.;
+    float steepness=dot(slope,slope);
+    if (steepness>1.15) return 0.;
+    float wear=smoothstep(.64,.96,detail.b);
+    float groove=min(1.,3.*steepness);
+    return mix(-.012*wear-.006*groove,.002,detail.a);
+}
+
+// Use the mesh derivatives to convert a metric offset to UV on banked roads,
+// including mirrored islands. Keep both textures on the original mip footprint.
+vec3 roadSurface(vec3 n,out vec4 detail,out vec4 sampleColor) {
     vec3 x=-dFdx(ray), y=-dFdy(ray);
     vec2 a=dFdx(tex), b=dFdy(tex);
-    vec3 t=x*b.y-y*a.y, v=y*a.x-x*b.x;
     float det=a.x*b.y-a.y*b.x;
+    vec2 uv=tex;
+    detail=textureGrad(u_pavement,uv,a,b);
+    float d2=dot(ray,ray);
+    float height=dot(n,ray);
+    if (u_enhanced && d2<484. && height>.05 && abs(det)>=1e-12) {
+        vec3 across=cross(y,n), along=cross(n,x);
+        float area=dot(x,across);
+        if (abs(area)>1e-12) {
+            vec2 offset=a*dot(across,ray)+b*dot(along,ray);
+            float fade=(1.-smoothstep(49.,484.,d2))*(1.-.62*u_weather.w);
+            offset*=roadRelief(detail)*fade/(area*max(height,.16*sqrt(d2)));
+            uv+=clamp(offset,vec2(-.012),vec2(.012));
+            detail=textureGrad(u_pavement,uv,a,b);
+        }
+    }
+    sampleColor=textureGrad(u_tex,uv,a,b);
     if (abs(det)<1e-12) return n;
-    vec2 xy=packedXY*2.-1.;
+    vec3 t=x*b.y-y*a.y, v=y*a.x-x*b.x;
+    vec2 xy=detail.rg*2.-1.;
     // Padding outside a normal atlas island can encode impossible unit normals.
     if (dot(xy,xy)>1.15) return n;
     xy*=u_roadParams.y*sign(det);
@@ -170,13 +201,44 @@ vec3 clearcoat(vec3 base, vec3 probe, vec3 r, float edge, float gloss, bool glas
     return mix(base,source,fresnel*finish);
 }
 
+// Outdoors u_floor holds the terrain profile. R stores floor height in metres,
+// G varies the top of the layer and B measures shelter between nearby slopes.
+uniform vec2 u_valleyScale;
+float valleyDensity(vec3 p,float height) {
+    vec2 uv = p.xz*u_valleyScale + vec2(.5,3./7.);
+    vec3 field = textureLod(u_floor,uv,0.).rgb;
+    float above = p.y-255.*field.r;
+    return field.b*smoothstep(-9.,-2.,above)*(1.-smoothstep(0.,6.+field.g*height,above));
+}
+
+vec3 valleyFog(vec3 color,vec3 v,float distanceToEye,vec3 horizon) {
+    float stop = min(distanceToEye,312.);
+    if (u_city || u_valleyScale.x==0. || stop<=10. || min(u_eye.y,u_eye.y-v.y*stop)>=240.)
+        return color;
+    // Integrate only the air in front of the fragment. Fixed intervals keep the
+    // nearer banks stationary as distant scenery enters and leaves the view.
+    float cool = 1.-smoothstep(.09,.42,u_sunDirection.y);
+    float moisture = max(.48*u_weather.x,u_weather.w);
+    float height = 12.+5.*cool+9.*moisture;
+    vec3 span = clamp(stop-vec3(10.,72.,172.),vec3(0.),vec3(62.,100.,140.));
+    float column = span.x*valleyDensity(u_eye-v*(10.+.5*span.x),height);
+    if (span.y>0.) column+=span.y*valleyDensity(u_eye-v*(72.+.5*span.y),height);
+    if (span.z>0.) column+=span.z*valleyDensity(u_eye-v*(172.+.5*span.z),height);
+    float optical = column*(.0007+.002*cool+.0022*moisture)*(1.-.48*u_weather.z);
+    float daylight = smoothstep(-.08,.25,u_sunDirection.y);
+    vec3 mist = horizon*mix(vec3(.33,.40,.52),vec3(.96,.98,1.),daylight);
+    return mix(color,mist,optical/(1.+optical));
+}
+
 uniform vec2 u_shaftScale;
 vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
     float facing = clamp(dot(-v,u_sunDirection),0.,1.);
     float phase = facing*facing;
     vec3 horizon = mix(u_haze,u_scatter,phase*phase);
+    horizon=mix(horizon,vec3(.159,.18,.27),u_night);
     float density = (u_city ? .00056 : .00135) + .003*u_weather.y + .005*u_weather.z;
     float air = max(0.,distanceToEye/max(1.,u_worldScale)-14.)*density;
+    if (fog<1.) color = valleyFog(color,v,distanceToEye,horizon);
     color=mix(color,horizon,(air+fog)/(1.+air));
     if (u_shaftScale.x>0.) {
         // Stop in front of this surface. A single filtered lookup interpolates
@@ -238,6 +300,54 @@ uniform vec2 u_halfSize;
 uniform mat3 u_carAxes;
 uniform vec3 u_leftLamp,u_rightLamp;
 uniform float u_headlights;
+
+// The street and traffic light lists contain only nearby sources in this lens.
+vec3 roadLights(vec3 n,vec3 base,vec3 v,float gloss) {
+    vec3 point=u_eye-ray;
+    vec3 accent=vec3(0.);
+    if (u_poolCount>0) {
+        vec3 reflected=reflect(-v,n);
+        float warm=0.;
+        float shine=0.;
+        for (int i=0;i<u_poolCount;i++) {
+            vec3 d=u_street[i].xyz-point;
+            float d2=dot(d,d);
+            if (d2>625. || d.y<.1) continue;
+            float inv=inversesqrt(max(d2,.04));
+            vec3 l=d*inv;
+            float falloff=smoothstep(.43,.95,l.y)*(1.-smoothstep(285.,625.,d2));
+            float energy=falloff*u_street[i].w*(320./(55.+d2));
+            warm+=max(0.,dot(n,l))*energy;
+            float s=max(0.,dot(l,reflected));
+            s*=s; s*=s; s*=s; s*=s;
+            shine+=s*s*energy;
+        }
+        accent=vec3(1.,.62,.28)*u_night*((base+.014)*warm+gloss*.53*shine);
+    }
+    for (int i=0;i<u_trafficCount;i++) {
+        vec3 axis=u_autoDir[i].xyz;
+        vec3 delta=point-u_autoLamp[i].xyz;
+        float z=dot(axis,delta)-1.8;
+        if (z<0. || z>30.) continue;
+        float lateral=abs(dot(delta.xz,vec2(axis.z,-axis.x)))-.74;
+        float height=delta.y-(z+1.8)*axis.y-.12+.076*z;
+        vec2 p=vec2(lateral,height)/vec2(.51+.31*z,.32+.195*z);
+        float beam=1.-smoothstep(.02,1.28,dot(p,p));
+        vec3 light=-delta+vec3(0.,.12,0.);
+        float facing=max(0.,dot(n,light))*inversesqrt(max(dot(light,light),.04));
+        float power=beam*(1.-smoothstep(17.,30.,z))*facing/(.11+facing);
+        accent+=vec3(.79,.90,1.)*(base+.018)*power*2.8*u_autoLamp[i].w*u_headlights;
+    }
+    return accent;
+}
+
+float streetEmission() {
+    int type=(u_mode>>26)&3;
+    if (type==0) return 0.;
+    if (type==1) return float(normal.y<-.68 && tex.y>.42 && tex.y<.62);
+    if (type==2) return float(normal.y<-.44 && abs(tex.x-.54)<.013 && abs(tex.y-.475)<.021);
+    return float(normal.y<-.32 && tex.y<.48);
+}
 
 // Dipped beams, evaluated on actual receivers in the player's local frame.
 // A broad shoulder surrounds each hot spot, with a much sharper upper cutoff.
@@ -452,15 +562,12 @@ void main() {
         return;
     }
     bool ground = (u_mode & 32)!=0;
-    vec4 sampleColor = ground ? vec4(terrain((u_eye-ray).xz),1.) : texture(u_tex,tex);
-    vec4 albedo = ground ? sampleColor : sampleColor * tint;
     bool pavement = (u_mode & 2048)!=0;
-    vec4 detail;
+    vec4 sampleColor, detail;
     vec3 n=normalize(normal);
-    if (pavement) {
-        detail=texture(u_pavement,tex);
-        n=roadNormal(n,detail.rg);
-    }
+    if (pavement) n=roadSurface(n,detail,sampleColor);
+    else sampleColor = ground ? vec4(terrain((u_eye-ray).xz),1.) : texture(u_tex,tex);
+    vec4 albedo = ground ? sampleColor : sampleColor * tint;
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
     // When both tree levels are available, hand off coverage from the mesh to
     // its crossed cards with complementary, stable screen-space thresholds.
@@ -562,9 +669,15 @@ void main() {
             float sheen = smoothstep(.935,1.,facing);
             color += .058*sunlightColor()*sheen*sheen*visibility;
         }
-        if (!u_garage && u_headlights>0.) {
+        if (!u_garage) {
+            color *= mix(vec3(1.),vec3(.19,.25,.39),u_night);
             vec3 receiver = pavement ? mix(normal,n,.32) : n;
-            color += headlamps(receiver,diffuse);
+            if (u_headlights>0.) color += headlamps(receiver,diffuse);
+            if (u_night>0.) color+=vec3(3.5,1.76,.65)*streetEmission()*u_night;
+            if ((u_poolCount+u_trafficCount)>0 && dot(ray,ray)<16900.) {
+                float highlightStrength=pavement ? .06+.5*u_weather.w : painted ? gloss : .0;
+                color+=roadLights(receiver,diffuse,v,highlightStrength);
+            }
         }
         lit = filmRGB(color);
     } else {

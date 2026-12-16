@@ -1,5 +1,6 @@
 #version 300 es
 precision highp float;
+uniform float u_night;
 in vec3 direction;
 uniform sampler2D u_cloud;
 uniform sampler2D u_grid;
@@ -82,7 +83,9 @@ void main() {
             float beam=texture(u_grid,gl_FragCoord.xy*u_shaftScale).a;
             sky+=max(vec3(0.),1.-sky)*u_scatter*(.38*beam);
         }
-        result = vec4(sky,1.);
+        vec3 twilight=mix(vec3(.145,.165,.24),vec3(.022,.04,.095),smoothstep(.0,.55,d.y));
+        twilight+=sky*vec3(.03,.052,.092);
+        result = vec4(mix(sky,twilight,u_night),1.);
         return;
     }
     float altitude = max(0.,d.y);

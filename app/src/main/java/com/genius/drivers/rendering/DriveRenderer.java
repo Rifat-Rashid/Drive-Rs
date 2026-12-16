@@ -66,6 +66,8 @@ public final class DriveRenderer implements Disposable {
                     .rotate(Vector3.X,-wing.spoilerDegrees()).translate(0,-.2f,-2.136f);
         }
     }
+    public final Cockpit cockpit=new Cockpit();
+    private final FoliageBend bend=new FoliageBend();
     private final Vector2 halfSize=new Vector2();
     private Geometry car, hangar;
     private final Showcase showcase=new Showcase();
@@ -115,6 +117,8 @@ public final class DriveRenderer implements Disposable {
 
     public void setVehicle(VehicleConfig config, String base, String file, String id, float[] size) {
         if (post!=null) post.invalidate();
+        bend.reset();
+        cockpit.select(id,size,config);
         halfSize.set(size[0]*.5f,size[2]*.5f);
         bodyHeight=size[1];
         showcase.select(id);
@@ -126,8 +130,13 @@ public final class DriveRenderer implements Disposable {
         for (Geometry.Part p:car.parts) if (p.mount!=0 && !p.name.isEmpty()) wheelImages.add(p.name);
     }
 
+    public boolean holdWeather;
+
     public void advanceWeather(float delta) {
-        if (enhanced) weather.advance(delta);
+        if (enhanced) {
+            if (!holdWeather) weather.advance(delta);
+            bend.advance(delta);
+        }
     }
 
     public void setWeatherTime(float seconds) {
@@ -153,6 +162,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void bind(VehiclePhysics scene) {
+        bend.reset();
         if (post!=null) post.invalidate();
         if (scene==null && lighting!=null) lighting.invalidate();
         if (world!=null) world.bind(scene);
@@ -306,6 +316,7 @@ public final class DriveRenderer implements Disposable {
         boolean detail=enhanced && !garage && world!=null && testStraight==null;
         if (detail && foliage==null) foliage=new CloseFoliage();
         if (!detail && foliage!=null) {
+            bend.reset();
             foliage.dispose();
             foliage=null;
         }
@@ -395,8 +406,15 @@ public final class DriveRenderer implements Disposable {
         float headlights=city!=null && (city.light.hour<8 || city.light.hour>18) ? 1 : weather.headlights;
         if (lighting!=null) {
             lighting.bind(shader,camera,rear);
+            if (world==null || testStraight!=null) shader.setUniformf("u_valleyScale",0f,0f);
             lighting.shafts.bind(shader,rear);
             FoliageWind.bind(shader,weather);
+            if (!rear && foliage!=null) bend.bind(shader,s,halfSize,front);
+            else shader.setUniformi("u_bendCount",0);
+            float night=city!=null && (city.light.hour<6 || city.light.hour>=20)?1:weather.night;
+            cockpit.light=1-.84f*night-.38f*weather.storm*(1-night);
+            lighting.streets.bind(shader,camera,circuit==null?world.visible:circuit.visible,
+                    night,headlights,showTraffic?traffic:null,field);
             shader.setUniformf("u_worldScale",city==null ? DETAIL_SCALE : 1f);
             shader.setUniformf("u_foliageRange",VergeGrass.FADE_START,VergeGrass.FADE_END,
                     CloseFoliage.FADE_START,CloseFoliage.FADE_END);
@@ -461,7 +479,7 @@ public final class DriveRenderer implements Disposable {
                         bound=part.terrain;
                         bound.bind(shader);
                     }
-                    int flags=part.flags|16;
+                    int flags=part.flags|16|(lighting==null?0:part.lampKind);
                     if (lighting!=null && (flags&1)!=0) {
                         flags|=FoliageWind.mode(part.name);
                         if (near && foliage.hasTrees() && FoliageWind.isCard(flags)) flags|=FoliageWind.FAR;
@@ -477,7 +495,7 @@ public final class DriveRenderer implements Disposable {
         shader.bind();
         if (resolve) shader.setUniformi("u_resolve",2);
         actors(showTraffic,camera);
-        if (!rear) {
+        if (!rear && !(resolve && cockpit.active)) {
             paint(paint);
             if (resolve) {
                 shader.setUniformi("u_resolve",3);
@@ -591,6 +609,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     @Override public void dispose() {
+        cockpit.dispose();
         if (foliage!=null) foliage.dispose();
         if (flames!=null) flames.dispose();
         if (testStraight!=null) testStraight.dispose();

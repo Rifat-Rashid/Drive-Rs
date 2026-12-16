@@ -17,6 +17,40 @@ out vec3 ray;
 out vec4 tint;
 uniform highp int u_mode;
 uniform vec2 u_wind; // one turn per weather cycle, strength
+uniform int u_bendCount;
+uniform vec4 u_bendBounds;
+uniform vec4 u_bendPath[7], u_bendShape[7], u_bendForce[7];
+
+// The close-view grass and low, flexible leaf tips can brush the car. Its
+// footprint is followed by up to six grounded sweeps, aged at each endpoint.
+vec3 brushed(vec3 p,vec3 wind,int type,float tip) {
+    if (u_bendCount==0 || tip<=0. || any(lessThan(p.xz,u_bendBounds.xy))
+            || any(greaterThan(p.xz,u_bendBounds.zw))) return wind;
+    float best=0.;
+    vec2 push=vec2(0.);
+    for (int i=0;i<u_bendCount;i++) {
+        vec4 path=u_bendPath[i], shape=u_bendShape[i];
+        vec2 offset=p.xz-path.xy;
+        float t=clamp(dot(offset,path.zw)*shape.w,0.,1.);
+        vec2 side=(offset-t*path.zw)*shape.z;
+        float d2=dot(side,side);
+        if (d2>=1.) continue;
+        float h=p.y-(shape.x+t*shape.y);
+        float reach=type==6 ? 1.-smoothstep(.34,.79,abs(h-.23))
+                            : smoothstep(.04,.25,h)*(1.-smoothstep(.85,1.36,h));
+        vec4 drive=u_bendForce[i];
+        float weight=reach*(1.-smoothstep(.26,1.,d2))*mix(drive.z,drive.w,t);
+        if (weight>best) {
+            best=weight;
+            push=.21*drive.xy+.23*side;
+        }
+    }
+    // Fold the blade down and part it in the travel direction. Keep leaf-tip
+    // displacement small compared with the wind across the rest of the crown.
+    float bend=tip*best*(type==6 ? 1. : .18);
+    return mix(wind,p,.82*bend)+bend*vec3(push.x,-.23*bend,push.y);
+}
+
 // Shared by surface, directional shadow and reflection passes.
 vec3 inWind(vec3 p) {
     int type=(u_mode>>21)&7;
@@ -44,8 +78,9 @@ vec3 inWind(vec3 p) {
     float bend=treeCard ? .26 : type==6 ? .105 : .086;
     float broad=.28+.55*gust+.36*sway;
     vec3 ripple=vec3(.26,.16,-.21)*flutter;
-    p+=weight*u_wind.y*bend*(vec3(1.,0.,.30)*broad+(treeCard ? .15 : 1.)*ripple);
-    return p;
+    vec3 wind=p+weight*u_wind.y*bend*(vec3(1.,0.,.30)*broad+(treeCard ? .15 : 1.)*ripple);
+    if (type==6 || type==1 || type==2) return brushed(p,wind,type,weight);
+    return wind;
 }
 void main() {
     vec4 world = u_model * vec4(a_position, 1.);
