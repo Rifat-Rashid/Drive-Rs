@@ -96,6 +96,10 @@ public final class DriveRenderer implements Disposable {
     private WorldStream world;
     private CloseFoliage foliage;
     static final float WORLD_FAR=610f, DETAIL_SCALE=1.10f;
+    // Extend only the forward open-world horizon. Near vegetation and the
+    // short-range mirror retain their own visibility budgets.
+    static final float HORIZON_GAIN=1.05f, WORLD_SCALE=DETAIL_SCALE*HORIZON_GAIN;
+    static final float ENHANCED_FAR=WORLD_FAR*WORLD_SCALE;
     private CircuitScene circuit;
     private CourseProps barriers,items;
 
@@ -238,7 +242,7 @@ public final class DriveRenderer implements Disposable {
 
     private void drawProps(Camera camera,Geometry model,float[] poses) {
         ShaderProgram pass=camera==null?lighting.casterShader():shader;
-        boolean depthOnly=camera==null && lighting.depthOnly();
+        ShadowBatch depth=camera==null?lighting.shadowBatch():null;
         for (int i=0;i<poses.length;i+=VehiclePhysics.Props.STRIDE) {
             Coordinates.vector(position,poses[i],poses[i+1],poses[i+2]);
             float scale=poses[i+7];
@@ -246,13 +250,14 @@ public final class DriveRenderer implements Disposable {
                     : !camera.frustum.sphereInFrustum(position,2*scale)) continue;
             Coordinates.rotation(rotation,poses[i+3],poses[i+4],poses[i+5],poses[i+6]);
             transform.set(position,rotation).scale(scale,scale,scale);
-            pass.setUniformMatrix("u_model",transform);
+            if (depth==null) pass.setUniformMatrix("u_model",transform);
             for (Geometry.Part part:model.parts) {
-                if (!depthOnly) {
+                if (depth!=null) depth.add(part,transform);
+                else {
                     pass.setUniformi("u_mode",camera==null?part.flags:(part.flags|16));
                     part.texture.bind(0);
+                    part.mesh.render(pass,GL20.GL_TRIANGLES);
                 }
-                part.mesh.render(pass,GL20.GL_TRIANGLES);
             }
         }
         if (camera!=null) shader.setUniformMatrix("u_model",identity);
@@ -344,7 +349,7 @@ public final class DriveRenderer implements Disposable {
         if (hangar!=null) { hangar.dispose(); hangar=null; }
         if (floor!=null) { floor.dispose(); floor=null; }
         if (world!=null) {
-            float far=enhanced ? WORLD_FAR*DETAIL_SCALE : WORLD_FAR;
+            float far=enhanced ? ENHANCED_FAR : WORLD_FAR;
             if (camera.far!=far) {
                 camera.far=far;
                 camera.update();
@@ -470,7 +475,7 @@ public final class DriveRenderer implements Disposable {
             cockpit.light=1-.84f*night-.38f*weather.storm*(1-night);
             lighting.streets.bind(shader,camera,circuit==null?world.visible:circuit.visible,
                     night,headlights,showTraffic?traffic:null,field);
-            shader.setUniformf("u_worldScale",city==null ? DETAIL_SCALE : 1f);
+            shader.setUniformf("u_worldScale",city!=null ? 1f : rear || world==null ? DETAIL_SCALE : WORLD_SCALE);
             shader.setUniformf("u_foliageRange",VergeGrass.FADE_START,VergeGrass.FADE_END,
                     CloseFoliage.FADE_START,CloseFoliage.FADE_END);
             showcase.bindHeadlights(shader,carPose,headlights);
@@ -551,7 +556,8 @@ public final class DriveRenderer implements Disposable {
             if (barriers!=null) barriers.draw(camera,enhanced?1-.67f*weather.night:1);
             if (items!=null) items.draw(camera,enhanced?1-.67f*weather.night:1);
         }
-        if (lighting!=null && world!=null && circuit==null && testStraight==null) lighting.ocean.draw(camera,sky);
+        if (lighting!=null && world!=null && circuit==null && testStraight==null)
+            lighting.ocean.draw(camera,sky,rear?1f:HORIZON_GAIN);
         if (showroom==null) sky.draw(camera,garage ? light : null,city,enhanced);
         shader.bind();
         if (resolve) shader.setUniformi("u_resolve",2);
@@ -628,11 +634,11 @@ public final class DriveRenderer implements Disposable {
         carPose.set(position,rotation);
         boolean player=car==this.car;
         ShaderProgram pass=auxiliary?lighting.casterShader():shader;
-        boolean depthOnly=auxiliary && lighting.depthOnly();
+        ShadowBatch depth=auxiliary?lighting.shadowBatch():null;
         if (player) {
             // The road can reflect the player. Only the two depth passes skip textures.
-            showcase.drawDriver(pass,carPose,depthOnly);
-            equipment.drawWheels(pass,carPose,vehicle,s,input,showroom!=null,depthOnly);
+            showcase.drawDriver(pass,carPose,depth);
+            equipment.drawWheels(pass,carPose,vehicle,s,input,showroom!=null,depth);
         }
         // Cache only within this uninterrupted draw. Never reuse state across
         // another actor, a wheel replacement, or a GL context change.
@@ -650,6 +656,10 @@ public final class DriveRenderer implements Disposable {
                         .rotate(Vector3.Y,-input.steerDegrees[i]);
                 if ((part.flags & FIXED_HUB)==0) transform.rotateRad(Vector3.X,-s.spinRadians[i]);
             } else if (player && aero!=null) articulate(part.flags);
+            if (depth!=null) {
+                depth.add(part,transform);
+                continue;
+            }
             if (first || !java.util.Arrays.equals(lastTransform.val,transform.val)) {
                 pass.setUniformMatrix("u_model",transform);
                 lastTransform.set(transform);
@@ -664,14 +674,12 @@ public final class DriveRenderer implements Disposable {
                     gl.glBlendFuncSeparate(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA,GL20.GL_ZERO,GL20.GL_ONE);
                 else gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
             }
-            if (!depthOnly) {
-                int mode=auxiliary ? part.flags : part.flags & MATERIAL_BITS;
-                if (!auxiliary && showroom!=null && (part.mount!=0 || wheelImages.contains(part.name))) mode|=1024;
-                if (lastMode!=mode) pass.setUniformi("u_mode",mode);
-                if (lastTexture!=part.texture) part.texture.bind(0);
-                lastMode=mode;
-                lastTexture=part.texture;
-            }
+            int mode=auxiliary ? part.flags : part.flags & MATERIAL_BITS;
+            if (!auxiliary && showroom!=null && (part.mount!=0 || wheelImages.contains(part.name))) mode|=1024;
+            if (lastMode!=mode) pass.setUniformi("u_mode",mode);
+            if (lastTexture!=part.texture) part.texture.bind(0);
+            lastMode=mode;
+            lastTexture=part.texture;
             part.mesh.render(pass,GL20.GL_TRIANGLES);
         }
         if (glass) {

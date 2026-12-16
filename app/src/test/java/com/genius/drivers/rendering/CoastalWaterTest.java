@@ -30,7 +30,7 @@ public final class CoastalWaterTest {
     }
 
     @Test public void gridCoversViewWithUniformNearSpacing() {
-        assertTrue(CoastalWater.coordinate(100)>DriveRenderer.WORLD_FAR*DriveRenderer.DETAIL_SCALE+10);
+        assertTrue(CoastalWater.coordinate(100)>DriveRenderer.ENHANCED_FAR+10);
         for (int i=-99;i<=99;i++) {
             float x=CoastalWater.coordinate(i);
             assertEquals(-x,CoastalWater.coordinate(-i),0);

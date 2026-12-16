@@ -16,7 +16,7 @@ final class WorldStream implements Disposable {
     private static final String STRUCTURES="local/structures/";
     private static final int SIDE=500;
     // Start streaming just ahead of the far plane to cover the chase camera and decoding time.
-    static final float MARGIN=DriveRenderer.WORLD_FAR*DriveRenderer.DETAIL_SCALE+35-SIDE;
+    static final float MARGIN=DriveRenderer.ENHANCED_FAR+35-SIDE;
     private int edgeX,edgeZ,nearCount;
     private final ExecutorService worker=Executors.newSingleThreadExecutor(task->new Thread(task,"World data"));
     private final Map<String,Texture> textures=new HashMap<>();

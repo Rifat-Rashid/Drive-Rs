@@ -113,7 +113,7 @@ public final class CloseFoliageTest {
         assertEquals(18,VergeGrass.PLANES*6);
         assertEquals(31.9f,VergeGrass.FADE_END,.0001f);
         assertEquals(68.2f,CloseFoliage.FADE_END,.0001f);
-        assertEquals(671,DriveRenderer.WORLD_FAR*DriveRenderer.DETAIL_SCALE,.001f);
+        assertEquals(1.10f,DriveRenderer.DETAIL_SCALE,0);
         assertTrue(VergeGrass.REACH>VergeGrass.FADE_END);
         assertTrue(VergeGrass.RADIUS*VergeGrass.SIDE>=VergeGrass.REACH);
         for (int cx:new int[]{-249,-1,0,1,249}) for (int cz:new int[]{-149,0,199}) {

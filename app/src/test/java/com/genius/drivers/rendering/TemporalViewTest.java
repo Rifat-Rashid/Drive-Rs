@@ -14,7 +14,7 @@ public final class TemporalViewTest {
 
     public TemporalViewTest() {
         camera.near=.16f;
-        camera.far=671;
+        camera.far=DriveRenderer.ENHANCED_FAR;
         camera.fieldOfView=62;
         camera.viewportWidth=WIDTH;
         camera.viewportHeight=HEIGHT;

@@ -116,7 +116,7 @@ final class CoastalWater implements Disposable {
         grid.setIndices(triangles);
     }
 
-    void draw(Camera camera,Sky sky) {
+    void draw(Camera camera,Sky sky,float horizonGain) {
         if (!available() || !camera.frustum.boundsInFrustum(bounds)) return;
         if (grid==null) prepare();
         GL20 gl=Gdx.gl;
@@ -124,6 +124,7 @@ final class CoastalWater implements Disposable {
         shader.setUniformMatrix("u_viewProjection",camera.combined);
         shader.setUniformf("u_eye",camera.position);
         shader.setUniformf("u_clock",(float)seconds);
+        shader.setUniformf("u_horizonGain",horizonGain);
         shader.setUniform3fv("u_center",center,0,3);
         shader.setUniformf("u_extent",extent[0],extent[1]);
         shader.setUniform3fv("u_intensity",intensity,0,3);

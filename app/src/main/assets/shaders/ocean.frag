@@ -6,7 +6,7 @@ uniform highp sampler2D u_depth;
 uniform sampler2D u_detail, u_cloud;
 uniform vec3 u_eye, u_translucency, u_fog, u_optics, u_sun, u_haze, u_zenith;
 uniform vec4 u_bumpTiling, u_bumpSpeed01, u_bumpSpeed23, u_sky;
-uniform float u_clock;
+uniform float u_clock, u_horizonGain;
 out vec4 result;
 
 vec2 ripple(vec2 uv) {
@@ -60,7 +60,7 @@ void main() {
     body += vec3(.06,.215,.168)*sun*crest*(.32+.68*light);
     float sunDot = max(dot(ray,u_sun),0.);
     vec3 glint = sun*vec3(1.,.94,.76)*(.13*pow(sunDot,75.)+1.32*pow(sunDot,1800.));
-    float fog = smoothstep(74.,615.,distanceToEye);
+    float fog = smoothstep(74.,615.,distanceToEye/max(1.,u_horizonGain));
     float through = .57*(1.-absorption)*(1.-reflection)*(1.-fog);
     vec3 color = body*(1.-through-reflection)+sky*reflection+glint;
     result = vec4(mix(color,haze,fog),1.-through);

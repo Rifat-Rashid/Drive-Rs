@@ -40,10 +40,17 @@ public final class WorldStreamTest {
     }
 
     @Test public void horizonCoversFarPlaneAcrossSignedEdgesAndKeepsSimulationLocal() {
-        for (float x:new float[]{-1000f,-500.01f,-250f,-.01f,0,205,250,295,499.99f,500}) {
+        assertEquals(610,DriveRenderer.WORLD_FAR,0);
+        assertEquals(671*1.05f,DriveRenderer.ENHANCED_FAR,.001f);
+        assertEquals(632.5f*1.05f,575*DriveRenderer.WORLD_SCALE,.001f);
+        assertEquals(35,WorldStream.MARGIN+500-DriveRenderer.ENHANCED_FAR,.001f);
+        assertTrue(WorldStream.MARGIN<250);
+        assertTrue(DriveRenderer.ENHANCED_FAR<Math.hypot(500,500));
+        float[] positions={-1000,-500.01f,-296,-250,-204,-.01f,0,204,205,239,240,250,260,261,295,296,499.99f,500};
+        for (float x:positions) {
             int cx=WorldStream.cell(x);
             assertEquals(0,WorldStream.edge(x,cx,false));
-            for (float z:new float[]{-500.01f,-250f,0,205,250,499.99f}) {
+            for (float z:positions) {
                 int cz=WorldStream.cell(z),core=0,extra=0;
                 int ex=WorldStream.edge(x,cx,true),ez=WorldStream.edge(z,cz,true);
                 for (int i=-2;i<=2;i++) for (int j=-2;j<=2;j++) {
@@ -55,7 +62,7 @@ public final class WorldStreamTest {
                     if (far) extra++;
                     float dx=Math.max(0,Math.abs(x-(cx+i+.5f)*500)-250);
                     float dz=Math.max(0,Math.abs(z-(cz+j+.5f)*500)-250);
-                    if (Math.hypot(dx,dz)<=671) assertTrue(near || far);
+                    if (Math.hypot(dx,dz)<=DriveRenderer.ENHANCED_FAR) assertTrue(near || far);
                 }
                 assertEquals(9,core);
                 assertEquals((Math.abs(ex)+Math.abs(ez))*3,extra);

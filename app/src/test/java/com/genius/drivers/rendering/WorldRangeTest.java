@@ -51,7 +51,7 @@ public final class WorldRangeTest {
     @Test public void currentTemporalSampleControlsEdgeVisibility() {
         PerspectiveCamera camera=new PerspectiveCamera();
         camera.near=.16f;
-        camera.far=671;
+        camera.far=DriveRenderer.ENHANCED_FAR;
         camera.fieldOfView=90;
         camera.viewportWidth=camera.viewportHeight=128;
         camera.update(false);

@@ -20,6 +20,8 @@ final class DriveLighting implements Disposable {
     private static final int PROBE_UNIT=9, STATIC_UNIT=10, MOVING_UNIT=11, CUBE_UNIT=12, CONTACT_UNIT=15;
     private static final float CONTACT_WIDTH=18, CONTACT_HEIGHT=12;
     private final ShaderProgram sun=program("sun"), probe=program("probe"), rain=program("rain");
+    private final ShaderProgram depth=ShadowBatch.program();
+    private final ShadowBatch shadows=new ShadowBatch(), undersides=new ShadowBatch();
     private final WeatherCycle weather;
     final SunShafts shafts=new SunShafts();
     final StreetLights streets=new StreetLights();
@@ -203,14 +205,23 @@ final class DriveLighting implements Disposable {
             landscape.dirty=false;
         }
         sunCamera(moving,position,62,28,false);
-        cars.begin();
-        gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
-        start(moving,sun);
+        pass=moving;
+        program=depth;
+        shadows.begin(moving,cars.dirty);
     }
 
     void endShadows() {
-        cars.end();
+        finish(shadows,cars);
         Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
+    }
+
+    private void finish(ShadowBatch batch,Depth target) {
+        if (!batch.update(pass)) return;
+        target.begin();
+        Gdx.gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
+        batch.draw(depth);
+        target.end();
+        target.dirty=false;
     }
 
     /** Measure actual clearance to the underside of nearby vehicles and props.
@@ -223,12 +234,12 @@ final class DriveLighting implements Disposable {
         underneath.direction.set(Vector3.Y);
         underneath.up.set(Vector3.Z);
         underneath.update();
-        contacts.begin();
-        Gdx.gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
-        start(underneath,sun);
+        pass=underneath;
+        program=depth;
+        undersides.begin(underneath,contacts.dirty);
     }
 
-    void endContacts() { contacts.end(); }
+    void endContacts() { finish(undersides,contacts); }
 
     /** A single local plane resolves parallax close to the driver. Beyond its
      * valid range or on a different grade the road falls back to the cube. */
@@ -305,7 +316,7 @@ final class DriveLighting implements Disposable {
     }
 
     void endReflection(Sky sky,CityLight city,boolean openWorld) {
-        if (openWorld) ocean.draw(lens,sky);
+        if (openWorld) ocean.draw(lens,sky,1);
         sky.draw(lens,null,city,true);
         reflections.end();
         face=(face+1)%6;
@@ -365,7 +376,9 @@ final class DriveLighting implements Disposable {
     }
 
     ShaderProgram casterShader() { return program; }
-    boolean depthOnly() { return program==sun; }
+    ShadowBatch shadowBatch() {
+        return program!=depth ? null : pass==moving ? shadows : undersides;
+    }
 
     void vehicleTint(Material material,float brake) {
         if (program!=probe) return;
@@ -393,7 +406,7 @@ final class DriveLighting implements Disposable {
     void bind(ShaderProgram shader,PerspectiveCamera camera,boolean rear) {
         bindSun(shader);
         shader.setUniformf("u_roadCapture",blend);
-        shader.setUniformMatrix("u_movingVP",moving.combined);
+        shader.setUniformMatrix("u_movingVP",shadows.projection);
         cars.getColorBufferTexture().bind(MOVING_UNIT);
         contacts.getColorBufferTexture().bind(CONTACT_UNIT);
         shader.setUniformf("u_contactScale",1/CONTACT_WIDTH,1/CONTACT_HEIGHT);
@@ -436,7 +449,7 @@ final class DriveLighting implements Disposable {
 
     void invalidate() {
         previous.clear();
-        landscape.dirty=reflections.dirty=true;
+        landscape.dirty=reflections.dirty=cars.dirty=contacts.dirty=true;
         puddleImage=null;
     }
 
@@ -447,6 +460,7 @@ final class DriveLighting implements Disposable {
         if (puddles!=null) puddles.dispose();
         reflections.dispose();
         road.dispose();
+        depth.dispose();
         sun.dispose();
         probe.dispose();
         rain.dispose();
