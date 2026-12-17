@@ -88,4 +88,37 @@ public final class AlpinePackTest {
             assertEquals(x==24?16:0,blocks.collect(positions));
         }
     }
+
+    @Test public void onlyAlpineCellsClassifySharedWinterSurfaces() {
+        String[] textures={"1c95b697099be618b47c.png","480e39a6e86cd0ba6282.png",
+                "510d4709b1165ba67eca.png","c5764a2d8420d1e1f57c.png","alpine_masonry.png",
+                "alpine_portals.png","alpine_water.png"};
+        int[] expected={AlpinePack.ROAD,AlpinePack.SHOULDER,AlpinePack.CONIFER,
+                AlpinePack.CONIFER,AlpinePack.STONE,0,0};
+        for (int x:new int[]{4000,5000}) {
+            TerrainMaterial material=new TerrainMaterial(new JsonReader().parse(
+                    "{x:"+x+",z:0,base:ground,mask:weights,layers:[a,b,c,d],scale:[1,1,1,1]}"));
+            for (int i=0;i<textures.length;i++) {
+                int raw=expected[i]==AlpinePack.CONIFER?1:0;
+                byte[] name=textures[i].getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+                ByteBuffer data=ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN);
+                data.putInt(1).putInt(0).putFloat(0).putFloat(0).putFloat(0);
+                data.putInt(raw).putInt(name.length).put(name).putInt(3).putInt(3);
+                for (int j=0;j<3;j++) {
+                    data.putFloat(x+(j==1?1:0)).putFloat(300).putFloat(j==2?1:0);
+                    data.putFloat(0).putFloat(1).putFloat(0).putFloat(0).putFloat(0).putInt(-1);
+                }
+                data.putShort((short)0).putShort((short)1).putShort((short)2).flip();
+                try (Geometry.Upload upload=Geometry.prepare("local/chunks/",data,null,material)) {
+                    Geometry.Part part=upload.parts.get(0);
+                    assertEquals(raw | (x==5000?expected[i]:0),part.flags);
+                    assertNotNull(part.ranges);
+                    WorldDrawList.Pass queue=new WorldDrawList.Pass();
+                    queue.add(part,new WorldRange());
+                    assertEquals(raw==1?SurfacePrograms.Pass.VEGETATION:SurfacePrograms.Pass.ROADS,
+                            SurfacePrograms.world(raw==1?2:0,queue));
+                }
+            }
+        }
+    }
 }

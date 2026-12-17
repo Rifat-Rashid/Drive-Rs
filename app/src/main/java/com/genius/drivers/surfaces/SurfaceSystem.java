@@ -10,6 +10,7 @@ import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.physics.DriveCommand;
+import com.genius.drivers.physics.AlpineWinter;
 import com.genius.drivers.physics.VehicleConfig;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.simulation.SuperDriftController;
@@ -59,6 +60,8 @@ public final class SurfaceSystem implements Disposable {
         TireTracks tracks;
         TireParticles emitter;
         float pressure, slip, forward, markDelta, warmth;
+        int layer;
+        boolean snowy;
         float primary = -1, secondary = -1;
         int last = -1;
 
@@ -70,6 +73,7 @@ public final class SurfaceSystem implements Disposable {
         void reset() {
             beach.clear();
             surface = null;
+            snowy=false;
             markDelta = warmth = 0;
             primary = secondary = -1;
             last = -1;
@@ -208,6 +212,7 @@ public final class SurfaceSystem implements Disposable {
                 driver.setSurface(i, 1, false, false, false);
                 continue;
             }
+            w.layer = s.hitLayer[i];
             boolean road = s.hitLayer[i] != 9;
             Surface row = contacts == null ? rows[road ? 0 : 1] : contacts[i];
             w.point.set(s.hitX[i], s.hitY[i], s.hitZ[i]);
@@ -244,7 +249,11 @@ public final class SurfaceSystem implements Disposable {
     /** Apply to the same fixed-step command as steering, tire forces and aero. */
     public void applyResistance(DriveCommand command) {
         if (!atCoast) return;
-        for (Wheel w:wheels) w.beach.resist(command,w.point,center,w.velocity,w.pressure,load,w.slip);
+        for (int i=0;i<wheels.length;i++) {
+            Wheel w=wheels[i];
+            if (w.surface!=null && w.surface.water) command.waterContact(i);
+            w.beach.resist(command,w.point,center,w.velocity,w.pressure,load,w.slip);
+        }
     }
 
     static float fraction(float low, float high, float x) {
@@ -264,13 +273,21 @@ public final class SurfaceSystem implements Disposable {
     /** The Enhanced ground shader stamps these contacts with its own ageing.
      * Keep the normal skid strips on asphalt and on dry off-road surfaces. */
     public void useTerrainRelief(boolean sand,boolean mud) {
+        useTerrainRelief(sand,mud,null);
+    }
+
+    public void useTerrainRelief(boolean sand,boolean mud,AlpineWinter winter) {
         sandRelief=sand;
         mudRelief=mud;
+        for (Wheel w:wheels) {
+            w.snowy=w.surface!=null && !w.surface.water && winter!=null && winter.enabled()
+                    && winter.coverage(w.layer,w.point.x,w.point.y,w.point.z)>.12f;
+        }
     }
 
     void mark(Wheel w, float dt) {
         boolean sand=w.surface==rows[2] && w.beach.sand>0;
-        if ((sand && sandRelief) || (mudRelief && w.surface==rows[1])) {
+        if (w.snowy || (sand && sandRelief) || (mudRelief && w.surface==rows[1])) {
             w.markDelta=0;
             w.last=-1;
             return;
@@ -301,7 +318,7 @@ public final class SurfaceSystem implements Disposable {
     void emit(Wheel w, float dt, boolean drifting, float mph, float throttle, float brake) {
         TireParticles e = w.surface == null ? null : w.surface.particles;
         // The wave renderer owns Enhanced spray. Do not also spawn the flat water emitter.
-        if (w.beach.depth>0) e=null;
+        if (w.beach.depth>0 || w.snowy) e=null;
         float dust=w.surface==rows[2] && w.beach.sand>0 ? w.beach.dust() : 1;
         if (dust<.01f) e=null;
         if (e == null || e != w.emitter) w.primary = w.secondary = -1;

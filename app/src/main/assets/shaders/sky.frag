@@ -17,6 +17,7 @@ out vec4 result;
 uniform vec3 u_sunDirection, u_haze, u_scatter, u_zenith;
 uniform vec4 u_weather; // cloud cover, storm, rainfall, road wetness
 uniform float u_phase;
+uniform float u_whiteout;
 
 vec3 weatherSky(vec3 d) {
     float h = max(0.,d.y);
@@ -73,6 +74,9 @@ vec3 weatherSky(vec3 d) {
     sky += sunlight*opening*(.39*scatter+.68*core)*smoothstep(0.,.13,h);
     float disc = smoothstep(.99977,.99984,facing);
     sky = mix(sky,vec3(1.,1.,.937),disc*opening);
+    // Snow scatters against the cloud deck as well as distant geometry.
+    // Let the peaks disappear into a continuous horizon during a squall.
+    if (u_whiteout>0.) sky=mix(sky,haze,u_whiteout*(.96-.43*smoothstep(0.,.55,h)));
     return u_garage ? sky*clamp(u_power,.12,1.) : sky;
 }
 

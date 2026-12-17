@@ -56,6 +56,7 @@ final class Sky implements Disposable {
         shader.setUniformi("u_garage",light!=null?1:0);
         shader.setUniformi("u_city",city==null?0:1);
         if (enhanced) {
+            shader.setUniformf("u_whiteout",weather.whiteout);
             if (light==null) {
                 atmosphere(shader);
                 shader.setUniformf("u_phase",weather.phase);

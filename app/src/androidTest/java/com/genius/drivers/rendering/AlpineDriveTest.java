@@ -10,6 +10,7 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.MainActivity;
+import com.genius.drivers.physics.AlpineWinter;
 import com.genius.drivers.physics.DriveCommand;
 import com.genius.drivers.physics.VehicleConfig;
 import com.genius.drivers.physics.VehiclePhysics;
@@ -32,6 +33,8 @@ import static org.junit.Assume.assumeTrue;
 /** Opt in with -e alpineDrive 1. The values gates and scan run either part separately.
  * Use sections for four input-only drives, course for the entire ordered sprint or
  * lakes for a controlled shore entry, dry baseline and viaduct crossing.
+ * Use winter for grip and braking comparisons on the same Stelvio descent, or
+ * wintercourse for a complete sprint with wet pavement and maximum snow and ice.
  * Uses the installed navigation polyline as a reference independent of cooked collision. */
 @RunWith(AndroidJUnit4.class)
 public final class AlpineDriveTest {
@@ -39,8 +42,9 @@ public final class AlpineDriveTest {
 
     @Test public void installedRoads() throws Exception {
         String mode=InstrumentationRegistry.getArguments().getString("alpineDrive","");
-        boolean piloted=mode.equals("sections") || mode.equals("course") || mode.equals("lakes");
-        assumeTrue("Supply alpineDrive=1, gates, scan, sections, course or lakes",
+        boolean piloted=mode.equals("sections") || mode.equals("course") || mode.equals("lakes")
+                || mode.equals("winter") || mode.equals("wintercourse");
+        assumeTrue("Supply alpineDrive=1, gates, scan, sections, course, lakes, winter or wintercourse",
                 piloted || mode.equals("1") || mode.equals("gates") || mode.equals("scan"));
         String report=piloted?mode:"drives", detail=piloted?mode+"-trace":"stations";
         Context app=InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -63,6 +67,7 @@ public final class AlpineDriveTest {
         final boolean survey;
         final Pilot pilot;
         final LakeDrive water;
+        final WinterDrive snow;
         TrafficSystem traffic;
         WorldStream world;
         VehiclePhysics physics;
@@ -77,8 +82,10 @@ public final class AlpineDriveTest {
         Probe(String mode,PrintWriter drive,PrintWriter scan) {
             this.drive=drive;
             this.scan=scan;
-            pilot=(mode.equals("sections") || mode.equals("course"))?new Pilot(mode.equals("course")):null;
+            boolean course=mode.equals("course") || mode.equals("wintercourse");
+            pilot=(mode.equals("sections") || course)?new Pilot(course,mode.equals("wintercourse")):null;
             water=mode.equals("lakes")?new LakeDrive():null;
+            snow=mode.equals("winter")?new WinterDrive():null;
             survey=!mode.equals("gates");
             gate=mode.equals("scan")?4:0;
         }
@@ -107,13 +114,110 @@ public final class AlpineDriveTest {
             traffic=new TrafficSystem();
             world=new WorldStream(traffic);
             world.bind(physics);
-            if (water!=null) water.prepare(car);
+            if (snow!=null) snow.prepare(car);
+            else if (water!=null) water.prepare(car);
             else if (pilot!=null) pilot.prepare(car);
             else {
                 drive.println("run,step,x,y,z,vx,vy,vz,gas,steer,gear,paved,impacts");
                 scan.println("station,x,y,z,center,left,right,clear,cover,leftWall,rightWall,bendRad,seam");
             }
             Log.i(TAG,car.getString("id")+" stations="+n);
+        }
+
+        /** Accelerate from rest, then brake at 36 km/h down one 9% grade. Each run
+         * starts from the same pose. Only pedals are used after the initial reset. */
+        private final class WinterDrive {
+            final String[] names={"dry","rain","legacy","thaw","snow","ice"};
+            final float[] stops=new float[names.length];
+            final AlpineWinter winter=new AlpineWinter();
+            SurfaceSystem effects;
+            float wet,entrySpeed,entryX,entryZ,peakIce,peakSnow;
+            int brakeTick;
+
+            void prepare(JsonValue car) {
+                effects=new SurfaceSystem(config,car.require("tire"));
+                drive.println("run,wetness,snow,ice,entryMps,brakeTick,brakeTicks,brakingMetres,endMps");
+                scan.println("run,step,x,y,z,speed,gas,brake,paved,snow,ice,slip,brakingMetres,impacts");
+            }
+
+            boolean run() {
+                String name=names[gate];
+                if (step==0) {
+                    int a=2117*3,b=2129*3;
+                    float x=nav[a],z=nav[a+2];
+                    if (!ready(x,z)) return false;
+                    float yaw=(float)Math.toDegrees(Math.atan2(nav[b]-x,nav[b+2]-z));
+                    physics.reset(x,nav[a+1]+clearance,z,yaw);
+                    command.reset(config);
+                    controller.reset();
+                    effects.reset();
+                    brakeTick=-1;
+                    peakIce=peakSnow=0;
+                    wet=(gate==1 || gate==3 || gate==5)?1:0;
+                    winter.update(gate>=2,gate!=2,gate>=4?1:0,wet,gate==3?.45f:.22f,0);
+                }
+                VehicleState s=physics.state();
+                for (int i=0;i<48;i++) {
+                    if (step%4==0) {
+                        assertTrue(world.update(s.x,s.z,true));
+                        assertTrue(world.loaded(s.x,s.z));
+                    }
+                    float speed=(float)Math.hypot(s.vx,s.vz);
+                    if (brakeTick<0 && speed>=10) {
+                        brakeTick=step;
+                        entrySpeed=speed;
+                        entryX=s.x;
+                        entryZ=s.z;
+                    }
+                    float gas=step<150 || brakeTick>=0?0:1;
+                    float brake=brakeTick<0?0:1;
+                    float distance=brakeTick<0?0:(float)Math.hypot(s.x-entryX,s.z-entryZ);
+                    int paved=0;
+                    float snow=0,ice=0,slip=0;
+                    for (int w=0;w<config.count;w++) {
+                        if (!AlpineWinter.isRoad(s.hitLayer[w])) continue;
+                        paved++;
+                        snow+=winter.roadSnow(s.hitX[w],s.hitY[w],s.hitZ[w])/config.count;
+                        ice+=winter.roadIce(s.hitX[w],s.hitY[w],s.hitZ[w])/config.count;
+                        slip+=Math.abs(s.forwardSlip[w])/config.count;
+                    }
+                    peakSnow=Math.max(peakSnow,snow);
+                    peakIce=Math.max(peakIce,ice);
+                    scan.println(name+","+step+","+s.x+","+s.y+","+s.z+","+speed+","+gas+","+brake+
+                            ","+paved+","+snow+","+ice+","+slip+","+distance+","+s.impactCount);
+                    if (step>=150) {
+                        assertEquals(name+" contact",config.count,paved);
+                        assertEquals(name+" chassis impact",0,s.impactCount);
+                    }
+                    if (brakeTick>=0 && speed<.8f) {
+                        stops[gate]=distance;
+                        String result=name+","+wet+","+peakSnow+","+peakIce+","+entrySpeed+","+brakeTick+
+                                ","+(step-brakeTick)+","+distance+","+speed;
+                        Log.i(TAG,result);
+                        drive.println(result);
+                        drive.flush();
+                        scan.flush();
+                        assertEquals("Consistent braking entry",10,entrySpeed,.16f);
+                        if (gate==5) assertTrue("Crossed an icy patch",peakIce>.5f);
+                        step=0;
+                        if (++gate<names.length) return false;
+                        assertTrue("Legacy snow should extend braking vs dry asphalt",stops[2]>stops[0]);
+                        assertTrue("Snow should extend braking vs thaw",stops[4]>stops[3]);
+                        assertTrue("Ice should extend braking vs rain",stops[5]>stops[1]);
+                        assertTrue("Ice should extend braking vs snow",stops[5]>stops[4]);
+                        return true;
+                    }
+                    controller.setInput(0,gas,brake,0);
+                    effects.sampleCoast(s,controller,null);
+                    controller.step(s,command);
+                    effects.applyResistance(command);
+                    physics.setPlayerMph(controller.mph());
+                    physics.step(command,wet,winter);
+                    controller.update(VehiclePhysics.STEP);
+                    assertTrue("Did not finish braking "+name,++step<1400);
+                }
+                return false;
+            }
         }
 
         /** Drive the same shore twice with identical player inputs and terrain. In the dry
@@ -266,23 +370,27 @@ public final class AlpineDriveTest {
          * respawns, traffic or AI handling. Follow the ordered centreline, including switchbacks. */
         private final class Pilot {
             final AlpineSprint sprint;
+            final AlpineWinter winter;
             final int[][] runs;
             final String[] names;
             float[] speedPlan;
             float wheelbase,rear,lock,lateral,along,distance;
-            int minPaved,impacts,previousTick;
+            int minPaved,impacts,previousTick,snowTicks,iceTicks;
 
-            Pilot(boolean course) {
+            Pilot(boolean course,boolean storm) {
                 sprint=course?new AlpineSprint():null;
+                winter=storm?new AlpineWinter():null;
+                if (storm) winter.update(true,true,1,1,.22f,0);
                 runs=course?new int[][]{{4,4733}}:new int[][]{
                         {266,389},{1031,1172},{2156,2228},{3790,4044}};
-                names=course?new String[]{"course"}:new String[]{
+                names=course?new String[]{storm?"wintercourse":"course"}:new String[]{
                         "StMoritz","Bernina","Stelvio","Livigno"};
             }
 
             void prepare(JsonValue car) {
                 assertEquals("Recheck station ranges for this Alpine revision",4739,nav.length/3);
-                drive.println("run,start,end,ticks,metres,peakMps,maxLateral,minPaved,impacts");
+                drive.println("run,start,end,ticks,metres,peakMps,maxLateral,minPaved,impacts"+
+                        (winter==null?"":",snowTicks,iceTicks"));
                 scan.println("run,step,station,x,y,z,vx,vy,vz,goalMps,gas,brake,steer,lateral,gear,paved,impacts");
                 float front=0;
                 for (float p:config.wheelZ) { front=Math.max(p,front); rear=Math.min(p,rear); }
@@ -370,7 +478,16 @@ public final class AlpineDriveTest {
                     controller.step(s,command);
                     physics.setPlayerMph(controller.mph());
                     float x=s.x,z=s.z;
-                    physics.step(command);
+                    if (winter==null) physics.step(command);
+                    else {
+                        // The first grounded tire is a reproducible exposure sample.
+                        for (int w=0;w<config.count;w++) if (AlpineWinter.isRoad(s.hitLayer[w])) {
+                            if (winter.roadSnow(s.hitX[w],s.hitY[w],s.hitZ[w])>.1f) snowTicks++;
+                            if (winter.roadIce(s.hitX[w],s.hitY[w],s.hitZ[w])>.2f) iceTicks++;
+                            break;
+                        }
+                        physics.step(command,1,winter);
+                    }
                     controller.update(VehiclePhysics.STEP);
                     if (sprint!=null) sprint.step(s);
                     locate(s);
@@ -396,8 +513,9 @@ public final class AlpineDriveTest {
                     }
                     if (index>=end*3) {
                         if (sprint!=null) assertTrue("Ordered finish not credited",sprint.finished());
+                        if (winter!=null) assertTrue("Missing winter contacts",snowTicks>0 && iceTicks>0);
                         String result=name+","+start+","+end+","+step+","+distance+","+peak+","+maxError+
-                                ","+minPaved+","+impacts;
+                                ","+minPaved+","+impacts+(winter==null?"":","+snowTicks+","+iceTicks);
                         Log.i(TAG,result);
                         drive.println(result);
                         drive.flush();
@@ -517,6 +635,7 @@ public final class AlpineDriveTest {
 
         boolean frame() {
             if (world==null) open();
+            if (snow!=null) return snow.run();
             if (water!=null) return water.run();
             if (pilot!=null) return pilot.run();
             if (gate<4) {
@@ -550,6 +669,7 @@ public final class AlpineDriveTest {
                 Log.e(TAG,"run="+gate+" step="+step+" station="+index/3,e);
             }
             try {
+                if (snow!=null && snow.effects!=null) snow.effects.dispose();
                 if (water!=null) water.close();
                 if (world!=null) { world.bind(null); world.dispose(); }
                 if (traffic!=null) traffic.close();

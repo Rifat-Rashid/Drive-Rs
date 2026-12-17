@@ -13,6 +13,7 @@ import com.badlogic.gdx.math.RandomXS128;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.VehicleConfig;
+import com.genius.drivers.physics.AlpineWinter;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.physics.Waterline;
 import com.genius.drivers.simulation.RaceField;
@@ -102,30 +103,45 @@ final class WaterSpray implements Disposable {
     // including the impulses that drive splash audio and the foam history.
     void stepRoad(WorldStream world,VehicleState player,TrafficSystem traffic,RaceField field,float wet,float dt,
                   boolean covered) {
+        stepRoad(world,player,traffic,field,wet,dt,covered,null,null);
+    }
+
+    void stepRoad(WorldStream world,VehicleState player,TrafficSystem traffic,RaceField field,float wet,float dt,
+                  boolean covered,AlpineWinter winter,Shoreline lake) {
         if (!(dt>0) || !Float.isFinite(dt)) return;
         if (valid && previous.dst2(player.x,player.y,player.z)>16) reset();
         valid=true;
         previous.set(player.x,player.y,player.z);
         advance(dt);
-        if (wet<=.15f) return;
+        if (wet<=.15f && winter==null) return;
         // The player already queried overhead cover for the automatic lights.
-        if (!covered) pavement(null,player,wet,dt);
+        if (!covered) pavement(null,player,wet,dt,winter,lake);
         if (traffic!=null) for (TrafficSystem.Car car:traffic.cars)
-            if (car.active) pavement(world,car.state,wet,dt);
+            if (car.active) pavement(world,car.state,wet,dt,winter,lake);
         if (field!=null) for (int i=0;i<field.actors.size();i++)
-            pavement(world,field.actors.get(i).state,wet,dt);
+            pavement(world,field.actors.get(i).state,wet,dt,winter,lake);
     }
 
-    private void pavement(WorldStream world,VehicleState car,float wet,float dt) {
+    private void pavement(WorldStream world,VehicleState car,float wet,float dt,AlpineWinter winter,Shoreline lake) {
         float speed2=car.vx*car.vx+car.vz*car.vz;
         float distance2=previous.dst2(car.x,car.y,car.z);
         if (speed2<=9 || distance2>=48*48 || live==CAPACITY) return;
         float speed=(float)Math.sqrt(speed2);
-        float drive=unit((wet-.15f)/.85f)*unit((speed-3)/18f);
-        float rate=dt*drive*76*unit((48*48-distance2)/(48*48-24*24));
+        float proximity=unit((48*48-distance2)/(48*48-24*24));
         boolean checked=false;
         for (int i=0;i<car.grounded.length;i++) {
-            if (!car.grounded[i] || car.hitLayer[i]!=15 || car.normalY[i]<.45f) continue;
+            if (!car.grounded[i] || car.normalY[i]<.45f) continue;
+            float pack=winter==null ? 0 : winter.coverage(car.hitLayer[i],car.hitX[i],car.hitY[i],car.hitZ[i]);
+            boolean powder=pack>.1f && car.load[i]>0;
+            if (powder) {
+                if (lake!=null && lake.nearWater(car.hitY[i]) && lake.height(car.hitX[i],car.hitZ[i])>car.hitY[i]) continue;
+            } else if (car.hitLayer[i]!=15 || wet<=.15f) continue;
+            float drive=unit((wet-.15f)/.85f)*unit((speed-3)/18f);
+            if (powder) {
+                float slip=unit(Math.abs(car.forwardSlip[i])+Math.abs(car.sidewaysSlip[i]));
+                drive=unit((speed-3)/15f+.62f*slip)*unit(1.28f*pack);
+            }
+            float rate=dt*drive*(powder ? 133 : 76)*proximity;
             int count=(int)(rate+random.nextFloat());
             if (count==0) continue;
             if (!checked && world!=null && world.sheltered(car.x,car.y+.45f,car.z)) return;
@@ -149,6 +165,17 @@ final class WaterSpray implements Disposable {
                 d.seed=(mist ? 1 : -1)*(.01f+.98f*random.nextFloat());
                 d.age=0;
                 d.life=.18f+drive*(.15f+.21f*random.nextFloat());
+                if (powder) {
+                    // A low, widening wake and a few bright ballistic grains.
+                    // The sign selects the shape. Magnitudes above two tag snow.
+                    d.seed+=mist ? 2 : -2;
+                    d.vx+=car.vz*lateral*.88f;
+                    d.vz-=car.vx*lateral*.88f;
+                    d.vy*=mist ? .78f : 1.3f;
+                    d.size*=mist ? 1.65f : 1.33f;
+                    d.opacity*=mist ? 2.1f : 1.5f;
+                    d.life*=1.35f;
+                }
             }
         }
     }
@@ -346,10 +373,11 @@ final class WaterSpray implements Disposable {
     private void advance(float dt) {
         for (int i=live-1;i>=0;i--) {
             Drop d=drops[i];
-            float drag=1/(1+dt*(d.seed>0 ? 2.8f : .78f));
+            boolean plume=d.seed>2;
+            float drag=1/(1+dt*(plume ? 3.9f : d.seed>0 ? 2.8f : .78f));
             d.age+=dt;
             d.vx*=drag;
-            d.vy=d.vy*drag-9.81f*dt;
+            d.vy=d.vy*drag-(plume ? 3.8f : 9.81f)*dt;
             d.vz*=drag;
             d.x+=d.vx*dt;
             d.y+=d.vy*dt;

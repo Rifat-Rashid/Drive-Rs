@@ -157,6 +157,9 @@ void main() {
         normal=vec3(slope.x,sqrt(max(0.,1.-dot(slope,slope))),slope.y);
         tex=grid/vec2(textureSize(u_ground0,0)-1);
         vec3 p=vec3(xz.x,y,xz.y);
+        // Keep the physical elevation for the winter material as the overlap
+        // skirt moves vertically during the detailed terrain handoff.
+        panel=p;
         // Keep the overlapping coarse surface under the detailed ground.
         float drop=12.*(1.-smoothstep(490.,652.,distance(p,u_eye)));
         if (u_relief.x>=5000.) {

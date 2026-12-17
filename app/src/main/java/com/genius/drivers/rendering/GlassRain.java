@@ -12,7 +12,7 @@ final class GlassRain {
     static final float EDGE=525, TOP=696;
     private static final float STEP=1f/120, PARK=.058f, TURN=1.88f;
     static final class Bead {
-        float x,y,vx,vy,radius,age,life;
+        float x,y,vx,vy,radius,age,life,ice;
     }
     static final class Blade {
         final float x,y,inner,outer;
@@ -86,7 +86,7 @@ final class GlassRain {
         }
     }
 
-    private void spawn() {
+    private void spawn(boolean frozen) {
         Bead b=beads[count++];
         b.x=EDGE*(2*random.nextFloat()-1);
         b.y=TOP*random.nextFloat();
@@ -94,10 +94,21 @@ final class GlassRain {
         b.radius=1.18f+4.3f*size*size*size*size;
         b.vx=b.vy=b.age=0;
         b.life=2.1f+3.7f*random.nextFloat();
+        // Sparse, damp snow sticks to the warm screen, then melts into the
+        // ordinary bead simulation. Reusing a bead must always clear its ice.
+        b.ice=frozen ? .78f+.32f*size : 0;
+        if (frozen) {
+            b.radius=1.72f+2.68f*size*size;
+            b.life*=.69f;
+        }
     }
 
     void advance(float dt,float rain,VehicleState state,float side) {
-        if (rain<=0) { clear(); return; }
+        advance(dt,rain,0,state,side);
+    }
+
+    void advance(float dt,float rain,float snow,VehicleState state,float side) {
+        if (rain<=0 && snow<=0) { clear(); return; }
         if (dt<=0 || !Float.isFinite(dt)) return;
         // Resolve speed, sideslip and gravity in the moving car, then project
         // down onto the glass. Forward airflow climbs the screen at speed.
@@ -108,15 +119,17 @@ final class GlassRain {
         float air=forward*Math.abs(forward)/400;
         float fx=side*(120*gravity.x-10*Math.max(-24,Math.min(24,velocity.x)));
         float fy=136*(.83f*gravity.y+.56f*gravity.z)+119*air;
-        float rate=rain*(510+9*Math.max(0,forward));
+        float snowRate=snow*(71+3.8f*Math.max(0,forward));
+        float rate=rain*(510+9*Math.max(0,forward))+snowRate;
+        float wipe=Math.min(1,rain+.61f*snow);
         pending+=Math.min(.1f,dt);
         while (pending>=STEP) {
             pending-=STEP;
-            sweep(rain);
+            sweep(wipe);
             emit+=STEP*rate;
             while (emit>=1) {
                 emit--;
-                if (count<LIMIT) spawn();
+                if (count<LIMIT) spawn(snowRate>0 && (rain<=0 || random.nextFloat()*rate<snowRate));
             }
             for (int i=count-1;i>=0;i--) {
                 Bead b=beads[i];
@@ -124,6 +137,10 @@ final class GlassRain {
                 // Surface tension pins tiny beads. Large drops release first,
                 // and airflow spreads streams as they approach the pillars.
                 float slide=Math.min(1,Math.max(0,(b.radius-2.25f+.38f*air+.10f*b.age)*.41f));
+                if (b.ice>0) {
+                    b.ice=Math.max(0,b.ice-.93f*STEP);
+                    slide*=Math.max(0,1-2*b.ice);
+                }
                 b.vx+=STEP*9*(slide*(fx+.09f*b.x*air)-b.vx);
                 b.vy+=STEP*9*(slide*fy-b.vy);
                 b.x+=b.vx*STEP;

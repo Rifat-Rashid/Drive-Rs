@@ -990,7 +990,7 @@ final class DriveGame extends ApplicationAdapter {
         VehicleState state = scene.state();
         SurfaceSystem.Coast coast=renderer.stepCoast(state,VehiclePhysics.STEP,trafficEnabled);
         effects.sampleCoast(state,driver,coast);
-        effects.useTerrainRelief(coast!=null,renderer.drawsMudTracks());
+        effects.useTerrainRelief(coast!=null,renderer.drawsMudTracks(),renderer.winter);
         driver.step(state,command);
         effects.applyResistance(command);
         if (aero!=null) {
@@ -1001,7 +1001,7 @@ final class DriveGame extends ApplicationAdapter {
         audio.splash(coast!=null && coast.nearWater(state.y-2),renderer.splashStrength());
         if (trafficEnabled && !event.active() && !collecting) traffic.step(state,renderer.camera);
         if (!flat && (city==null || !city.course.stunt())) scene.setPlayerMph(driver.mph());
-        scene.step(command,renderer.roadWetness());
+        scene.step(command,renderer.roadWetness(),renderer.winter);
         if (!flat && circuit==null && city==null) map.sprintStep(state);
         if (sensorsActive) {
             SpeedCameras.Camera previous=cameras.flash();

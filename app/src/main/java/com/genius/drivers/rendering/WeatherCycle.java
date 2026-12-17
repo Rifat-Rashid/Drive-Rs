@@ -50,6 +50,11 @@ final class WeatherCycle {
     final LandscapeSettings landscape=new LandscapeSettings();
     final Vector3 sun = new Vector3(), zenith = new Vector3(), haze = new Vector3(), scatter = new Vector3();
     float phase, clouds, storm, rain, wet, headlights, night;
+    // Keep the time-of-day sample independent of the viewer. A distant pass
+    // must have the same snowline as it will when the car gets there.
+    private final Vector3 baseZenith=new Vector3(),baseHaze=new Vector3(),baseScatter=new Vector3();
+    private float baseClouds,baseLights,baseRain,front,region,altitude;
+    float baseStorm,baseWet,cold,snowfall,whiteout;
 
     WeatherCycle() { seek(0); }
 
@@ -71,7 +76,10 @@ final class WeatherCycle {
     // Evaluate the next caster pose without advancing gameplay or the sky.
     // A held rainy preview still animates wind, but its sun and storm stay put.
     void shadowSample(WeatherCycle sample,double time) {
-        if (!rainOnly) sample.seek(time);
+        if (!rainOnly) {
+            sample.seek(time);
+            if (region>0) sample.mountain(region,altitude);
+        }
         else {
             sample.phase=(float)(time/PERIOD);
             sample.sun.set(sun);
@@ -107,7 +115,50 @@ final class WeatherCycle {
         // transitions independently so passing showers need no clock changes.
         night=ramp((float)(seconds-215)/28)*ramp((float)(PERIOD-seconds)/31);
         headlights=Math.max(night,Math.max(ramp((.205f-sun.y)/.082f),ramp((storm-.49f)/.41f)));
+        baseZenith.set(zenith);
+        baseHaze.set(haze);
+        baseScatter.set(scatter);
+        baseClouds=clouds;
+        baseLights=headlights;
+        baseStorm=storm;
+        baseRain=rain;
+        baseWet=wet;
+        region=cold=snowfall=whiteout=0;
+        // The first front crests the passes while the valley is still sunny.
+        front=ramp((float)(seconds-44)/25)*ramp((float)(125-seconds)/23);
     }
+
+    void localize(boolean alpine,float x,float y,float z) {
+        float east=alpine && z>=AlpineBoundary.SOUTH && z<=AlpineBoundary.NORTH
+                && x<=AlpineBoundary.EAST ? ramp((x-5000)/300) : 0;
+        if (east>0 || region>0) mountain(east,y);
+    }
+
+    private void mountain(float east,float height) {
+        region=east;
+        altitude=height;
+        float lift=east*ramp((height-102)/74);
+        float cloud=lift*front;
+        cold=east*ramp((height-155+baseStorm*17)/76);
+        float precipitation=Math.max(baseRain,cloud*(.48f+.49f*ramp((height-152)/149)));
+        // Mixed rain and snow only in the narrow band around the freezing level.
+        float flakes=ramp((cold-.12f)/.73f);
+        snowfall=flakes*precipitation;
+        rain=(1-flakes)*precipitation;
+        whiteout=snowfall*ramp((snowfall-.14f)/.80f);
+        wet=Math.max(baseWet,cloud*.73f)*(1-.92f*flakes);
+        storm=Math.max(baseStorm,.9f*cloud);
+        clouds=mix(baseClouds,1,cloud);
+        headlights=Math.max(baseLights,ramp((storm-.49f)/.41f));
+        float overcast=Math.max(cloud*.57f,whiteout*.83f);
+        zenith.set(baseZenith).lerp(GREY_SKY,overcast);
+        haze.set(baseHaze).lerp(SNOW_HAZE,overcast);
+        scatter.set(baseScatter).lerp(SNOW_LIGHT,overcast);
+    }
+
+    private static final Vector3 GREY_SKY=new Vector3(.42f,.54f,.68f);
+    private static final Vector3 SNOW_HAZE=new Vector3(.74f,.81f,.87f);
+    private static final Vector3 SNOW_LIGHT=new Vector3(.88f,.90f,.93f);
 
     private static float ramp(float f) {
         f=Math.min(1,Math.max(0,f));

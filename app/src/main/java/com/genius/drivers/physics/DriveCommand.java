@@ -10,6 +10,7 @@ public final class DriveCommand {
     public float torqueX, torqueY, torqueZ;
     public boolean replaceVelocity;
     public float vx, vy, vz, wx, wy, wz;
+    private int waterContacts;
 
     public DriveCommand(int count) {
         steerDegrees = new float[count];
@@ -36,10 +37,19 @@ public final class DriveCommand {
         forceX = forceY = forceZ = torqueX = torqueY = torqueZ = 0;
         vx = vy = vz = wx = wy = wz = 0;
         replaceVelocity = false;
+        waterContacts = 0;
     }
+
+    /** A submerged terrain contact keeps the existing water and drag response. */
+    public void waterContact(int wheel) { waterContacts |= 1 << wheel; }
 
     /** Append this chassis in native command order and return the next free float. */
     int encode(float[] packet, int p) {
+        return encode(packet, p, null, null, 1);
+    }
+
+    /** Scale the packet only. Traffic may retain a command over multiple fixed solves. */
+    int encode(float[] packet, int p, VehicleState state, AlpineWinter winter, float pavementGrip) {
         packet[p++] = forceX;
         packet[p++] = forceY;
         packet[p++] = forceZ;
@@ -57,8 +67,12 @@ public final class DriveCommand {
             packet[p++] = steerDegrees[i];
             packet[p++] = motorTorque[i];
             packet[p++] = brakeTorque[i];
-            packet[p++] = forwardStiffness[i];
-            packet[p++] = sidewaysStiffness[i];
+            float scale = 1;
+            if (winter != null && state.grounded[i] && (waterContacts & (1 << i)) == 0)
+                scale = winter.wheelScale(state.hitLayer[i], state.hitX[i], state.hitY[i],
+                        state.hitZ[i], pavementGrip);
+            packet[p++] = forwardStiffness[i] * scale;
+            packet[p++] = sidewaysStiffness[i] * scale;
             packet[p++] = wheelDamping[i];
         }
         return p;

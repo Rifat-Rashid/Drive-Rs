@@ -17,6 +17,7 @@ import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.physics.VehicleConfig;
+import com.genius.drivers.physics.AlpineWinter;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.simulation.RaceField;
 import com.genius.drivers.traffic.TrafficSystem;
@@ -77,12 +78,13 @@ final class CoastalWater implements Disposable {
     boolean available() { return center!=null; }
 
     Shoreline step(WorldStream world,VehicleState s,VehicleConfig car,float dt,TrafficSystem traffic,
-                   RaceField field,boolean covered) {
-        if (shore==null) return null;
-        if (weather.wet>.15f || (road!=null && road.live>0)) {
+                   RaceField field,boolean covered,AlpineWinter winter,Shoreline lake) {
+        boolean snowy=winter.enabled() && s.x>5000 && s.y>149;
+        if (weather.wet>.15f || snowy || (road!=null && road.live>0)) {
             if (road==null) road=new WaterSpray();
-            road.stepRoad(world,s,traffic,field,weather.wet,dt,covered);
+            road.stepRoad(world,s,traffic,field,weather.wet,dt,covered,snowy ? winter : null,lake);
         }
+        if (shore==null) return null;
         shore.advance(world,dt);
         shore.inRange=shore.nearby(s.x,s.z,6);
         if (shore.inRange && Math.abs(s.y-shore.level)<6) {

@@ -8,6 +8,7 @@ import com.badlogic.gdx.graphics.glutils.PixmapTextureData;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.VehicleConfig;
+import com.genius.drivers.physics.AlpineWinter;
 import com.genius.drivers.physics.VehicleState;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -20,15 +21,18 @@ final class TerrainDetail implements Disposable {
 
     static boolean cliff(String name) { return "fc6a6ac7a7583fdc400c.png".equals(name); }
 
-    void step(VehicleState state,VehicleConfig car,float dt,float wet,Shoreline shore) {
+    void step(VehicleState state,VehicleConfig car,float dt,float wet,Shoreline shore,AlpineWinter winter) {
         if (trails==null) {
-            if (wet<TerrainTrails.MIN_WET && shore==null) return;
+            if (wet<TerrainTrails.MIN_WET && shore==null && winter.snow(state.x,state.y,state.z)==0) return;
             history=new Pixmap(TerrainTrails.SIZE,TerrainTrails.SIZE,Pixmap.Format.RGBA8888);
             trails=new TerrainTrails(history.getPixels().order(ByteOrder.BIG_ENDIAN).asIntBuffer());
         }
         trails.advance(dt,state.x,state.z);
         float load=car.mass*9.81f/car.count;
-        for (int i=0;i<car.count;i++) trails.contact(state,i,car.radius[i],load,wet,shore);
+        for (int i=0;i<car.count;i++) {
+            float pack=winter.coverage(state.hitLayer[i],state.hitX[i],state.hitY[i],state.hitZ[i]);
+            trails.contact(state,i,car.radius[i],load,Math.max(wet,pack),shore);
+        }
     }
 
     void reset() { if (trails!=null) trails.reset(); }

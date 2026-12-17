@@ -8,7 +8,7 @@ flat in vec4 detail;
 out vec4 result;
 
 vec4 drop() {
-    float tail=detail.w;
+    float tail=max(detail.w,0.);
     float back=max(0.,-uv.y);
     vec2 p=vec2(1.2*uv.x,uv.y+.22*min(back,tail));
     float r=length(p);
@@ -30,6 +30,15 @@ vec4 drop() {
     float gleam=pow(max(0.,dot(n,vec3(-.41,.61,.675))),12.);
     float caustic=smoothstep(.27,.94,-n.y);
     vec3 water=view*(.95-.45*rim)+vec3(.72,.87,1.)*light*(.066+.59*gleam+.40*caustic);
+    if (detail.w<0.) {
+        // Soft ice grains melt back to the same refracting bead. Local UVs
+        // keep the mottled edge steady as a flake starts to slip.
+        float frozen=smoothstep(.0,.62,-detail.w);
+        float granule=.5+.5*sin(9.*p.x+detail.z*5.)*sin(13.*p.y-4.*p.x);
+        float ice=frozen*(1.-smoothstep(.57+.21*granule,1.04,r));
+        vec3 snow=vec3(.86,.93,1.)*(.84+.21*granule)*(.23+.77*u_glass.z);
+        water=mix(water,snow,ice);
+    }
     return vec4(water,max(.80*body,.26*trail));
 }
 

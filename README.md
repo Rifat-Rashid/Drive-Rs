@@ -34,6 +34,18 @@ Enable hardware keyboard input on the `Pixel_10` AVD. With that emulator closed,
 
 Hold **W** to accelerate or **S** to brake and reverse. Hold **A** or **D** at the same time to steer. The launcher enables `QtRawKeyboardInput` so Android receives each press and release independently. Use the launcher again after closing the emulator. The embedded Android Studio window uses a different keyboard input path.
 
+## Alpine Winter
+
+With the optional Alpine pack installed, both graphics modes show snow at high elevations and reduce grip per wheel. Enhanced adds drifting snowfall, changing visibility, icy patches, thaw, powder trails and snow on the car and windshield. The weather changes as you climb and as the forecast advances.
+
+To preview a snowstorm at Stelvio on a debug build, replace `SERIAL` with the emulator ID and run the following command. The preview leaves the driving profile unchanged.
+
+```text
+adb -s SERIAL shell am start -S -n com.genius.drivers/.MainActivity --es run alpine-stelvio --ef weather 108
+```
+
+For repeatable physics checks, install the debug test APK too. Run `AlpineDriveTest` with `-e alpineDrive winter` for the downhill braking comparison or `-e alpineDrive wintercourse` for the full Alpine sprint under maximum snow and ice. Both write summary and trace CSV files to the app's private files directory.
+
 ## World regression checks
 
 With a compatible local driving pack, build `:app:assembleDebug` and `:app:assembleDebugAndroidTest` and install both APKs on the same emulator. The full-course test uses a temporary profile. Replace `SERIAL` with the device ID from `adb devices`.

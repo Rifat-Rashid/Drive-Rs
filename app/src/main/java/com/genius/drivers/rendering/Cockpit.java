@@ -43,11 +43,16 @@ public final class Cockpit implements Disposable {
     void advanceGlass(float delta) { glassTime+=delta; }
 
     void glass(EnhancedPost post,float amount,VehicleState state) {
+        glass(post,amount,0,state);
+    }
+
+    void glass(EnhancedPost post,float amount,float snowfall,VehicleState state) {
         this.post=post;
-        rain=amount;
-        outdoor=amount>0 ? post.resolved() : null;
-        if (amount>0 && windshield==null) windshield=new Windshield();
-        if (windshield!=null) windshield.rain.advance(glassTime,amount,state,seat.x>.12f?-1:1);
+        rain=Math.min(1,amount+snowfall);
+        outdoor=rain>0 ? post.resolved() : null;
+        if (rain>0 && windshield==null) windshield=new Windshield();
+        if (windshield!=null)
+            windshield.rain.advance(glassTime,amount,snowfall,state,seat.x>.12f?-1:1);
         glassTime=0;
     }
 

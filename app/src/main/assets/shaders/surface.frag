@@ -450,6 +450,7 @@ vec3 valleyFog(vec3 color,vec3 v,float distanceToEye,vec3 horizon) {
     return mix(color,mist,optical/(1.+optical));
 }
 
+uniform float u_whiteout;
 vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
     float facing = clamp(dot(-v,u_sunDirection),0.,1.);
     float phase = facing*facing;
@@ -472,6 +473,12 @@ vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
         float end=smoothstep(u_terrainRange*.68,u_terrainRange-32.,distanceToEye);
         color=mix(color,horizon,(optical+end)/(1.+optical));
     } else color=mix(color,horizon,(air+fog)/(1.+air));
+    if (u_whiteout>0.) {
+        // Forward scattering by windblown snow. Preserve contrast in the
+        // immediate braking zone, then merge the skyline with the cloud deck.
+        float depth=max(0.,distanceToEye-10.)*u_whiteout;
+        color=mix(color,horizon,1.-exp2(-.016*depth));
+    }
     if (u_shaftScale.x>0.) {
         // Stop in front of this surface. A single filtered lookup interpolates
         // adjacent camera rays, and the ramp interpolates depth along this ray.
@@ -1367,6 +1374,11 @@ vec3 lakeSurface(vec3 p,vec3 v,float meters,float visibility) {
 }
 #endif
 
+// ALPINE WINTER
+#if !defined(OUTDOOR) || defined(VEHICLES)
+// ALPINE CAR SNOW
+#endif
+
 void main() {
 #if !defined(OUTDOOR) || defined(HIGHLANDS)
 #ifndef HIGHLANDS
@@ -1380,7 +1392,9 @@ void main() {
         vec3 n=normalize(normal);
         vec3 diffuse=linearRGB(texture(u_tex,tex).rgb);
         bool lake=p.x>5000. && diffuse.b>diffuse.r*1.9 && diffuse.b>diffuse.g*1.2;
+        float snow=lake ? 0. : alpineCoverage(panel,false).x;
         if (!u_enhanced) {
+            if (snow>0.) alpineSlope(panel,n,snow,meters*meters,0.,diffuse,n);
             float sun=max(0.,dot(n,normalize(vec3(0.,.9135,-.4067))));
             vec3 light=vec3(.16,.18,.2)+vec3(.94)*sun;
             vec3 lit=displayRGB(lake ? deepLake() : diffuse*light);
@@ -1402,6 +1416,7 @@ void main() {
             diffuse*=1.-u_weather.w*(.25-.078*green)*(1.-.31*cover.z)*(.72+.28*cover.x);
             diffuse*=mix(stone,vec3(1.),.18+.70*green);
         } else diffuse*=stone;
+        if (snow>0.) alpineSlope(panel,n,snow,meters*meters,0.,diffuse,n);
         vec3 light=outdoorLight(n,dot(n,u_sunDirection),false,1.);
         light=light*mix(vec3(1.),vec3(.19,.25,.39),u_night)+ridgeLight(n,p.y);
         vec3 lit=filmRGB(diffuse*light);
@@ -1531,6 +1546,33 @@ void main() {
 #if !defined(OUTDOOR) || defined(TERRAIN)
     if (u_enhanced && ground && (u_mode & 268435456)!=0) film=beach(sand,diffuse,n,glint);
 #endif
+    float alpineIce=0.;
+#if !defined(OUTDOOR) || !defined(VEHICLES)
+    if (u_alpineWinter.x>0. && (u_mode&16)!=0 && u_eye.x-ray.x>5000. && u_eye.y-ray.y>150.) {
+        vec3 p=u_eye-ray;
+#if !defined(OUTDOOR) || defined(TERRAIN)
+        if (ground) {
+            vec3 up=normalize(normal);
+            float snow=alpineSlope(p,up,alpineCoverage(p,false).x,dot(ray,ray),tint.r,diffuse,n);
+            if (u_enhanced && snow>0. && u_trail.w>1.5)
+                tireRelief(p.xz,false,1.2*snow,diffuse,n);
+        }
+#endif
+#if !defined(OUTDOOR) || defined(ROADS)
+        if ((u_mode&24576)!=0) {
+            float paint=pavement ? detail.a : smoothstep(.12,.42,diffuse.g);
+            alpineIce=alpinePavement(p,(u_mode&16384)!=0,paint,diffuse,n);
+        }
+#endif
+#if !defined(OUTDOOR) || defined(VEGETATION)
+        bool card=(u_mode&32768)!=0;
+        if (card || blade || bark || (level==1 && species>0) || species==6)
+            alpineNeedles(p,species==6,bark,card,diffuse,n);
+#endif
+        if ((u_mode&65536)!=0 && n.y>.15)
+            alpineSlope(p,n,alpineCoverage(p,false).x,dot(ray,ray),0.,diffuse,n);
+    }
+#endif
 #if !defined(OUTDOOR) || defined(VEHICLES)
     bool painted = (u_mode & 4)!=0 && u_paint!=0;
     bool coated = (u_mode & 4102)!=0 || floorSurface;
@@ -1617,6 +1659,10 @@ void main() {
                 // The screen trace uses the smooth body depth behind the bead.
                 reflectivity*=1.-.74*water.x;
             }
+#if !defined(OUTDOOR) || defined(VEHICLES)
+            if (u_resolve==3 && !u_garage && (u_mode & 4102)!=0)
+                alpineCarSnow(normal,light,glass,color,reflectivity,alpha);
+#endif
         } else if (film>0.) {
             vec3 r=reflect(-v,n);
             float edge=1.-clamp(dot(v,n),0.,1.);
@@ -1673,6 +1719,15 @@ void main() {
             float facing = max(0.,dot(reflect(-v,n),u_sunDirection));
             float sheen = smoothstep(.935,1.,facing);
             color += .058*sunlightColor()*sheen*sheen*visibility;
+        }
+        if (alpineIce>0.) {
+            vec3 r=reflect(-v,n);
+            float glancing=1.-clamp(dot(n,v),0.,1.);
+            vec3 sky=mix(u_haze,u_zenith,smoothstep(0.,.8,r.y));
+            float ice=alpineIce*(.08+.38*glancing*glancing);
+            color=mix(color,sky*sky,ice);
+            color+=sunlightColor()*visibility*alpineIce*min(.27,.019*highlight(n,v,u_sunDirection,.26));
+            reflectivity=max(reflectivity,ice);
         }
         if (!u_garage) {
             color *= mix(vec3(1.),vec3(.19,.25,.39),u_night);

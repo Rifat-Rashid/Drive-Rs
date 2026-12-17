@@ -101,4 +101,54 @@ public final class GlassRainTest {
             assertEquals(rain.beads[i].y,slow.beads[i].y,0);
         }
     }
+
+    @Test public void snowSticksThenThawsOnWarmGlass() {
+        // Keep below the automatic wipe threshold so the same grain stays
+        // on the pane throughout the transition to a liquid bead.
+        for (int i=0;i<36;i++) rain.advance(1f/120,0,.07f,state,1);
+        assertTrue(rain.count>0);
+        GlassRain.Bead b=rain.beads[0];
+        assertTrue(b.ice>.5f);
+        float y=b.y;
+        rain.advance(.025f,0,.07f,state,1);
+        assertEquals(y,b.y,0);
+        for (int i=0;i<145;i++) rain.advance(1f/120,0,.07f,state,1);
+        assertEquals(0,b.ice,0);
+        assertFalse(rain.wiping);
+    }
+
+    @Test public void denseSnowUsesOneWipedGlassMeshAndClearsInShelter() {
+        Windshield screen=new Windshield();
+        state.vz=36;
+        boolean swept=false,ice=false;
+        for (int i=0;i<190;i++) {
+            screen.rain.advance(1f/60,0,1,state,-1);
+            int quads=screen.build();
+            assertTrue(quads*32<=screen.vertices.length);
+            for (int j=0;j<quads;j++)
+                ice|=screen.vertices[32*j+6]>0 && screen.vertices[32*j+7]<0;
+            swept|=screen.rain.wiping;
+        }
+        assertTrue(ice && swept);
+        screen.rain.advance(1f/60,0,0,state,-1);
+        assertEquals(0,screen.build());
+        screen.rain.advance(.05f,1,state,-1);
+        for (int i=0;i<screen.rain.count;i++) assertEquals(0,screen.rain.beads[i].ice,0);
+    }
+
+    @Test public void liquidOnlyAdvanceKeepsDropAndWiperSequence() {
+        GlassRain mixed=new GlassRain();
+        state.vz=27;
+        for (int i=0;i<240;i++) {
+            rain.advance(1f/60,.84f,state,1);
+            mixed.advance(1f/60,.84f,0,state,1);
+            assertEquals(rain.count,mixed.count);
+            assertEquals(rain.angle,mixed.angle,0);
+            for (int j=0;j<rain.count;j++) {
+                assertEquals(rain.beads[j].x,mixed.beads[j].x,0);
+                assertEquals(rain.beads[j].y,mixed.beads[j].y,0);
+                assertEquals(0,mixed.beads[j].ice,0);
+            }
+        }
+    }
 }

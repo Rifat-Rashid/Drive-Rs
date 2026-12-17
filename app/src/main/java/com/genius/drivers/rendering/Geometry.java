@@ -182,6 +182,8 @@ final class Geometry implements Disposable {
             }
             if (part.terrain!=null && part.flags==0 && part.landIndices==ni && base.equals("local/chunks/"))
                 part.occluder=TerrainScreen.build(vertices,indices,part.bounds);
+            if (base.equals("local/chunks/") && terrain!=null && terrain.x>=5000)
+                part.flags|=AlpinePack.winterMaterial(name);
             part.emitters=StreetLights.extract(part.lampKind,vertices,indices);
             part.vertices=vertices;
             part.indices=indices;

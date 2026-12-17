@@ -354,13 +354,22 @@ public final class VehiclePhysics implements AutoCloseable {
     }
 
     /** A single pavement wetness sample applies to all vehicles in the scene. */
-    public synchronized void step(DriveCommand command, float roadWetness) {
+    public void step(DriveCommand command, float roadWetness) {
+        step(command, roadWetness, null);
+    }
+
+    /** Each wheel samples winter at its latest completed fixed-step contact. */
+    public synchronized void step(DriveCommand command, float roadWetness, AlpineWinter winter) {
         long scene = ownerHandle();
         if (command.motorTorque.length != state.rpm.length) throw new IllegalArgumentException("Wheel count");
-        int used = command.encode(packet, 0);
-        for (int i = 1; i < members.size(); ++i)
-            used = members.get(i).attachedCommand.encode(packet, used);
-        simulate(scene, packet, used, playerMph, RoadGrip.scale(roadWetness));
+        float pavementGrip = RoadGrip.scale(roadWetness);
+        if (winter != null && !winter.enabled()) winter = null;
+        int used = command.encode(packet, 0, state, winter, pavementGrip);
+        for (int i = 1; i < members.size(); ++i) {
+            VehiclePhysics member = members.get(i);
+            used = member.attachedCommand.encode(packet, used, member.state, winter, pavementGrip);
+        }
+        simulate(scene, packet, used, playerMph, pavementGrip);
         for (int i=0; i<cones.size(); ++i) cones.get(i).capture();
         if (flags != null) flags.capture();
         decodeStates();

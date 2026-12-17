@@ -20,6 +20,7 @@ final class SurfacePrograms extends ShaderProgram {
             Geometry.Part p=queue.get(i).part;
             int flags=pass==0 ? p.flags&~(AlpinePack.LAKE|AlpinePack.LIGHTS)
                     : pass==2 ? p.flags&~AlpinePack.TWO_SIDED : p.flags;
+            flags &= ~AlpinePack.WINTER_MATERIALS;
             if (flags!=(pass==2 ? 1 : 0) || (p.terrain!=null)!=(pass==1)) return Pass.GENERAL;
         }
         return pass==0 ? Pass.ROADS : pass==1 ? Pass.TERRAIN : Pass.VEGETATION;
@@ -39,7 +40,9 @@ final class SurfacePrograms extends ShaderProgram {
 
     SurfacePrograms() {
         this(EnhancedPost.source("surface.vert"),EnhancedPost.source("surface.frag")
-                .replace("// HEADLAMPS",EnhancedPost.source("headlamps.glsl")));
+                .replace("// HEADLAMPS",EnhancedPost.source("headlamps.glsl"))
+                .replace("// ALPINE WINTER",EnhancedPost.source("alpineWinter.glsl"))
+                .replace("// ALPINE CAR SNOW",EnhancedPost.source("alpineCarSnow.glsl")));
     }
 
     private SurfacePrograms(String vertex,String fragment) {

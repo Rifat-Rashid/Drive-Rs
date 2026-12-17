@@ -100,8 +100,11 @@ final class Windshield implements Disposable {
             float speed=(float)Math.sqrt(b.vx*b.vx+b.vy*b.vy);
             float dx=speed<1?0:b.vx/speed, dy=speed<1?1:b.vy/speed;
             float tail=Math.min(4,Math.max(0,(speed-10)*.011f));
+            // Negative trail length carries the melting fraction. A frozen
+            // bead has no trail and shares the same sparse mesh and draw.
+            if (b.ice>0) tail=0;
             strip(b.x,b.y,dx,dy,1.2f*radius,-(1.2f+tail)*radius,1.2f*radius,
-                    -1.2f-tail,1.2f,radius,tail);
+                    -1.2f-tail,1.2f,radius,b.ice>0?-b.ice:tail);
         }
         if (rain.wiping) {
             blade(rain.passenger);

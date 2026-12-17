@@ -12,6 +12,23 @@ final class AlpinePack {
     static final int LAKE=1<<20;
     static final int LIGHTS=1<<19;
     static final int TWO_SIDED=1<<17;
+    // Bits 13..16 have no other meaning on static world meshes. They also
+    // identify these materials in Legacy, where the PBR road pass is absent.
+    static final int ROAD=1<<13, SHOULDER=1<<14, CONIFER=1<<15, STONE=1<<16;
+    static final int WINTER_MATERIALS=ROAD|SHOULDER|CONIFER|STONE;
+
+    static int winterMaterial(String name) {
+        switch (name) {
+            case "1c95b697099be618b47c.png": return ROAD;
+            case "480e39a6e86cd0ba6282.png": return SHOULDER;
+            case "510d4709b1165ba67eca.png":
+            case "c5764a2d8420d1e1f57c.png": return CONIFER;
+            case "alpine_masonry.png":
+            case "alpine_slate.png":
+            case "alpine_rock.png": return STONE;
+            default: return 0;
+        }
+    }
 
     private AlpinePack() {}
 
