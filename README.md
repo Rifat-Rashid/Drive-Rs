@@ -38,3 +38,5 @@ Two opt-in instrumentation tests accept headerless CSV files in the debug app's 
 | `WorldDriveAuditTest` | `-e worldDrive 1` | `drives.csv` with route ID, X, Y, Z, heading, weather time and target displacement | `drive-frames.csv` and chase, orbit and finish screenshots |
 
 Use metres and degrees in simulation coordinates and 0 or 1 for flags. The camera test forces a small render surface for repeatable captures. Measure driving frame times with the drive test.
+
+For draw counts, add `-e glStats 1` to a `WorldAuditTest` run. Each camera record then includes GL calls, draw calls, texture bindings and the vertex count reported by libGDX. Add `-e terrainStats 1` alongside it to count batches hidden by terrain. Use the same camera plan for both builds and turn profiling off when comparing frame times. GL interception adds overhead.

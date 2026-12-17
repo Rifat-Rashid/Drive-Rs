@@ -6,6 +6,7 @@ layout(location=2) in vec2 a_texCoord0;
 layout(location=3) in vec4 a_color;
 uniform mat4 u_viewProjection;
 uniform mat4 u_model;
+uniform mat4 u_cones[32];
 uniform bool u_enhanced, u_garage;
 uniform mat4 u_fixedVP, u_farVP, u_movingVP;
 out vec3 fixedShadow, farShadow, movingShadow;
@@ -104,7 +105,8 @@ void main() {
         gl_Position=u_viewProjection*vec4(p,1.);
         return;
     }
-    vec4 world = u_model * vec4(a_position, 1.);
+    mat4 model = (u_mode & 1073741824)!=0 ? u_cones[gl_InstanceID] : u_model;
+    vec4 world = model * vec4(a_position, 1.);
     tex = a_texCoord0;
     if (u_enhanced && !u_garage) {
         if (((u_mode>>21)&7)==6) {
@@ -129,7 +131,7 @@ void main() {
     ray = u_eye - world.xyz;
     // Preserve millimetre-scale detail even kilometres from the world origin.
     panel = a_position;
-    normal = mat3(u_model) * a_normal;
+    normal = mat3(model) * a_normal;
     tint = a_color;
     if (u_enhanced && !u_garage) {
         fixedShadow=(u_fixedVP*world).xyz*.5+.5;

@@ -119,6 +119,7 @@ public final class WorldAuditTest {
         String key="";
         float[] terrain;
         final PerspectiveCamera camera=renderer.camera;
+        final com.badlogic.gdx.graphics.profiling.GLProfiler profiler;
 
         Probe() throws Exception {
             assertTrue(shader.getLog(),shader.isCompiled());
@@ -138,9 +139,17 @@ public final class WorldAuditTest {
             world=(WorldStream)field(renderer,"world");
             active=(List<?>)field(world,"active");
             desired=(List<?>)field(world,"desired");
+            // GL interception changes execution time. Enable only for call-count comparisons.
+            profiler="1".equals(InstrumentationRegistry.getArguments().getString("glStats"))
+                    ? new com.badlogic.gdx.graphics.profiling.GLProfiler(Gdx.graphics) : null;
+            if (profiler!=null) {
+                profiler.setListener(com.badlogic.gdx.graphics.profiling.GLErrorListener.THROWING_LISTENER);
+                profiler.enable();
+            }
         }
 
         void close() {
+            if (profiler!=null) profiler.disable();
             renderer.bind(null);
             renderer.dispose();
             physics.close();
@@ -216,6 +225,7 @@ public final class WorldAuditTest {
             float y=job.length>10?Float.parseFloat(job[10]):Math.max(9,ground(x,z))+above;
             orient(x,y,z,yaw,pitch);
             long ready=System.nanoTime();
+            if (profiler!=null) profiler.reset();
             renderer.draw(state,controls,0,false);
             int w=Gdx.graphics.getBackBufferWidth(), h=Gdx.graphics.getBackBufferHeight();
             GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER,color.getFramebufferHandle());
@@ -231,6 +241,12 @@ public final class WorldAuditTest {
                     .put("enhanced",renderer.enhanced).put("weather",clock).put("race",job[8].equals("1"))
                     .put("width",w).put("height",h).put("transientMissing",transientMissing)
                     .put("prepareMs",(ready-start)*1e-6).put("drawReadMs",(rendered-ready)*1e-6);
+            if (profiler!=null) {
+                data.put("calls",profiler.getCalls()).put("draws",profiler.getDrawCalls())
+                        .put("textures",profiler.getTextureBindings()).put("vertices",profiler.getVertexCount().total);
+                if ("1".equals(InstrumentationRegistry.getArguments().getString("terrainStats")))
+                    data.put("occluded",field(field(renderer,"draws"),"occluded"));
+            }
             geometry(data);
             int gl=Gdx.gl.glGetError();
             if (gl!=0) throw new AssertionError("GL error "+gl);

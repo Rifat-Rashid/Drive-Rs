@@ -5,6 +5,7 @@ in vec3 direction;
 uniform sampler2D u_cloud;
 uniform sampler2D u_grid;
 uniform vec2 u_shaftScale;
+uniform vec3 u_fogGrid;
 uniform bool u_garage, u_city;
 uniform bool u_enhanced;
 uniform vec3 u_horizon, u_cloudTint, u_fog;
@@ -80,7 +81,9 @@ void main() {
     if (u_enhanced) {
         vec3 sky=weatherSky(d);
         if (u_shaftScale.x>0.) {
-            float beam=texture(u_grid,gl_FragCoord.xy*u_shaftScale).a;
+            vec2 uv=gl_FragCoord.xy*u_shaftScale;
+            if (u_fogGrid.z>0.) uv.x=min(uv.x,.5-u_fogGrid.z);
+            float beam=texture(u_grid,uv).a;
             sky+=max(vec3(0.),1.-sky)*u_scatter*(.38*beam);
         }
         vec3 twilight=mix(vec3(.145,.165,.24),vec3(.022,.04,.095),smoothstep(.0,.55,d.y));

@@ -54,7 +54,7 @@ final class TrafficPilot {
     }
 
     private void advance(float mph) {
-        current.cooling = 5;
+        current.cool();
         seek(current.exit(previous, mph, network.random));
     }
 

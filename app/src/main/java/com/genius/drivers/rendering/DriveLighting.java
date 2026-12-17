@@ -10,8 +10,9 @@ import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.BufferUtils;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.VehicleState;
+import com.genius.drivers.simulation.RaceField;
+import com.genius.drivers.traffic.TrafficSystem;
 import com.genius.drivers.vehicles.PaintShop.Material;
-import java.util.ArrayList;
 import java.util.List;
 
 /** Enhanced outdoor passes. All positions here have already been converted to render coordinates. */
@@ -30,6 +31,7 @@ final class DriveLighting implements Disposable {
     // One sampler for both cascades. The surface shader already uses all sixteen ES3 units.
     static final int CASCADE_SIZE=1024;
     static final float NEAR_SPAN=56, FAR_SPAN=224;
+    static final float CUBE_FAR=128;
     private final Depth landscape=new Depth(2*CASCADE_SIZE,CASCADE_SIZE), cars=new Depth(768,512);
     private final Depth contacts=new Depth(384,384);
     private final OrthographicCamera underneath=new OrthographicCamera();
@@ -39,18 +41,20 @@ final class DriveLighting implements Disposable {
     private final Vector3 farAnchor=new Vector3(), farSun=new Vector3(), across=new Vector3();
     private final PerspectiveCamera lens=new PerspectiveCamera(90,256,256);
     private final PerspectiveCamera reflected=new PerspectiveCamera();
-    private final PuddlePlane plane=new PuddlePlane();
+    private PuddlePlane plane=new PuddlePlane(), candidate=new PuddlePlane();
     private FrameBuffer puddles;
     private Texture puddleImage;
-    private float sincePuddle;
+    private boolean contactChange,treeMeshes;
+    private final Vector3 lastCenter=new Vector3(), movingAnchor=new Vector3(), movingSun=new Vector3();
     private final Vector3 anchor=new Vector3(), center=new Vector3(), cachedSun=new Vector3();
     private final Matrix4 identity=new Matrix4();
-    private final List<Geometry> previous=new ArrayList<>();
+    private final LightingScene tiles=new LightingScene();
+    private final ReflectionSchedule schedule=new ReflectionSchedule();
     private final RoadDetail road=new RoadDetail();
     private Camera pass;
     private ShaderProgram program;
     private int face, filled;
-    private float sinceFace, blend;
+    private float blend;
 
     /** Depth-only framebuffer with filtered hardware comparisons, including on GL context reload. */
     private static final class Depth extends RenderTarget {
@@ -96,7 +100,17 @@ final class DriveLighting implements Disposable {
         ocean=new CoastalWater(weather);
         this.weather=weather;
         lens.near=.22f;
-        lens.far=128;
+        lens.far=CUBE_FAR;
+    }
+
+    void reflectedActors(TrafficSystem traffic,boolean showTraffic,RaceField field,Vector3 position,float braking) {
+        schedule.begin(Gdx.graphics.getDeltaTime(),braking);
+        if (showTraffic) for (TrafficSystem.Car actor:traffic.cars) {
+            if (actor.active) schedule.actor(actor.state,position);
+        }
+        if (field!=null) for (int i=0;i<field.actors.size();i++)
+            schedule.actor(field.actors.get(i).state,position);
+        schedule.end();
     }
 
     static boolean refreshShadow(float travelled2,boolean changed) {
@@ -174,25 +188,26 @@ final class DriveLighting implements Disposable {
         gl.glDepthMask(true);
         gl.glEnable(GL20.GL_POLYGON_OFFSET_FILL);
         gl.glPolygonOffset(1.3f,2);
-        boolean changed=!previous.equals(scene);
-        if (resetProbe(center.dst2(position),changed || reflections.dirty)) {
+        int changes=tiles.sync(scene,fixed,distant,reflected,center,lastCenter);
+        if ((changes&LightingScene.ROAD)!=0) puddleImage=null;
+        if (resetProbe(center.dst2(position),(changes&LightingScene.CUBE)!=0 || reflections.dirty)) {
             face=filled=0;
             blend=0;
             puddleImage=null;
             reflections.dirty=false;
+            lastCenter.set(position).add(0,.48f,0);
         }
         if (filled==6) blend=Math.min(.94f,blend+Gdx.graphics.getDeltaTime()*6);
-        boolean invalidate=changed || landscape.dirty;
-        boolean close=refreshShadow(anchor.dst2(position),invalidate) || sunMoved(cachedSun,weather.sun);
-        boolean far=refreshFar(farAnchor.dst2(position),farSun.dst2(weather.sun),invalidate);
+        boolean trees=foliage!=null && foliage.hasTrees();
+        boolean close=refreshShadow(anchor.dst2(position),landscape.dirty || trees!=treeMeshes
+                || (changes&LightingScene.NEAR)!=0) || sunMoved(cachedSun,weather.sun);
+        boolean far=refreshFar(farAnchor.dst2(position),farSun.dst2(weather.sun),
+                landscape.dirty || (changes&LightingScene.FAR)!=0);
         if (close || far) {
-            if (changed) {
-                previous.clear();
-                previous.addAll(scene);
-            }
             landscape.begin();
             gl.glEnable(GL20.GL_SCISSOR_TEST);
             if (close) {
+                treeMeshes=trees;
                 cachedSun.set(weather.sun);
                 cascade(scene,fixed,anchor.set(position),NEAR_SPAN,0,foliage);
             }
@@ -204,7 +219,15 @@ final class DriveLighting implements Disposable {
             landscape.end();
             landscape.dirty=false;
         }
-        sunCamera(moving,position,62,28,false);
+        // A slowly changing sun formerly defeated every parked-car cache hit.
+        // At the farthest caster (151 m), .15 mrad moves a shadow by at most
+        // 2.3 cm, below half the smaller 28 m / 512 texel.
+        if (cars.dirty || movingAnchor.dst2(position)>.0005f*.0005f
+                || movingSun.dst2(weather.sun)>.00015f*.00015f) {
+            movingAnchor.set(position);
+            movingSun.set(weather.sun);
+            sunCamera(moving,position,62,28,false);
+        }
         pass=moving;
         program=depth;
         shadows.begin(moving,cars.dirty);
@@ -215,13 +238,14 @@ final class DriveLighting implements Disposable {
         Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
     }
 
-    private void finish(ShadowBatch batch,Depth target) {
-        if (!batch.update(pass)) return;
+    private boolean finish(ShadowBatch batch,Depth target) {
+        if (!batch.update(pass)) return false;
         target.begin();
         Gdx.gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
         batch.draw(depth);
         target.end();
         target.dirty=false;
+        return true;
     }
 
     /** Measure actual clearance to the underside of nearby vehicles and props.
@@ -239,22 +263,25 @@ final class DriveLighting implements Disposable {
         undersides.begin(underneath,contacts.dirty);
     }
 
-    void endContacts() { finish(undersides,contacts); }
+    void endContacts() { contactChange|=finish(undersides,contacts); }
 
     /** A single local plane resolves parallax close to the driver. Beyond its
      * valid range or on a different grade the road falls back to the cube. */
     boolean beginPuddles(List<Geometry> scene,PerspectiveCamera camera,VehicleState state,boolean atRest) {
-        if (weather.wet<=.12f || !plane.fit(state) || plane.height(camera.position)<=.08f) {
+        if (weather.wet<=.12f || !candidate.fit(state) || candidate.height(camera.position)<=.08f) {
             puddleImage=null;
             return false;
         }
         if (puddles==null) {
             puddles=new RenderTarget(512,288,true);
         }
-        sincePuddle+=Gdx.graphics.getDeltaTime();
-        float interval=atRest?1f/30:1f/60;
-        if (puddleImage==puddles.getColorBufferTexture() && sincePuddle<interval) return false;
-        sincePuddle=Math.min(interval,Math.max(0,sincePuddle-interval));
+        if (!schedule.road(camera,plane,candidate,atRest,
+                puddleImage!=puddles.getColorBufferTexture(),contactChange)) return false;
+        // Keep the old plane with its projection while reusing an image.
+        PuddlePlane previous=plane;
+        plane=candidate;
+        candidate=previous;
+        contactChange=false;
         reflected.position.set(camera.position);
         reflected.direction.set(camera.direction);
         reflected.up.set(camera.up);
@@ -278,10 +305,7 @@ final class DriveLighting implements Disposable {
 
     /** Refresh one face per tick, using a common origin for a full six-face sweep. */
     boolean beginReflection(List<Geometry> scene,Vector3 position,boolean atRest) {
-        sinceFace+=Gdx.graphics.getDeltaTime();
-        float interval=atRest ? 1f/20 : 1f/60;
-        if (filled==6 && sinceFace<interval) return false;
-        sinceFace=Math.min(interval,Math.max(0,sinceFace-interval));
+        if (!schedule.face(position,atRest,filled<6,ocean.wash()!=null)) return false;
         if (face==0) center.set(position).add(0,.48f,0);
         Cubemap.CubemapSide side=SIDES[face];
         lens.position.set(center);
@@ -320,12 +344,14 @@ final class DriveLighting implements Disposable {
         sky.draw(lens,null,city,true);
         reflections.end();
         face=(face+1)%6;
+        if (face==0) lastCenter.set(center);
+        boolean first=filled<6;
         filled=Math.min(6,filled+1);
         if (filled==6) {
             Cubemap cube=reflections.getColorBufferTexture();
             cube.bind(0);
             Gdx.gl.glGenerateMipmap(GL20.GL_TEXTURE_CUBE_MAP);
-            cube.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
+            if (first) cube.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
         }
     }
 
@@ -342,6 +368,7 @@ final class DriveLighting implements Disposable {
         int lastMode=0, lastCutout=0, lastGround=-1;
         TerrainMaterial bound=null;
         for (int i=0;i<scene.size();i++) {
+            if (!tiles.visible(i,pass)) continue;
             List<Geometry.Part> items=scene.get(i).parts;
             for (int j=0;j<items.size();j++) {
                 Geometry.Part part=items.get(j);
@@ -396,6 +423,10 @@ final class DriveLighting implements Disposable {
         shader.setUniformi("u_contact",CONTACT_UNIT);
     }
 
+    boolean hasValleys() { return road.hasValleys(); }
+
+    void bindValleys(ShaderProgram shader) { road.bindValleys(shader); }
+
     void bindSun(ShaderProgram shader) {
         shader.setUniformi("u_landscape",STATIC_UNIT);
         shader.setUniformMatrix("u_fixedVP",fixed.combined);
@@ -448,7 +479,7 @@ final class DriveLighting implements Disposable {
     boolean pavement(String name,ShaderProgram shader) { return road.bind(name,shader); }
 
     void invalidate() {
-        previous.clear();
+        tiles.clear();
         landscape.dirty=reflections.dirty=cars.dirty=contacts.dirty=true;
         puddleImage=null;
     }
@@ -466,6 +497,6 @@ final class DriveLighting implements Disposable {
         rain.dispose();
         shafts.dispose();
         ocean.dispose();
-        previous.clear();
+        tiles.clear();
     }
 }

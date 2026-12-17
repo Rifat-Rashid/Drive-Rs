@@ -18,13 +18,19 @@ final class WorldStream implements Disposable {
     // Start streaming just ahead of the far plane to cover the chase camera and decoding time.
     static final float MARGIN=DriveRenderer.ENHANCED_FAR+35-SIDE;
     private int edgeX,edgeZ,nearCount;
-    private final ExecutorService worker=Executors.newSingleThreadExecutor(task->new Thread(task,"World data"));
+    private final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(),task->new Thread(task,"World data"));
     private final Map<String,Texture> textures=new HashMap<>();
     private final Map<Integer,Tile> catalog=new HashMap<>();
     private final List<Tile> desired=new ArrayList<>();
     private final List<Tile> active=new ArrayList<>();
-    private Future<Data> request;
+    // One render decode, plus at most one collision-only race cell. The same
+    // worker owns both. Speculation only borrows the otherwise idle render slot.
+    private CellDecode<Data> request, raceRequest;
     private Tile pending;
+    private final List<Tile> projected=new ArrayList<>(15);
+    private final WorldAhead ahead=new WorldAhead();
+    private boolean pruneAfterUpload;
     // The graphics window follows the player. Distant competitors still need the entire road.
     private final Set<Tile> corridor=new LinkedHashSet<>();
     private final ArrayDeque<Tile> waiting=new ArrayDeque<>();
@@ -54,13 +60,13 @@ final class WorldStream implements Disposable {
         boolean structures, collidable, simulated;
         final RoadObjects.Mask mask;
 
-        float[] pavement() {
+        float[] pavement(boolean racing) {
             float[] data=Geometry.collision(stem+".col.drz");
-            return mask==null?data:mask.pavement(data,raceRoads);
+            return mask==null?data:mask.pavement(data,racing);
         }
 
-        BitSet hidden() {
-            return mask==null?null:raceRoads?mask.racingFaces:mask.faces;
+        BitSet hidden(boolean racing) {
+            return mask==null?null:racing?mask.racingFaces:mask.faces;
         }
         Data data;
         int ground, pavement, scenery, obstacleHandle;
@@ -153,18 +159,30 @@ final class WorldStream implements Disposable {
         BeachMask sand;
         final float lowest;
 
-        Data(Tile tile,Set<String> cached,boolean enhanced) {
+        // Only immutable asset metadata and the submitted mask choice cross
+        // threads. Active tiles, GL resources and scene handles stay on the caller.
+        Data(Tile tile,boolean racing) {
             try {
                 float[] grid=Geometry.collision(tile.stem+".ter.drz");
-                float[] pavement=tile.road?tile.pavement():null;
+                float[] pavement=tile.road?tile.pavement(racing):null;
                 lowest=lowestSurface(grid,pavement);
                 terrain=VehiclePhysics.cookRoad(grid);
                 if (pavement!=null) road=VehiclePhysics.cookRoad(pavement);
-                render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached,tile.material,tile.hidden());
+                if (tile.collidable)
+                    solids=VehiclePhysics.cookRoad(Geometry.collision(STRUCTURES+tile.x+"_"+tile.z+".col.drz"));
+            } catch (RuntimeException failure) {
+                close();
+                throw failure;
+            }
+        }
+
+        Data(Tile tile,Set<String> cached,boolean enhanced,boolean racing) {
+            this(tile,racing);
+            try {
+                render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached,tile.material,tile.hidden(racing));
                 if (tile.material!=null) sand=tile.material.prepare(render,cached,enhanced);
                 if (tile.structures) {
                     String path=STRUCTURES+tile.x+"_"+tile.z;
-                    if (tile.collidable) solids=VehiclePhysics.cookRoad(Geometry.collision(path+".col.drz"));
                     props=Geometry.prepare(STRUCTURES, Geometry.read(path+".drs.drz",0x31535244),cached);
                 }
             } catch (RuntimeException failure) {
@@ -302,22 +320,28 @@ final class WorldStream implements Disposable {
     boolean hasPendingRaceTiles() { return !waiting.isEmpty(); }
 
     boolean loadRaceTile() {
-        Tile t=waiting.poll();
+        Tile t=waiting.peek();
         if (t!=null) {
-            // A PhysX actor retains its mesh even if the render tile gets evicted.
-            if (t.obstacles!=null) raceMeshes.add(physics.addScenery(t.obstacles));
-            if (t.data!=null) {
-                raceMeshes.add(physics.addRoad(t.data.terrain,9));
-                if (t.data.road!=null) raceMeshes.add(physics.addRoad(t.data.road,15));
-                if (t.data.solids!=null) raceMeshes.add(physics.addRoad(t.data.solids,0));
-            } else {
-                raceMeshes.add(physics.addRoad(Geometry.collision(t.stem+".ter.drz"),9));
-                if (t.road) {
-                    float[] pavement=t.pavement();
-                    if (pavement!=null) raceMeshes.add(physics.addRoad(pavement,15));
-                }
-                if (t.collidable) raceMeshes.add(physics.addRoad(Geometry.collision(STRUCTURES+t.x+"_"+t.z+".col.drz"),0));
+            if (t.data==null && raceRequest==null) {
+                // The spawn window already has a decode scheduled. Share its
+                // cooked mesh instead of reading and cooking that cell twice.
+                if (desired.contains(t)) return false;
+                boolean racing=raceRoads;
+                raceRequest=new CellDecode<>(worker,()->new Data(t,racing));
             }
+            // Headless callers have no render loop to advance while waiting.
+            if (raceRequest!=null && current!=Integer.MIN_VALUE && !raceRequest.isDone()) return false;
+            Data data=raceRequest==null ? t.data : raceRequest.join();
+            boolean temporary=raceRequest!=null;
+            raceRequest=null;
+            waiting.remove();
+            // A PhysX actor retains its mesh even if the render tile gets evicted.
+            try {
+                if (t.obstacles!=null) raceMeshes.add(physics.addScenery(t.obstacles));
+                raceMeshes.add(physics.addRoad(data.terrain,9));
+                if (data.road!=null) raceMeshes.add(physics.addRoad(data.road,15));
+                if (data.solids!=null) raceMeshes.add(physics.addRoad(data.solids,0));
+            } finally { if (temporary) data.close(); }
         }
         return !hasPendingRaceTiles() && progress()>=1;
     }
@@ -325,6 +349,7 @@ final class WorldStream implements Disposable {
     float raceProgress() { return (progress()+corridor.size()-waiting.size())/(1+corridor.size()); }
 
     private void clearRace() {
+        discardRaceRequest();
         for (int handle:raceMeshes) physics.removeRoad(handle);
         raceMeshes.clear();
         corridor.clear();
@@ -370,14 +395,24 @@ final class WorldStream implements Disposable {
         Gdx.app.debug("World","Loaded "+tile.x+","+tile.z);
     }
 
-    private Data finish() {
-        try { return request.get(); }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        catch (ExecutionException e) { throw new IllegalStateException("Loading "+pending.stem,e.getCause()); }
-        finally { request=null; }
+    private void discardRaceRequest() {
+        if (raceRequest!=null) raceRequest.discard(worker,Data::close);
+        raceRequest=null;
+    }
+
+    private void discardRequest() {
+        // Cancel would discard native resources returned by a running decode.
+        // Transfer ownership to its completion instead, without waiting on GL.
+        if (request!=null) request.discard(worker,Data::close);
+        request=null;
+        pending=null;
+    }
+
+    private void decode(Tile tile,boolean enhanced) {
+        pending=tile;
+        boolean racing=raceRoads;
+        Set<String> cached=new HashSet<>(textures.keySet());
+        request=new CellDecode<>(worker,()->new Data(tile,cached,enhanced,racing));
     }
 
     private void evict(int index) {
@@ -400,8 +435,8 @@ final class WorldStream implements Disposable {
 
     void raceRoads(boolean enabled) {
         if (raceRoads==enabled) return;
-        // A pending decode owns the old choice of triangle ranges until it returns.
-        if (request!=null) finish().close();
+        if (pending!=null && pending.mask!=null && pending.mask.switches) discardRequest();
+        discardRaceRequest();
         for (int i=active.size()-1;i>=0;i--) {
             Tile tile=active.get(i);
             if (tile.mask==null || !tile.mask.switches) continue;
@@ -412,25 +447,30 @@ final class WorldStream implements Disposable {
         current=Integer.MIN_VALUE;
     }
 
-    private void select(int x,int z,float px,float pz) {
-        current=id(x,z);
-        desired.clear();
+    private int gather(List<Tile> tiles,int x,int z,float px,float pz,int ex,int ez) {
+        tiles.clear();
         for (int i=x-1;i<=x+1;i++) for (int j=z-1;j<=z+1;j++) {
             Tile t=catalog.get(id(i,j));
-            if (t!=null) desired.add(t);
+            if (t!=null) tiles.add(t);
         }
         Comparator<Tile> order=Comparator.comparingDouble(t->t.distance(px,pz));
-        desired.sort(order);
-        nearCount=desired.size();
+        tiles.sort(order);
+        int core=tiles.size();
         // Append render-only rows after the original 3x3 core. Never delay the spawn for them.
-        if (edgeX!=0 || edgeZ!=0) {
+        if (ex!=0 || ez!=0) {
             for (int i=-2;i<=2;i++) for (int j=-2;j<=2;j++) {
-                if (!horizon(i,j,edgeX,edgeZ)) continue;
+                if (!horizon(i,j,ex,ez)) continue;
                 Tile t=catalog.get(id(x+i,z+j));
-                if (t!=null) desired.add(t);
+                if (t!=null) tiles.add(t);
             }
-            desired.subList(nearCount,desired.size()).sort(order);
+            tiles.subList(core,tiles.size()).sort(order);
         }
+        return core;
+    }
+
+    private void select(int x,int z,float px,float pz) {
+        current=id(x,z);
+        nearCount=gather(desired,x,z,px,pz,edgeX,edgeZ);
         for (int i=active.size()-1;i>=0;i--) {
             Tile t=active.get(i);
             t.simulate(near(t.x-x,t.z-z));
@@ -438,6 +478,14 @@ final class WorldStream implements Disposable {
             evict(i);
         }
         for (Tile t : active) t.refreshProps();
+        // Keep textures skipped by the arriving decoder alive through upload.
+        pruneAfterUpload=pending!=null && desired.contains(pending);
+        if (!pruneAfterUpload) pruneTextures();
+        Gdx.app.log("World","Cell "+x+","+z+" retained="+active.size()+" target="+desired.size());
+    }
+
+    private void pruneTextures() {
+        pruneAfterUpload=false;
         Set<Texture> used=new HashSet<>();
         for (Geometry geo:visible) for (Geometry.Part p:geo.parts) {
             used.add(p.texture);
@@ -451,7 +499,6 @@ final class WorldStream implements Disposable {
                 it.remove();
             }
         }
-        Gdx.app.log("World","Cell "+x+","+z+" retained="+active.size()+" target="+desired.size());
     }
 
     float progress() {
@@ -479,14 +526,37 @@ final class WorldStream implements Disposable {
         }
         Tile here=catalog.get(current);
         if (here==null) return false;
-        if (request!=null && (pending==here || request.isDone())) upload(pending,finish());
-        if (here.data==null) upload(here,new Data(here,null,enhanced));
-        if (request==null) {
-            for (Tile t:desired) if (t.data==null) {
-                pending=t;
-                Set<String> cached=new HashSet<>(textures.keySet());
-                request=worker.submit(()->new Data(t,cached,enhanced));
-                break;
+        // Ground projection and resets require the current tile before return.
+        // Never block for a different cell, or upload two tiles on a teleport.
+        if (here.data==null && pending!=here) {
+            upload(here,new Data(here,null,enhanced,raceRoads));
+        } else if (pending!=null && desired.contains(pending) && (pending==here || request.isDone())) {
+            upload(pending,request.join());
+            request=null;
+            pending=null;
+            if (pruneAfterUpload) pruneTextures();
+        }
+        boolean moved=ahead.advance(px,pz);
+        if (pending!=null && desired.contains(pending)) return true;
+        for (int i=0;i<desired.size();i++) {
+            Tile t=desired.get(i);
+            if (t.data==null) {
+                discardRequest();
+                decode(t,enhanced);
+                return true;
+            }
+        }
+        if (moved && waiting.isEmpty()) {
+            int ax=cell(ahead.x), az=cell(ahead.z);
+            int axEdge=edge(ahead.x,ax,enhanced), azEdge=edge(ahead.z,az,enhanced);
+            Tile next=null;
+            if (ax!=x || az!=z || axEdge!=ex || azEdge!=ez) {
+                gather(projected,ax,az,ahead.x,ahead.z,axEdge,azEdge);
+                for (Tile t:projected) if (t.data==null) { next=t; break; }
+            }
+            if (next!=pending) {
+                discardRequest();
+                if (next!=null) decode(next,enhanced);
             }
         }
         return true;
@@ -501,8 +571,8 @@ final class WorldStream implements Disposable {
         clearRace();
         releaseBoundary();
         objects.dispose();
+        discardRequest();
         worker.shutdown();
-        if (request!=null) finish().close();
         for (Tile tile:active) {
             tile.simulate(false);
             tile.geometry.dispose();

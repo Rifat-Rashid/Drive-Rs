@@ -118,6 +118,8 @@ final class RoadObjects implements Disposable {
         while (slot<offsets[group]) group--;
         int base=9*(slot-offsets[group]);
         float[] basis=poses[group];
+        if (!live && basis[base]==Float.POSITIVE_INFINITY) return;
+        meshes[group].moved(slot-offsets[group]);
         if (!live) { basis[base]=Float.POSITIVE_INFINITY; return; }
         System.arraycopy(p,at,basis,base,3);
         rotation.set(p[at+3],p[at+4],p[at+5],p[at+6]);

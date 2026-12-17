@@ -280,6 +280,8 @@ vec3 clearcoat(vec3 base, vec3 probe, vec3 r, float edge, float gloss, bool glas
 // Outdoors u_floor holds the terrain profile. R stores floor height in metres,
 // G varies the top of the layer and B measures shelter between nearby slopes.
 uniform vec2 u_valleyScale;
+uniform vec2 u_shaftScale;
+uniform vec3 u_fogGrid; // signed sample offsets and half a texel at the atlas seam
 float valleyDensity(vec3 p,float height) {
     vec2 uv = p.xz*u_valleyScale + vec2(.5,3./7.);
     vec3 field = textureLod(u_floor,uv,0.).rgb;
@@ -297,16 +299,32 @@ vec3 valleyFog(vec3 color,vec3 v,float distanceToEye,vec3 horizon) {
     float moisture = max(.48*u_weather.x,u_weather.w);
     float height = 12.+5.*cool+9.*moisture;
     vec3 span = clamp(stop-vec3(10.,72.,172.),vec3(0.),vec3(62.,100.,140.));
-    float column = span.x*valleyDensity(u_eye-v*(10.+.5*span.x),height);
-    if (span.y>0.) column+=span.y*valleyDensity(u_eye-v*(72.+.5*span.y),height);
-    if (span.z>0.) column+=span.z*valleyDensity(u_eye-v*(172.+.5*span.z),height);
+    float column;
+    if (stop>=72. && u_shaftScale.x>0. && u_fogGrid.z>0. && u_resolve==1) {
+        // A single bilinear fetch for all complete layers. The opaque scene
+        // already reprojects these staggered samples with its depth-tested TAA.
+        // Evaluate the one truncated layer at its own midpoint to avoid halos.
+        vec2 uv=gl_FragCoord.xy*u_shaftScale-u_fogGrid.xy;
+        uv.x=max(.5+uv.x,.5+u_fogGrid.z);
+        vec3 field=textureLod(u_grid,uv,0.).rgb;
+        column=62.*field.r;
+        if (stop<172.) column+=span.y*valleyDensity(u_eye-v*(72.+.5*span.y),height);
+        else {
+            column+=100.*field.g;
+            if (stop<312.) column+=span.z*valleyDensity(u_eye-v*(172.+.5*span.z),height);
+            else column+=140.*field.b;
+        }
+    } else {
+        column=span.x*valleyDensity(u_eye-v*(10.+.5*span.x),height);
+        if (span.y>0.) column+=span.y*valleyDensity(u_eye-v*(72.+.5*span.y),height);
+        if (span.z>0.) column+=span.z*valleyDensity(u_eye-v*(172.+.5*span.z),height);
+    }
     float optical = column*(.0007+.002*cool+.0022*moisture)*(1.-.48*u_weather.z);
     float daylight = smoothstep(-.08,.25,u_sunDirection.y);
     vec3 mist = horizon*mix(vec3(.33,.40,.52),vec3(.96,.98,1.),daylight);
     return mix(color,mist,optical/(1.+optical));
 }
 
-uniform vec2 u_shaftScale;
 vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
     float facing = clamp(dot(-v,u_sunDirection),0.,1.);
     float phase = facing*facing;
@@ -327,7 +345,9 @@ vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
     if (u_shaftScale.x>0.) {
         // Stop in front of this surface. A single filtered lookup interpolates
         // adjacent camera rays, and the ramp interpolates depth along this ray.
-        vec4 beam=texture(u_grid,gl_FragCoord.xy*u_shaftScale);
+        vec2 uv=gl_FragCoord.xy*u_shaftScale;
+        if (u_fogGrid.z>0.) uv.x=min(uv.x,.5-u_fogGrid.z);
+        vec4 beam=texture(u_grid,uv);
         vec4 ramp=clamp(distanceToEye*.1-vec4(0.,1.,2.,3.),0.,1.);
         float energy=dot(beam,ramp-vec4(ramp.yzw,0.));
         if (u_terrainRange>0.) energy*=1.-u_night;

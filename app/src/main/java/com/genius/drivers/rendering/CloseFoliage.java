@@ -24,6 +24,7 @@ final class CloseFoliage implements Disposable {
     private final Map<String,Texture> textures=new HashMap<>();
     private final Grove grove;
     private final Geometry[] trees;
+    private final Batch[] batches;
     private final VergeGrass grass;
     private float reach;
 
@@ -94,11 +95,51 @@ final class CloseFoliage implements Disposable {
         }
     }
 
+    // The surface shader already accepts 32 model matrices for instanced props.
+    // All canopy parts are opaque or alpha-tested and write depth.
+    static final class Batch {
+        static final int INSTANCED=1<<30;
+        final float[] transforms=new float[16*ConeBatch.CAPACITY];
+        int count;
+
+        boolean append(Tree tree,Matrix4 model) {
+            System.arraycopy(tree.transform(model).val,0,transforms,16*count++,16);
+            return count==ConeBatch.CAPACITY;
+        }
+
+        void flush(Geometry tree,ShaderProgram shader,boolean shadow) {
+            if (count==0) return;
+            if (!shadow) shader.setUniformMatrix4fv("u_cones[0]",transforms,0,16*count);
+            for (int j=0;j<tree.parts.size();j++) {
+                Geometry.Part p=tree.parts.get(j);
+                int mode=16|p.flags|FoliageWind.NEAR|FoliageWind.mode(p.name);
+                shader.setUniformi("u_mode",shadow ? mode : mode|INSTANCED);
+                if (shadow) shader.setUniformi("u_cutout",p.flags&1);
+                if (!shadow || (p.flags&1)!=0) p.texture.bind(0);
+                p.mesh.bind(shader);
+                int indices=p.mesh.getNumIndices();
+                if (shadow) {
+                    // sun.vert has a single model uniform. Keep the part bound
+                    // across all placements without changing its wind transform.
+                    for (int i=0;i<count;i++) {
+                        shader.setUniformMatrix4fv("u_model",transforms,16*i,16);
+                        Gdx.gl.glDrawElements(GL20.GL_TRIANGLES,indices,GL20.GL_UNSIGNED_SHORT,0);
+                    }
+                } else Gdx.gl30.glDrawElementsInstanced(GL20.GL_TRIANGLES,indices,
+                        GL20.GL_UNSIGNED_SHORT,0,count);
+                p.mesh.unbind(shader);
+            }
+            count=0;
+        }
+    }
+
     CloseFoliage() {
         String path=BASE+"placements.drz";
         grove=Gdx.files.internal(path).exists() ? new Grove(Geometry.read(path,0x31455254)) : null;
         trees=new Geometry[grove==null ? 0 : grove.files.length];
+        batches=new Batch[trees.length];
         for (int i=0;i<trees.length;i++) {
+            batches[i]=new Batch();
             ByteBuffer data=Geometry.read(BASE+grove.files[i],0x31535244);
             trees[i]=new Geometry(BASE,Geometry.prepare(BASE,data,null),textures);
         }
@@ -130,16 +171,10 @@ final class CloseFoliage implements Disposable {
             float dx=t.x-eye.x, dz=t.z-eye.z, limit=(shadow?FADE_START:FADE_END)+t.radius;
             if (dx*dx+dz*dz>limit*limit || !camera.frustum.boundsInFrustum(
                     t.x,t.y+(t.high+t.low)*.5f,t.z,t.radius,(t.high-t.low)*.5f,t.radius)) continue;
-            shader.setUniformMatrix("u_model",t.transform(model));
-            Geometry tree=trees[t.species];
-            for (int j=0;j<tree.parts.size();j++) {
-                Geometry.Part p=tree.parts.get(j);
-                if (shadow) shader.setUniformi("u_cutout",p.flags&1);
-                shader.setUniformi("u_mode",16|p.flags|FoliageWind.NEAR|FoliageWind.mode(p.name));
-                p.texture.bind(0);
-                p.mesh.render(shader,GL20.GL_TRIANGLES);
-            }
+            Batch batch=batches[t.species];
+            if (batch.append(t,model)) batch.flush(trees[t.species],shader,shadow);
         }
+        for (int i=0;i<batches.length;i++) batches[i].flush(trees[i],shader,shadow);
         shader.setUniformMatrix("u_model",model.idt());
     }
 

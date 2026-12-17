@@ -32,6 +32,7 @@ public final class TrafficSystem implements AutoCloseable {
         private final TrafficPilot pilot;
         private final SuperDriftController driver;
         private VehiclePhysics scene;
+        private Tile road;
         private int outside;
 
         private Car(int index, VehicleConfig config, HandlingConfig handling,
@@ -70,6 +71,7 @@ public final class TrafficSystem implements AutoCloseable {
     private static final class Tile {
         final VehiclePhysics.Road mesh;
         final int x, z;
+        boolean removed;
         Tile(VehiclePhysics.Road mesh, int x, int z) {
             this.mesh = mesh;
             this.x = x;
@@ -90,6 +92,7 @@ public final class TrafficSystem implements AutoCloseable {
         car.active = false;
         car.scene = null;
         car.state = null;
+        car.road = null;
     }
 
     public final Car[] cars;
@@ -97,6 +100,8 @@ public final class TrafficSystem implements AutoCloseable {
     private final ArrayDeque<Integer> pool = new ArrayDeque<>();
     private final ArrayList<Tile> tiles = new ArrayList<>();
     private final int normalLimit, denseLimit;
+    private final int[] ordered;
+    private final float[] distances;
     private float terrainGrip = 1f;
     private boolean enhanced;
     private boolean closed;
@@ -125,6 +130,8 @@ public final class TrafficSystem implements AutoCloseable {
         denseLimit = Math.min(maxActive,Math.multiplyExact(density,2));
         network = new TrafficNetwork(graph, settings, random);
         cars = new Car[Math.max(poolSize,denseLimit)];
+        ordered = new int[cars.length];
+        distances = new float[cars.length];
         JsonValue models = settings.require("models");
         for (int i = 0; i < models.size; ++i) {
             JsonValue model = models.get(i);
@@ -156,17 +163,26 @@ public final class TrafficSystem implements AutoCloseable {
         if (enabled==enhanced) return;
         enhanced=enabled;
         if (enabled || activeCount()==0) return;
-        for (TrafficNetwork.Lane lane:network.lanes) lane.density=0;
-        ArrayList<Integer> ordered=new ArrayList<>(activeCount());
-        for (int i=0;i<cars.length;i++) if (cars[i].active) ordered.add(i);
-        ordered.sort((a,b)->Float.compare(distance2(cars[a].state,player),distance2(cars[b].state,player)));
+        network.clearDensity();
+        // Stable order for ties, with a single distance sample per car.
+        int count=0;
+        for (int i=0;i<cars.length;i++) if (cars[i].active) {
+            float distance=distances[i]=distance2(cars[i].state,player);
+            int j=count++;
+            while (j>0 && Float.compare(distance,distances[ordered[j-1]])<0) {
+                ordered[j]=ordered[j-1];
+                j--;
+            }
+            ordered[j]=i;
+        }
         int kept=0;
-        for (int index:ordered) {
+        for (int i=0;i<count;i++) {
+            int index=ordered[i];
             Car car=cars[index];
             Point waypoint=car.pilot.current;
             if (kept<normalLimit && (waypoint==null || waypoint.lane.density<waypoint.lane.limit)) {
                 kept++;
-                if (waypoint!=null) waypoint.lane.density++;
+                if (waypoint!=null) network.occupy(waypoint.lane);
             } else {
                 remove(car);
                 pool.addLast(index);
@@ -181,7 +197,8 @@ public final class TrafficSystem implements AutoCloseable {
     private boolean freeSpace(Point point) {
         // At the higher density two neighboring waypoints may otherwise create
         // intersecting chassis before either driver has had a chance to move.
-        for (Car car:cars) if (car.active && point.distance2(car.state)<8*8) return false;
+        for (Car car:cars) if (car.active && Math.abs(car.state.x-point.x)<8
+                && point.distance2(car.state)<8*8) return false;
         return true;
     }
 
@@ -199,46 +216,50 @@ public final class TrafficSystem implements AutoCloseable {
     public void removeRoad(VehiclePhysics.Road road) {
         for (int j = 0; j < tiles.size(); ++j) {
             if (tiles.get(j).mesh == road) {
-                tiles.remove(j);
+                tiles.remove(j).removed=true;
                 return;
             }
         }
     }
 
-    private boolean resident(float px, float pz) {
+    private Tile resident(float px, float pz, Tile previous) {
         int x = (int)Math.floor(px / 500f), z = (int)Math.floor(pz / 500f);
+        if (previous!=null && !previous.removed &&
+                (previous.x==UNBOUNDED || (previous.x==x && previous.z==z))) return previous;
         for (int i = 0; i < tiles.size(); ++i) {
             Tile t = tiles.get(i);
-            if (t.x == UNBOUNDED || (x == t.x && z == t.z)) return true;
+            if (t.x == UNBOUNDED || (x == t.x && z == t.z)) return t;
         }
-        return false;
+        return null;
     }
 
-    private void spawn(Point p) {
+    private void spawn(Point p,Tile road) {
         int index = pool.removeFirst();
         Car car = cars[index];
         car.scene = world.addVehicle(car.config, car.command);
         car.start(p);
-        ++p.lane.density;
+        car.road=road;
+        network.occupy(p.lane);
     }
 
     /** Advance once per physics tick with the latest rendered view for spawn visibility. */
     public void step(VehicleState player, PerspectiveCamera camera) {
         if (closed) throw new IllegalStateException("Traffic is closed");
-        for (TrafficNetwork.Lane lane : network.lanes) lane.density = 0;
+        network.clearDensity();
         for (int i = 0; i < cars.length; ++i) {
             Car car = cars[i];
             if (!car.active) continue;
             VehicleState s = car.state;
             float d2 = distance2(player,s);
             car.outside = d2 > network.outer2 ? car.outside + 1 : 0;
-            if (car.outside > 5 || !resident(s.x,s.z)) {
+            car.road=resident(s.x,s.z,car.road);
+            if (car.outside > 5 || car.road==null) {
                 remove(car);
                 pool.addLast(i);
                 continue;
             }
             car.step(terrainGrip);
-            if (car.pilot.current != null) ++car.pilot.current.lane.density;
+            if (car.pilot.current != null) network.occupy(car.pilot.current.lane);
         }
         int slots = limit() - activeCount();
         if (world == null || slots <= 0) return;
@@ -249,8 +270,9 @@ public final class TrafficSystem implements AutoCloseable {
             Point p = network.draw();
             if (p == null) break;
             int laneLimit = enhanced ? 2*p.lane.limit : p.lane.limit;
-            if (p.lane.density < laneLimit && resident(p.x,p.z) && (!enhanced || freeSpace(p))) {
-                spawn(p);
+            Tile road=p.lane.density<laneLimit ? resident(p.x,p.z,null) : null;
+            if (road!=null && (!enhanced || freeSpace(p))) {
+                spawn(p,road);
                 slots--;
             } else if (!enhanced) slots--;
         }

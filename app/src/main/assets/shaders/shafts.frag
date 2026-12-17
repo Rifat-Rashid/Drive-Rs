@@ -1,14 +1,36 @@
 #version 300 es
 precision highp float;
+precision highp int;
+flat in int pane;
 in vec3 direction;
 uniform vec3 u_sunDirection, u_eye;
 uniform float u_strength;
 uniform mat4 u_fixedVP, u_farVP;
 uniform highp sampler2DShadow u_landscape;
+uniform sampler2D u_floor;
+uniform vec2 u_valleyScale;
+uniform float u_moisture;
 out vec4 result;
+
+// Match the complete intervals of valleyFog in surface.frag. Partial
+// intervals depend on the actual visible depth and stay in the surface pass.
+float valleyDensity(vec3 p,float height) {
+    vec2 uv=p.xz*u_valleyScale+vec2(.5,3./7.);
+    vec3 field=textureLod(u_floor,uv,0.).rgb;
+    float above=p.y-255.*field.r;
+    return field.b*smoothstep(-9.,-2.,above)*(1.-smoothstep(0.,6.+field.g*height,above));
+}
 
 void main() {
     vec3 d=normalize(direction);
+    if (pane==1) {
+        float cool=1.-smoothstep(.09,.42,u_sunDirection.y);
+        float height=12.+5.*cool+9.*u_moisture;
+        result=vec4(valleyDensity(u_eye+d*41.,height),
+                    valleyDensity(u_eye+d*122.,height),
+                    valleyDensity(u_eye+d*242.,height),1.);
+        return;
+    }
     float facing=dot(d,u_sunDirection);
     if (facing<=.04) {
         result=vec4(0.);

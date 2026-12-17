@@ -17,7 +17,9 @@ import java.nio.ByteOrder;
 final class CourseProps implements Disposable {
     private static final String BASE="local/open/";
     private static final String VERTEX="#version 300 es\n"
-            +"in vec3 a_position,a_normal,i_origin,i_forward,i_up; in vec2 a_texCoord0;\n"
+            +"layout(location=0) in vec3 a_position; layout(location=1) in vec3 a_normal;\n"
+            +"layout(location=2) in vec2 a_texCoord0; layout(location=3) in vec3 i_origin;\n"
+            +"layout(location=4) in vec3 i_forward; layout(location=5) in vec3 i_up;\n"
             +"uniform mat4 u_vp; out vec2 uv; out float shade;\n"
             +"void main(){mat3 r=mat3(cross(i_up,i_forward),i_up,i_forward);"
             +"vec3 n=r*a_normal; shade=.64+.48*max(0.,dot(n,normalize(vec3(.45,.85,-.35))));"
@@ -26,9 +28,10 @@ final class CourseProps implements Disposable {
     private static final String FRAGMENT="#version 300 es\nprecision mediump float;\n"
             +"uniform sampler2D u_tex; uniform vec3 u_color; in vec2 uv; in float shade; out vec4 result;\n"
             +"void main(){result=vec4(texture(u_tex,uv).rgb*shade*u_color,1.);}";
-    private final float[] poses, visible;
+    private final float[] poses;
+    private final PropVisibility visible;
     private final float[] tint;
-    private final Mesh mesh;
+    private final PropMesh mesh;
     private final ShaderProgram shader;
     private final Texture texture;
     private final VehiclePhysics physics;
@@ -125,7 +128,7 @@ final class CourseProps implements Disposable {
     CourseProps(VehiclePhysics physics,JsonValue shape,float[] poses) {
         this.physics=physics;
         this.poses=poses;
-        visible=new float[poses.length];
+        visible=new PropVisibility(poses);
         tint=shape.require("colour").asFloatArray();
         float[] vertices;
         int[] src;
@@ -144,12 +147,7 @@ final class CourseProps implements Disposable {
         }
         shader=new ShaderProgram(VERTEX,FRAGMENT);
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
-        mesh=new Mesh(true,vertices.length/8,indices.length,VertexAttribute.Position(),
-                VertexAttribute.Normal(),VertexAttribute.TexCoords(0));
-        mesh.setVertices(vertices).setIndices(indices);
-        mesh.enableInstancedRendering(false,poses.length/9,new VertexAttribute(VertexAttributes.Usage.Generic,3,"i_origin",0),
-                new VertexAttribute(VertexAttributes.Usage.Generic,3,"i_forward",0),
-                new VertexAttribute(VertexAttributes.Usage.Generic,3,"i_up",0));
+        mesh=new PropMesh(vertices,indices,poses.length);
         if (shape.has("sharedTexture")) texture=PackTexture.open("local/chunks/"+shape.getString("sharedTexture"));
         else if (shape.has("texture")) texture=PackTexture.open(BASE+shape.getString("texture"));
         else {
@@ -162,24 +160,18 @@ final class CourseProps implements Disposable {
         texture.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
     }
 
+    void moved(int slot) { visible.moved(slot); }
+
     void draw(Camera camera,float brightness) {
-        int size=0;
-        for (int i=0;i<poses.length;i+=9) {
-            if (items!=null && !items.visible(i/9)) continue;
-            float x=poses[i],y=poses[i+1],z=-poses[i+2];
-            if (camera.position.dst2(x,y,z)>camera.far*camera.far || !camera.frustum.sphereInFrustum(x,y,z,10)) continue;
-            System.arraycopy(poses,i,visible,size,9);
-            size+=9;
-        }
+        int size=visible.select(camera,items);
         if (size==0) return;
-        mesh.setInstanceData(visible,0,size);
         shader.bind();
         texture.bind(0);
         shader.setUniformi("u_tex",0);
         shader.setUniformMatrix("u_vp",camera.combined);
         shader.setUniformf("u_color",brightness*tint[0],brightness*tint[1],brightness*tint[2]);
         Gdx.gl.glDisable(GL20.GL_CULL_FACE);
-        mesh.render(shader,GL20.GL_TRIANGLES);
+        mesh.draw(shader,visible,size);
         Gdx.gl.glEnable(GL20.GL_CULL_FACE);
     }
 

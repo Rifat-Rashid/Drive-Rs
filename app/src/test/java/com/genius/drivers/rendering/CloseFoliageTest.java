@@ -1,5 +1,6 @@
 package com.genius.drivers.rendering;
 
+import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 import org.junit.Test;
@@ -46,6 +47,22 @@ public final class CloseFoliageTest {
         assertThrows(IllegalArgumentException.class,()->new CloseFoliage.Grove(grove("oak.drz",1)));
         assertThrows(IllegalArgumentException.class,
                 ()->new CloseFoliage.Grove(grove("oak.drz",0).putInt(15,9999)));
+    }
+
+    @Test public void instanceMatricesRetainTreeOrderScaleAndReflectedYaw() {
+        CloseFoliage.Grove grove=new CloseFoliage.Grove(grove("oak.drz",0));
+        CloseFoliage.Batch batch=new CloseFoliage.Batch();
+        Matrix4 scratch=new Matrix4();
+        for (int i=0;i<ConeBatch.CAPACITY;i++)
+            assertEquals(i==ConeBatch.CAPACITY-1,batch.append(grove.entries[i%3],scratch));
+        scratch.idt();
+        assertEquals(ConeBatch.CAPACITY,batch.count);
+        for (int i=0;i<batch.count;i++)
+            assertArrayEquals(grove.entries[i%3].transform(scratch).val,
+                    Arrays.copyOfRange(batch.transforms,16*i,16*i+16),0);
+        int mode=CloseFoliage.Batch.INSTANCED|FoliageWind.NEAR|FoliageWind.LEAVES;
+        assertEquals(1,(mode>>>24)&3);
+        assertEquals(1,(mode>>>21)&7);
     }
 
     @Test public void agreesWithBakedJitterOnBothSidesOfTheOrigin() {
@@ -100,6 +117,31 @@ public final class CloseFoliageTest {
             assertEquals(i/6*4+corners[i%6],vertex);
             assertEquals(i/18,vertex/12);
         }
+    }
+
+    @Test public void trimsOnlyInvisibleGrassRowsWithoutRenumberingTheRemainingTufts() {
+        VergeGrass.Field f=new VergeGrass.Field(field());
+        VergeGrass.Patch p=new VergeGrass.Patch();
+        p.measure(f,f.offset(-10,2));
+        assertNull(p.mesh);
+        OrthographicCamera camera=new OrthographicCamera();
+        assertTrue(p.visible(camera,-190,50));
+        assertEquals(0,p.first);
+        assertEquals(36,p.count);
+        camera.frustum.planes[0].set(0,0,-1,-50);
+        assertTrue(p.visible(camera,-190,50));
+        assertEquals(18,p.first);
+        assertEquals(18,p.count);
+        assertEquals(1,VergeGrass.triangles()[p.first]/12);
+        camera.frustum.planes[0].set(0,0,1,50);
+        assertTrue(p.visible(camera,-190,50));
+        assertEquals(0,p.first);
+        assertEquals(18,p.count);
+        camera.frustum.planes[0].set(0,0,-1,-44);
+        assertTrue(p.visible(camera,-190,50));
+        assertEquals("Wind can carry the first strip across the plane",0,p.first);
+        camera.frustum.planes[0].set(0,0,-1,-62);
+        assertFalse(p.visible(camera,-190,50));
     }
 
     @Test public void corruptOccupancyCannotReadTheNextPatch() {

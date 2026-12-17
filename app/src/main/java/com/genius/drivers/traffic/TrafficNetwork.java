@@ -6,6 +6,7 @@ import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.physics.VehicleState;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Random;
 
 /** Non-racing lanes in simulation coordinates. Road meshes use the same origin. */
@@ -14,10 +15,30 @@ final class TrafficNetwork {
         final int limit;
         final Point[] points;
         int density;
+        private int cooling, normalEnd, denseEnd;
+        private float minX=Float.POSITIVE_INFINITY, minZ=Float.POSITIVE_INFINITY;
+        private float maxX=Float.NEGATIVE_INFINITY, maxZ=Float.NEGATIVE_INFINITY;
 
         Lane(int limit, int count) {
             this.limit = limit;
             points = new Point[count];
+        }
+
+        // Both spawn lists are contiguous runs in lane order. Bound their
+        // union conservatively, excluding height from the rejection test.
+        private void include(Point p,int normalEnd,int denseEnd) {
+            this.normalEnd=normalEnd;
+            this.denseEnd=denseEnd;
+            minX=Math.min(minX,p.x);
+            maxX=Math.max(maxX,p.x);
+            minZ=Math.min(minZ,p.z);
+            maxZ=Math.max(maxZ,p.z);
+        }
+
+        private boolean distant(VehicleState player,float outer2) {
+            float dx=player.x<minX ? player.x-minX : player.x>maxX ? player.x-maxX : 0;
+            float dz=player.z<minZ ? player.z-minZ : player.z>maxZ ? player.z-maxZ : 0;
+            return dx*dx+dz*dz>=outer2;
         }
     }
 
@@ -28,6 +49,12 @@ final class TrafficNetwork {
         Point next;
         Point[] branches;
         int cooling;
+        private boolean spawnable;
+
+        void cool() {
+            if (spawnable && cooling==0) lane.cooling++;
+            cooling=5;
+        }
 
         Point(Lane lane, int index, ByteBuffer data) {
             this.lane = lane;
@@ -82,6 +109,8 @@ final class TrafficNetwork {
     final Random random;
     final Point[] points;
     final Lane[] lanes;
+    private final Lane[] occupied;
+    private int occupiedCount;
     private final Point[] spawn, denseSpawn, candidates;
     private final int checks;
     private final float minimum2, visible2;
@@ -100,6 +129,7 @@ final class TrafficNetwork {
         if (laneCount < 1 || pointCount < laneCount || data.remaining() < laneCount*8L + pointCount*13L)
             throw new IllegalArgumentException("Lane count");
         lanes = new Lane[laneCount];
+        occupied = new Lane[laneCount];
         points = new Point[pointCount];
         int first = 0;
         for (int i = 0; i < lanes.length; i++) {
@@ -134,26 +164,39 @@ final class TrafficNetwork {
                 p.branches[j] = points[id];
             }
         }
-        spawn = new Point[points.length];
-        denseSpawn = new Point[points.length];
+        Point[] normal = new Point[points.length];
+        Point[] dense = new Point[points.length];
         checks = settings.getInt("maxChecksPerFrame");
         candidates = new Point[Math.multiplyExact(checks,2)];
         // Use the same single random draw per waypoint in either graphics mode.
         // Every original candidate remains available in the denser population.
         for (Point p : points) {
             int pick = random.nextInt(3);
-            if (p.next == null) continue;
-            if (pick == 1) spawn[count++] = p;
-            if (pick != 0) denseSpawn[denseCount++] = p;
+            if (p.next == null || pick == 0) continue;
+            if (pick == 1) normal[count++] = p;
+            dense[denseCount++] = p;
+            p.spawnable=true;
+            p.lane.include(p,count,denseCount);
         }
+        spawn=Arrays.copyOf(normal,count);
+        denseSpawn=Arrays.copyOf(dense,denseCount);
     }
 
     private static float square(float f) { return f*f; }
 
     void reset() {
         cursor = available = 0;
-        for (Lane lane : lanes) lane.density = 0;
+        clearDensity();
+        for (Lane lane : lanes) lane.cooling=0;
         for (Point p : points) p.cooling = 0;
+    }
+
+    void occupy(Lane lane) {
+        if (lane.density++==0) occupied[occupiedCount++]=lane;
+    }
+
+    void clearDensity() {
+        while (occupiedCount>0) occupied[--occupiedCount].density=0;
     }
 
     boolean eligible(float d2, boolean visible) {
@@ -168,15 +211,28 @@ final class TrafficNetwork {
         available = 0;
         Point[] source = enhanced ? denseSpawn : spawn;
         int size = enhanced ? denseCount : count;
-        int end = Math.min(size,enhanced ? checks*2 : checks);
-        for (int i = 0; i < end; ++i) {
+        int remaining = Math.min(size,enhanced ? checks*2 : checks);
+        while (remaining>0) {
             if (cursor >= size) cursor = 0;
-            Point p = source[cursor++];
-            if (p.cooling > 0 && --p.cooling > 0) continue;
-            float d2 = p.distance2(player);
-            if (d2 >= outer2 || d2 <= minimum2) continue;
-            boolean visible = camera.frustum.pointInFrustum(p.x, p.y, -p.z);
-            if (eligible(d2, visible)) candidates[available++] = p;
+            Lane lane=source[cursor].lane;
+            int end=Math.min(cursor+remaining,enhanced ? lane.denseEnd : lane.normalEnd);
+            remaining-=end-cursor;
+            // Cooldowns count visits, even on the far side of the map.
+            if (lane.cooling==0 && lane.distant(player,outer2)) {
+                cursor=end;
+                continue;
+            }
+            while (cursor<end) {
+                Point p=source[cursor++];
+                if (p.cooling>0) {
+                    if (--p.cooling>0) continue;
+                    lane.cooling--;
+                }
+                float d2=p.distance2(player);
+                if (d2<outer2 && d2>minimum2 &&
+                        (d2>visible2 || !camera.frustum.pointInFrustum(p.x,p.y,-p.z)))
+                    candidates[available++]=p;
+            }
         }
         // Consecutive staggered passes share their boundary sample.
         if (cursor > 0) --cursor;

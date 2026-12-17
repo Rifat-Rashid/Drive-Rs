@@ -35,11 +35,13 @@ vec3 clipHistory(vec3 history,vec3 current) {
 float depthKey(float z) { return min(.98,log2(1.+z)/12.); }
 
 void main() {
-    vec4 scene = textureLod(u_scene,uv,0.);
-    float depth = textureLod(u_depth,uv,0.).r;
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec4 scene = texelFetch(u_scene,pixel,0);
     bool player = scene.a>.65;
     result = vec4(scene.rgb,1.);
-    if (depth>=1. || (!player && scene.a>.35)) return;
+    if (!player && scene.a>.35) return;
+    float depth = texelFetch(u_depth,pixel,0).r;
+    if (depth>=1.) return;
 
     float z = eyeDepth(depth);
     vec2 focal = vec2(u_projection[0].x,u_projection[1].y);
@@ -66,7 +68,11 @@ void main() {
     float mismatch = abs(history.a-depthKey(last.w));
     if (mismatch>=.006) return;
 
-    vec3 clipped = clipHistory(history.rgb,result.rgb);
+    // The box includes the current result plus a .002 margin on every side.
+    // Samples inside that margin cannot clip. Avoid four reads in stable areas.
+    vec3 clipped = history.rgb;
+    if (any(greaterThan(abs(history.rgb-result.rgb),vec3(.002))))
+        clipped = clipHistory(history.rgb,result.rgb);
     float motion = length((oldUV-uv)/u_texel);
     float weight = mix(player ? .78 : .87,.29,smoothstep(.45,15.,motion));
     weight *= 1.-smoothstep(.0025,.006,mismatch);

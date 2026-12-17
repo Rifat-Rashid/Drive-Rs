@@ -64,8 +64,9 @@ final class RoadDetail implements Disposable {
         program = null;
     }
 
-    void beginFrame(ShaderProgram shader) {
-        beginFrame();
+    boolean hasValleys() { return valleys!=null; }
+
+    void bindValleys(ShaderProgram shader) {
         // Outdoor views can use the showroom floor sampler for the terrain field.
         // The packed map spans 10 km by 7 km. Render Z runs opposite its rows.
         if (valleys != null) {
@@ -74,6 +75,11 @@ final class RoadDetail implements Disposable {
         } else {
             shader.setUniformf("u_valleyScale", 0f, 0f);
         }
+    }
+
+    void beginFrame(ShaderProgram shader) {
+        beginFrame();
+        bindValleys(shader);
     }
 
     boolean bind(String partName, ShaderProgram shader) {

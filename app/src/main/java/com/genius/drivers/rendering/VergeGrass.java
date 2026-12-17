@@ -60,9 +60,52 @@ final class VergeGrass implements Disposable {
     }
 
     static final class Patch {
-        int offset;
+        // Four rows per strip. The original index order lets us trim either
+        // end with a single draw, without changing gl_VertexID or blade seeds.
+        static final int STRIPS=6;
+        static final float STEP=SIDE/(float)STRIPS;
+        final int[] roots=new int[STRIPS+1];
+        int offset,meshOffset,first,count;
         Mesh mesh;
         float y,halfHeight;
+
+        void measure(Field field,int next) {
+            ByteBuffer data=field.data;
+            int n=data.getShort(next-2)&65535;
+            int low=32767, high=0;
+            for (int i=0;i<n;i++) {
+                int h=data.getShort(next+MASK+i*2)&32767;
+                low=Math.min(low,h);
+                high=Math.max(high,h);
+            }
+            y=(low*.01f+high*.01f)*.5f;
+            halfHeight=(high*.01f-low*.01f)*.5f+1;
+            int occupied=0;
+            for (int s=0;s<STRIPS;s++) {
+                for (int b=0;b<MASK/STRIPS;b++)
+                    occupied+=Integer.bitCount(data.get(next+s*(MASK/STRIPS)+b)&255);
+                roots[s+1]=occupied;
+            }
+            if (occupied!=n) throw new IllegalArgumentException("Grass occupancy");
+            offset=next;
+        }
+
+        boolean visible(Camera camera,float mx,float mz) {
+            if (!camera.frustum.boundsInFrustum(mx,y,-mz,11,halfHeight,11)) return false;
+            int start=0,end=STRIPS;
+            while (start<end && !inView(camera,mx,mz,start)) start++;
+            if (start==end) return false;
+            while (end>start+1 && !inView(camera,mx,mz,end-1)) end--;
+            first=roots[start]*PLANES*6;
+            count=(roots[end]-roots[start])*PLANES*6;
+            return true;
+        }
+
+        private boolean inView(Camera camera,float mx,float mz,int strip) {
+            // Include the leaning tips, clump offset, wind and vehicle contact.
+            return roots[strip]!=roots[strip+1] && camera.frustum.boundsInFrustum(
+                    mx,y,-mz+SIDE*.5f-(strip+.5f)*STEP,11.25f,halfHeight,STEP*.5f+1.25f);
+        }
     }
 
     private final Field field;
@@ -182,26 +225,19 @@ final class VergeGrass implements Disposable {
     }
 
     static int populate(Field field,Patch patch,float[] vertices,int offset,int x,int z) {
+        if (patch.offset!=offset) patch.measure(field,offset);
         ByteBuffer data=field.data;
-        int cursor=offset+MASK, end=cursor+2*(data.getShort(offset-2)&65535), k=0;
-        float low=Float.POSITIVE_INFINITY, high=Float.NEGATIVE_INFINITY;
+        int cursor=offset+MASK, k=0;
         for (int b=0;b<MASK;b++) {
             int mask=data.get(offset+b)&255;
             while (mask!=0) {
                 int bit=b*8+Integer.numberOfTrailingZeros(mask);
                 mask&=mask-1;
-                if (cursor==end) throw new IllegalArgumentException("Grass occupancy");
                 int h=data.getShort(cursor)&65535;
                 cursor+=2;
-                float y=(h&32767)*.01f;
-                low=Math.min(low,y);
-                high=Math.max(high,y);
                 k=tuft(vertices,k,x*N+bit%N,z*N+bit/N,h);
             }
         }
-        if (cursor!=end) throw new IllegalArgumentException("Grass occupancy");
-        patch.y=(low+high)*.5f;
-        patch.halfHeight=(high-low)*.5f+1;
         return k;
     }
 
@@ -214,7 +250,7 @@ final class VergeGrass implements Disposable {
             patch.mesh.setIndices(indices);
         }
         patch.mesh.setVertices(vertices,0,k);
-        patch.offset=offset;
+        patch.meshOffset=offset;
     }
 
     static int patchIndex(int x,int z) {
@@ -232,8 +268,9 @@ final class VergeGrass implements Disposable {
             float dx=Math.max(0,Math.abs(mx-px)-10), dz=Math.max(0,Math.abs(mz-pz)-10);
             if (dx*dx+dz*dz>REACH*REACH || !world.loaded(mx,mz)) continue;
             Patch p=cache[patchIndex(x,z)];
-            if (p.offset!=offset) load(p,offset,x,z);
-            if (!camera.frustum.boundsInFrustum(mx,p.y,-mz,11,p.halfHeight,11)) continue;
+            if (p.offset!=offset) p.measure(field,offset);
+            if (!p.visible(camera,mx,mz)) continue;
+            if (p.meshOffset!=offset) load(p,offset,x,z);
             if (!bound) {
                 shader.setUniformi("u_mode",FoliageWind.GRASS|16|1);
                 texture.bind(0);
@@ -242,8 +279,8 @@ final class VergeGrass implements Disposable {
             // Both sets share the same baked heights and GPU buffer. surface.vert
             // separates the two stems and varies the second clump's cutout.
             p.mesh.bind(shader);
-            Gdx.gl30.glDrawElementsInstanced(GL20.GL_TRIANGLES,p.mesh.getNumVertices()/4*6,
-                    GL20.GL_UNSIGNED_SHORT,0,CLUMPS_PER_ROOT);
+            Gdx.gl30.glDrawElementsInstanced(GL20.GL_TRIANGLES,p.count,
+                    GL20.GL_UNSIGNED_SHORT,p.first*Short.BYTES,CLUMPS_PER_ROOT);
             p.mesh.unbind(shader);
         }
     }

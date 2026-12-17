@@ -75,6 +75,7 @@ final class ShadowBatch {
 
     boolean update(Camera camera) {
         boolean redraw=changed || size!=count;
+        int release=redraw ? size : count;
         if (redraw) {
             origin.set(camera.position);
             direction.set(camera.direction);
@@ -85,8 +86,9 @@ final class ShadowBatch {
             pending=old;
             size=count;
         }
-        // Release references to evicted models, retaining only the reusable slots.
-        for (int i=0;i<pending.size();i++) pending.get(i).part=null;
+        // The unused tail was cleared on the prior swap. A busy intersection
+        // must not permanently increase the cost of every empty-road frame.
+        for (int i=0;i<release;i++) pending.get(i).part=null;
         return redraw;
     }
 

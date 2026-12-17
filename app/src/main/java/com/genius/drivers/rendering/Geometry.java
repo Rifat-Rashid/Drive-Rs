@@ -5,8 +5,7 @@ import com.badlogic.gdx.graphics.*;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.utils.Disposable;
-import java.io.*;
-import java.util.zip.GZIPInputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -15,7 +14,7 @@ import java.util.*;
 final class Geometry implements Disposable {
     static final class Part {
         final Vector3 pivot = new Vector3();
-        final BoundingBox bounds = new BoundingBox();
+        final BoundingBox bounds = new BoundingBox().inf();
         Mesh mesh;
         int flags, mount;
         int landIndices;
@@ -27,6 +26,7 @@ final class Geometry implements Disposable {
         float[] vertices;
         short[] indices;
         float[] ranges;
+        TerrainScreen occluder;
     }
 
     final List<Part> parts = new ArrayList<>();
@@ -34,19 +34,11 @@ final class Geometry implements Disposable {
     private final boolean ownImages;
 
     static ByteBuffer read(String file, int magic) {
-        byte[] bytes;
+        byte[] bytes=Gdx.files.internal(file).readBytes();
         if (file.endsWith(".drz")) {
-            try (InputStream in = new GZIPInputStream(Gdx.files.internal(file).read(),65536);
-                 ByteArrayOutputStream out = new ByteArrayOutputStream(262144)) {
-                byte[] buffer = new byte[65536];
-                int n;
-                while ((n=in.read(buffer))!=-1) {
-                    if (out.size()+n>67108864) throw new IOException("Cell too large");
-                    out.write(buffer,0,n);
-                }
-                bytes=out.toByteArray();
-            } catch (IOException e) { throw new IllegalStateException("Cannot read " + file,e); }
-        } else bytes=Gdx.files.internal(file).readBytes();
+            try { bytes=PackedCell.inflate(bytes); }
+            catch (IOException e) { throw new IllegalStateException("Cannot read " + file,e); }
+        }
         ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         if (magic==0x31535244) MeshPacking.expand(data);
         if (magic==0x43535244) data=MeshPacking.terrain(data);
@@ -176,6 +168,14 @@ final class Geometry implements Disposable {
                     part.ranges=WorldRange.bounds(vertices,indices,wind!=0);
             }
             part.lampKind=StreetLights.kind(name);
+            if ((part.flags&1)!=0 && (base.equals("local/chunks/") || FoliageWind.mode(name)!=0)) {
+                // Keep animated cutouts inside the broad phase at peak gust.
+                part.bounds.min.sub(1,1,1);
+                part.bounds.max.add(1,1,1);
+                part.bounds.update();
+            }
+            if (part.terrain!=null && part.flags==0 && part.landIndices==ni && base.equals("local/chunks/"))
+                part.occluder=TerrainScreen.build(vertices,indices,part.bounds);
             part.emitters=StreetLights.extract(part.lampKind,vertices,indices);
             part.vertices=vertices;
             part.indices=indices;

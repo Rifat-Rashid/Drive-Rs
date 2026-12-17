@@ -21,6 +21,8 @@ public final class DriveRenderer implements Disposable {
     private final Quaternion rotation = new Quaternion();
     private final Matrix4 carPose = new Matrix4(), transform = new Matrix4(), identity = new Matrix4();
     private final Matrix4 lastTransform=new Matrix4();
+    private final ConeBatch coneBatch=new ConeBatch();
+    private final WorldDrawList draws=new WorldDrawList();
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
     private static final int FIXED_HUB=8192, WING=16384, LIP=32768, STRUT=65536;
     private static final int MATERIAL_BITS=FIXED_HUB-1;
@@ -419,6 +421,7 @@ public final class DriveRenderer implements Disposable {
             }
             java.util.List<Geometry> scene=circuit==null ? world.visible : circuit.visible;
             Coordinates.vector(lightOrigin,s.x,s.y,s.z);
+            lighting.reflectedActors(traffic,showTraffic,field,lightOrigin,braking);
             lighting.beginShadows(scene,lightOrigin,foliage);
             actors(showTraffic,null);
             vehicle(s,vehicle,input,car,mounts,braking,true);
@@ -458,7 +461,8 @@ public final class DriveRenderer implements Disposable {
         }
         if (lighting!=null) {
             post.prepare();
-            lighting.shafts.prepare(camera,lighting,sky,weather,post.width(),post.height());
+            lighting.shafts.prepare(camera,lighting,sky,weather,post.width(),post.height(),
+                    world!=null && testStraight==null && circuit==null);
         }
         drawView(camera,s,input,braking,showTraffic,garage,city,false);
     }
@@ -569,16 +573,17 @@ public final class DriveRenderer implements Disposable {
             gl.glEnable(GL20.GL_CULL_FACE);
         } else {
             boolean near=!rear && foliage!=null;
-            if (lighting!=null) lighting.range.set(camera.combined);
+            draws.collect(circuit==null?world.visible:circuit.visible,camera,lighting,extended,rear);
             // Draw opaque road geometry before layered ground and two-sided cutouts.
             for (int pass=0; pass<3; pass++) {
                 if (pass==2) gl.glDisable(GL20.GL_CULL_FACE);
                 TerrainMaterial bound=null;
-                for (Geometry tile : circuit==null?world.visible:circuit.visible) for (Geometry.Part part : tile.parts) {
-                    int group = (part.flags&1)!=0 ? 2 : part.terrain!=null ? 1 : 0;
-                    if (pass!=group || !camera.frustum.boundsInFrustum(part.bounds)) continue;
-                    if (extended && !insideDetailRange(camera.position,part.bounds)) continue;
-                    if (lighting!=null && !lighting.select(part)) continue;
+                Texture texture=null;
+                int lastMode=-1;
+                WorldDrawList.Pass queue=draws.passes[pass];
+                for (int i=0;i<queue.size;i++) {
+                    WorldDrawList.Entry draw=queue.get(i);
+                    Geometry.Part part=draw.part;
                     if (part.terrain!=null && part.terrain!=bound) {
                         bound=part.terrain;
                         bound.bind(shader);
@@ -594,7 +599,13 @@ public final class DriveRenderer implements Disposable {
                                 part.terrain.hasSand() && lighting.ocean.available()) flags|=SAND;
                     }
                     else if (lighting!=null && lighting.pavement(part.name,shader)) flags|=2048;
-                    render(part,flags,lighting==null?null:lighting.range);
+                    if (flags!=lastMode) shader.setUniformi("u_mode",flags);
+                    lastMode=flags;
+                    Texture next=(flags&SAND)!=0 && lighting.ocean.wash()!=null
+                            ? lighting.ocean.wash() : part.texture;
+                    if (texture!=next) next.bind(0);
+                    texture=next;
+                    part.mesh.render(shader,GL20.GL_TRIANGLES,draw.first,draw.count);
                 }
             }
             if (extended) {
@@ -653,9 +664,12 @@ public final class DriveRenderer implements Disposable {
     // Auxiliary passes use their own frustum, including underneath the car.
     private void actors(boolean showTraffic,Camera camera) {
         boolean auxiliary=camera==null;
-        if (circuit!=null && circuit.cones!=null) drawProps(camera,circuit.cone,circuit.cones.poses);
-        if (world!=null) for (VehiclePhysics.Cones group:world.activeCones)
-            drawProps(camera,world.cone,group.poses);
+        if (!auxiliary) coneBatch.draw(camera,shader,circuit,world);
+        else {
+            if (circuit!=null && circuit.cones!=null) drawProps(camera,circuit.cone,circuit.cones.poses);
+            if (world!=null) for (VehiclePhysics.Cones group:world.activeCones)
+                drawProps(camera,world.cone,group.poses);
+        }
         if (showTraffic) for (TrafficSystem.Car actor:traffic.cars) {
             if (!actor.active) continue;
             VehicleState other=actor.state;
