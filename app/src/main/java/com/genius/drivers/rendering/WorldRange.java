@@ -1,21 +1,30 @@
 package com.genius.drivers.rendering;
 
 import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.math.Vector3;
 
 /** Trim fully clipped ends of streamed world batches. Retain a single
  * contiguous draw in the original triangle order, including any gaps. */
 final class WorldRange {
     static final int BLOCK=384*3;
+    static final int FINE=BLOCK/4;
     private static final int STRIDE=7;
+    // surface.frag discards extended-view world fragments beyond 652 m.
+    // Leave an extra four metres for position and interpolation roundoff.
+    private static final float DETAIL_LIMIT=652f+4f;
     private final float[] planes=new float[6*5];
     int offset, count;
 
     // Built once on the tile decoder, after road filtering. The seventh lane
     // bounds the magnitude of all coordinates for the clip-space roundoff guard.
     static float[] bounds(float[] vertices,short[] indices,boolean treeCards) {
-        float[] boxes=new float[STRIDE*((indices.length+BLOCK-1)/BLOCK)];
-        for (int start=0,b=0;start<indices.length;start+=BLOCK,b+=STRIDE) {
-            int end=Math.min(start+BLOCK,indices.length);
+        // Put the fine bounds first, then the original coarse bounds. A
+        // single small batch can use the same box for both levels.
+        int groups=(indices.length+BLOCK-1)/BLOCK;
+        int base=indices.length<=FINE ? 0 : STRIDE*((indices.length+FINE-1)/FINE);
+        float[] boxes=new float[base+STRIDE*groups];
+        for (int start=0,b=0;start<indices.length;start+=FINE,b+=STRIDE) {
+            int end=Math.min(start+FINE,indices.length);
             int first=9*(indices[start]&65535);
             for (int axis=0;axis<3;axis++) boxes[b+axis]=boxes[b+axis+3]=vertices[first+axis];
             for (int i=start+1;i<end;i++) {
@@ -33,6 +42,14 @@ final class WorldRange {
                 boxes[b+3+i]+=1;
             }
             for (int i=0;i<6;i++) boxes[b+6]=Math.max(boxes[b+6],Math.abs(boxes[b+i]));
+            if (base!=0) {
+                int parent=base+(start/BLOCK)*STRIDE;
+                if (start%BLOCK==0) System.arraycopy(boxes,b,boxes,parent,STRIDE);
+                else {
+                    for (int i=0;i<3;i++) boxes[parent+i]=Math.min(boxes[parent+i],boxes[b+i]);
+                    for (int i=3;i<STRIDE;i++) boxes[parent+i]=Math.max(boxes[parent+i],boxes[b+i]);
+                }
+            }
         }
         return boxes;
     }
@@ -61,7 +78,15 @@ final class WorldRange {
         }
     }
 
-    private boolean outside(float[] boxes,int b) {
+    private boolean outside(float[] boxes,int b,Vector3 eye) {
+        if (eye!=null) {
+            // The closest point on the wind-expanded box bounds every
+            // fragment, even when a long triangle crosses the detail sphere.
+            float dx=Math.max(0,Math.max(boxes[b]-eye.x,eye.x-boxes[b+3]));
+            float dy=Math.max(0,Math.max(boxes[b+1]-eye.y,eye.y-boxes[b+4]));
+            float dz=Math.max(0,Math.max(boxes[b+2]-eye.z,eye.z-boxes[b+5]));
+            if (dx*dx+dy*dy+dz*dz>DETAIL_LIMIT*DETAIL_LIMIT) return true;
+        }
         for (int p=0;p<planes.length;p+=5) {
             float x=planes[p], y=planes[p+1], z=planes[p+2];
             float farthest=x*boxes[b+(x<0?0:3)]+y*boxes[b+(y<0?1:4)]+z*boxes[b+(z<0?2:5)];
@@ -76,10 +101,26 @@ final class WorldRange {
             count=total;
             return;
         }
-        int first=0,last=boxes.length/STRIDE;
-        while (first<last && outside(boxes,first*STRIDE)) first++;
-        while (last>first+1 && outside(boxes,(last-1)*STRIDE)) last--;
-        offset=Math.min(first*BLOCK,total);
-        count=Math.min(last*BLOCK,total)-offset;
+        int groups=(total+BLOCK-1)/BLOCK;
+        trim(boxes,boxes.length-groups*STRIDE,BLOCK,0,total,null);
+    }
+
+    // Refine only the original contiguous coarse range after material
+    // grouping. Lighting, shadows and mirrors keep their coarse selection.
+    void refine(float[] boxes,int start,int length,Vector3 detailEye) {
+        if (boxes==null || length==0) {
+            offset=start;
+            count=length;
+            return;
+        }
+        trim(boxes,0,FINE,start,start+length,detailEye);
+    }
+
+    private void trim(float[] boxes,int base,int step,int start,int end,Vector3 eye) {
+        int first=start/step,last=(end+step-1)/step;
+        while (first<last && outside(boxes,base+first*STRIDE,eye)) first++;
+        while (last>first+1 && outside(boxes,base+(last-1)*STRIDE,eye)) last--;
+        offset=Math.min(first*step,end);
+        count=Math.min(last*step,end)-offset;
     }
 }

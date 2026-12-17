@@ -1,6 +1,7 @@
 package com.genius.drivers.rendering;
 
 import com.badlogic.gdx.graphics.PerspectiveCamera;
+import com.badlogic.gdx.math.Vector3;
 import java.util.List;
 
 /** Collect the current view once. Keep opaque road order for coplanar markings.
@@ -42,6 +43,23 @@ final class WorldDrawList {
                 }
             }
         }
+
+        // Refine after sorting. Even an offscreen part can establish the
+        // order of two materials elsewhere in the same pass.
+        void refine(WorldRange range,Vector3 detailEye) {
+            int keep=0;
+            for (int i=0;i<size;i++) {
+                Entry e=entries[i];
+                range.refine(e.part.ranges,e.first,e.count,detailEye);
+                if (range.count==0) continue;
+                e.first=range.offset;
+                e.count=range.count;
+                entries[i]=entries[keep];
+                entries[keep++]=e;
+            }
+            for (int i=keep;i<size;i++) entries[i].part=null;
+            size=keep;
+        }
     }
 
     final Pass[] passes={new Pass(),new Pass(),new Pass()};
@@ -70,6 +88,7 @@ final class WorldDrawList {
             }
             passes[1].group();
             passes[2].group();
+            for (Pass pass:passes) pass.refine(range,extended ? camera.position : null);
         }
     }
 

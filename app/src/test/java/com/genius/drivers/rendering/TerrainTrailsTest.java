@@ -126,6 +126,37 @@ public final class TerrainTrailsTest {
         assertEquals(0,pixel(-8,.5f));
     }
 
+    @Test public void retirementClearsUploadedAndPendingWinterTreadsWithoutUploadingAWholePage() {
+        car.hitY[0]=360;
+        hit(0,11033,109,15,3500,.92f);
+        hit(0,11033,110,15,3500,.92f);
+        for (TerrainTrails.Page p:field.pages) if (p.live) p.clean();
+        hit(0,11033,111,15,3500,.92f);
+        assertNotEquals(0,pixel(11033,109.5f));
+        assertNotEquals(0,pixel(11033,110.5f));
+        field.advance(.01f,11065,109);
+        int pixels=0;
+        for (TerrainTrails.Page p:field.pages)
+            if (p.x1>p.x0) pixels+=(p.x1-p.x0)*(p.z1-p.z0);
+        assertTrue(pixels>0 && pixels<TerrainTrails.PAGE*TerrainTrails.PAGE/3);
+        assertEquals(0,pixel(11065,109.5f));
+        assertEquals(0,pixel(11065,110.5f));
+    }
+
+    @Test public void overlappingAgesSurviveDifferentSweepsAcrossClockRollover() {
+        field.advance(62,0,0);
+        hit(0,1,1,15,3500,.8f);
+        hit(0,1,2,15,3500,.8f);
+        for (int i=0;i<1100;i++) field.advance(.01f,0,0);
+        hit(1,2,1,15,3500,.8f);
+        hit(1,2,2,15,3500,.8f);
+        for (int i=0;i<900;i++) field.advance(.01f,0,0);
+        assertEquals(0,pixel(1,1.5f));
+        assertNotEquals(0,pixel(2,1.5f));
+        for (int i=0;i<1000;i++) field.advance(.01f,0,0);
+        assertEquals(0,pixel(2,1.5f));
+    }
+
     @Test public void expiresOnSimulationTimeEvenAcrossClockRollover() {
         field.advance(TerrainTrails.PERIOD-.5f,0,0);
         hit(0,0,0,9,3500,1);

@@ -14,11 +14,26 @@ final class TerrainTrails {
     static final class Page {
         int x,z,x0=SIZE,z0=SIZE,x1,z1;
         boolean live;
+        // Keep a second rectangle across uploads. Clearing a tyre-width
+        // strip should never require an entire four-metre page transfer.
+        int left=SIZE,top=SIZE,right,bottom;
+        double checkAfter;
         void dirty(int u,int v) {
             x0=Math.min(x0,u); z0=Math.min(z0,v);
             x1=Math.max(x1,u+1); z1=Math.max(z1,v+1);
         }
-        void clean() { x0=z0=SIZE; x1=z1=0; }
+        void includePending() {
+            left=Math.min(left,x0); top=Math.min(top,z0);
+            right=Math.max(right,x1); bottom=Math.max(bottom,z1);
+        }
+        void clean() {
+            if (live) includePending();
+            x0=z0=SIZE; x1=z1=0;
+        }
+        void retire() {
+            live=false;
+            left=top=SIZE; right=bottom=0;
+        }
     }
 
     final Page[] pages=new Page[GRID*GRID];
@@ -44,11 +59,11 @@ final class TerrainTrails {
     private static int offset(int page) { return (page&(GRID-1))*PAGE; }
 
     private void clear(Page p) {
-        int u=offset(p.x),v=offset(p.z);
-        for (int j=v;j<v+PAGE;j++) for (int i=u;i<u+PAGE;i++) pixels.put(j*SIZE+i,0);
-        p.dirty(u,v);
-        p.dirty(u+PAGE-1,v+PAGE-1);
-        p.live=false;
+        p.includePending();
+        for (int j=p.top;j<p.bottom;j++) for (int i=p.left;i<p.right;i++) pixels.put(j*SIZE+i,0);
+        p.dirty(p.left,p.top);
+        p.dirty(p.right-1,p.bottom-1);
+        p.retire();
     }
 
     boolean visible() { return seconds-last<LIFE; }
@@ -71,25 +86,27 @@ final class TerrainTrails {
         // The shader fades by age. Retire old stamps well before the six-bit
         // seconds clock wraps, scanning just one page per physics tick.
         Page p=pages[sweep++&(pages.length-1)];
-        if (!p.live) return;
-        int u=offset(p.x),v=offset(p.z),tick=(int)(clock()*4);
-        boolean keep=false;
-        for (int j=v;j<v+PAGE;j++) for (int i=u;i<u+PAGE;i++) {
+        if (!p.live || seconds<p.checkAfter) return;
+        p.includePending();
+        int tick=(int)(clock()*4),oldest=-1;
+        for (int j=p.top;j<p.bottom;j++) for (int i=p.left;i<p.right;i++) {
             int at=j*SIZE+i,value=pixels.get(at);
             if (value==0) continue;
-            if (((tick-value)&255)>4*(LIFE+1)) {
+            int age=(tick-value)&255;
+            if (age>4*(LIFE+1)) {
                 pixels.put(at,0);
                 p.dirty(i,j);
-            } else keep=true;
+            } else oldest=Math.max(oldest,age);
         }
-        p.live=keep;
+        if (oldest<0) p.retire();
+        else p.checkAfter=seconds+LIFE+1-.25*oldest;
     }
 
     void contact(VehicleState s,int i,float width,float nominalLoad,float wet,SurfaceSystem.Coast coast) {
         float px=s.hitX[i],pz=s.hitZ[i],py=s.hitY[i];
         int surface=s.hitLayer[i];
         boolean soil=surface==9;
-        // Wet mesh hits are only displayed by the two dirt road materials.
+        // Mesh hits appear on wet dirt or packed Alpine snow.
         if (!s.grounded[i] || (!soil && surface!=15) || !(s.load[i]>0) || s.normalY[i]<.53f
                 || Math.abs(px-anchorX)>SPAN/2-1 || Math.abs(pz-anchorZ)>SPAN/2-1) {
             layer[i]=0;
@@ -139,7 +156,12 @@ final class TerrainTrails {
             int b=Math.max(1,(int)(pressure*127))+(soil ? 0 : 128);
             int tx=Math.floorDiv(i,PAGE),tz=Math.floorDiv(j,PAGE);
             Page p=pages[(tz&(GRID-1))*GRID+(tx&(GRID-1))];
-            p.x=tx; p.z=tz; p.live=true;
+            if (!p.live) {
+                // The low byte holds a quarter-second birth tick. Nothing
+                // here can expire before this page's first stamp ages out.
+                p.checkAfter=seconds+LIFE+1;
+                p.x=tx; p.z=tz; p.live=true;
+            }
             int u=offset(tx)+i-tx*PAGE,v=offset(tz)+j-tz*PAGE;
             pixels.put(v*SIZE+u,(r<<24)|(g<<16)|(b<<8)|birth);
             p.dirty(u,v);

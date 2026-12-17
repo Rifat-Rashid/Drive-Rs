@@ -23,6 +23,7 @@ final class WorldStream implements Disposable {
             new LinkedBlockingQueue<>(),task->new Thread(task,"World data"));
     private final Map<String,Texture> textures=new HashMap<>();
     private final Map<Integer,Tile> catalog=new HashMap<>();
+    private final boolean alpineInstalled;
     private final List<Tile> desired=new ArrayList<>();
     private final List<Tile> active=new ArrayList<>();
     // One render decode, plus at most one collision-only race cell. Speculation
@@ -349,9 +350,10 @@ final class WorldStream implements Disposable {
         }
         JsonValue index=AlpinePack.index();
         if (index!=null) addAlpineCells(index);
+        alpineInstalled=catalog.containsKey(id(10,0));
     }
 
-    boolean hasAlpine() { return catalog.containsKey(id(10,0)); }
+    boolean hasAlpine() { return alpineInstalled; }
 
     private void addAlpineCells(JsonValue index) {
         Map<Integer,TerrainMaterial> materials=new HashMap<>();
