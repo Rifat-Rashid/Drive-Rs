@@ -15,10 +15,11 @@ import com.genius.drivers.progression.DriftEvent;
 import com.genius.drivers.progression.PlayerProgress;
 import com.genius.drivers.progression.WorldProgress;
 import com.genius.drivers.progression.PickupEvent;
+import com.genius.drivers.ui.RegionalAtlas.Sheet;
 
 /** World map, route preview, drive-up entry and current event display. */
 public final class EventMap extends InputAdapter implements Disposable {
-    public enum Action { NONE, MAP, ALPINE, SPRINT, TRAVEL, TRAVEL_RACE, START_RACE, ENTER, DISMISS, CLOSE }
+    public enum Action { NONE, MAP, REGION, SPRINT, TRAVEL, TRAVEL_RACE, START_RACE, ENTER, DISMISS, CLOSE }
     private final ShapeRenderer ui = new ShapeRenderer();
     private final SpriteBatch batch = new SpriteBatch();
     private final BitmapFont font = new BitmapFont();
@@ -39,22 +40,26 @@ public final class EventMap extends InputAdapter implements Disposable {
     private final WorldProgress world;
     private final WorldMapCards cards;
     private final MapViewport viewport=new MapViewport();
-    private final AlpineAtlas alps=new AlpineAtlas();
+    private final RegionalAtlas alps=new RegionalAtlas(Sheet.ALPS);
+    private final RegionalAtlas riviera=new RegionalAtlas(Sheet.RIVIERA);
+    private RegionalAtlas atlas;
+    private boolean credits;
     private final AlpineSprint sprint=new AlpineSprint();
     private final MapGesture gesture=new MapGesture();
     private final MapWaypoint waypoint=new MapWaypoint();
+    private Sheet waypointSheet=Sheet.WORLD;
     private boolean controlReleased;
 
     /** The full map and the three closer views share one focus in normalized map space. */
     static final class MapViewport {
         private static final float[] SCALES={0,.4f,.6f,.75f};
         int zoom;
-        boolean alpine;
+        Sheet sheet=Sheet.WORLD;
         float u=.5f,v=.5f;
-        float width(float overview) { return zoom==0?overview:(alpine?AlpineAtlas.WIDTH:MapWaypoint.WIDTH)*SCALES[zoom]; }
+        float width(float overview) { return zoom==0?overview:sheet.width*SCALES[zoom]; }
         void focus(float x,float y) { u=MathUtils.clamp(x,0,1); v=MathUtils.clamp(y,0,1); }
         void move(float dx,float dy) {
-            if (zoom>0) focus(u-dx/width(0),v-(alpine?1.6f:2)*dy/width(0));
+            if (zoom>0) focus(u-dx/width(0),v-dy/(sheet.height*SCALES[zoom]));
         }
         void change(int step) { zoom=MathUtils.clamp(zoom+step,0,SCALES.length-1); }
     }
@@ -71,7 +76,8 @@ public final class EventMap extends InputAdapter implements Disposable {
         float k=720f/Gdx.graphics.getHeight();
         switch (gesture.release(pointer,x*k,720-y*k,Gdx.input.getCurrentEventTime())) {
             case PLACE:
-                if (alps.visible) AlpineAtlas.pin(waypoint,(gesture.x-left)/mapWidth,1-(gesture.y-bottom)/mapHeight);
+                waypointSheet=viewport.sheet;
+                if (atlas!=null) viewport.sheet.pin(waypoint,(gesture.x-left)/mapWidth,1-(gesture.y-bottom)/mapHeight);
                 else waypoint.place(gesture.x,gesture.y,left,bottom,mapWidth);
                 break;
             case CLEAR:
@@ -116,7 +122,7 @@ public final class EventMap extends InputAdapter implements Disposable {
     private float tapX,tapY;
 
     private boolean zoomControl(float px,float py) {
-        return (alps.visible || cards.available()) && px<92 && py>=480 && (py>=558 || viewport.zoom>0);
+        return (atlas!=null || cards.available()) && px<92 && py>=480 && (py>=558 || viewport.zoom>0);
     }
 
     // Pointer zero may already be holding a pedal when a second finger taps the map.
@@ -128,7 +134,7 @@ public final class EventMap extends InputAdapter implements Disposable {
             return false;
         }
         if (controlReleased) return true;
-        boolean control=alps.credits || px>=width-320 || zoomControl(px,py) || regionControl(px,py);
+        boolean control=credits || px>=width-320 || zoomControl(px,py) || regionControl(px,py);
         long now=Gdx.input.getCurrentEventTime();
         // Finish a pending icon selection before a quick subsequent Fast Travel press.
         if (control && gesture.singleTap(now,true)) mapTap(gesture.x,gesture.y);
@@ -150,8 +156,8 @@ public final class EventMap extends InputAdapter implements Disposable {
 
     public static float u(float x) { return .5f + (x-MapWaypoint.CENTER_X)/MapWaypoint.WIDTH; }
     public static float v(float z) { return .5f - (z-MapWaypoint.CENTER_Z)/MapWaypoint.HEIGHT; }
-    private float x(float x) { return left+mapWidth*(alps.visible?AlpineAtlas.u(x):u(x)); }
-    private float y(float z) { return bottom+mapHeight*(1-(alps.visible?AlpineAtlas.v(z):v(z))); }
+    private float x(float x) { return left+mapWidth*(atlas!=null?viewport.sheet.u(x):u(x)); }
+    private float y(float z) { return bottom+mapHeight*(1-(atlas!=null?viewport.sheet.v(z):v(z))); }
 
     // Keep the event control and its hit area together when the mirror occupies the center.
     static final class Banner {
@@ -170,10 +176,11 @@ public final class EventMap extends InputAdapter implements Disposable {
 
     private void layout(boolean showMinimap,boolean mirror) {
         width=720f*Gdx.graphics.getWidth()/Gdx.graphics.getHeight();
-        mapWidth=viewport.width(Math.min(width-340,alps.visible?1032:1248));
-        mapHeight=mapWidth*(alps.visible?.625f:.5f);
+        // Keep the western cape clear of the zoom controls and region buttons.
+        mapWidth=viewport.width(Math.min(width-340,atlas==alps?1032:atlas==riviera?1120:1248));
+        mapHeight=mapWidth*viewport.sheet.height/viewport.sheet.width;
         left=(width-320-mapWidth)*.5f;
-        bottom=360-mapHeight/2;
+        bottom=(atlas==riviera ? 376 : 360)-mapHeight/2;
         if (viewport.zoom>0) {
             left=MathUtils.clamp((width-320)/2-viewport.u*mapWidth,width-320-mapWidth,0);
             bottom=MathUtils.clamp(360-(1-viewport.v)*mapHeight,720-mapHeight,0);
@@ -415,52 +422,64 @@ public final class EventMap extends InputAdapter implements Disposable {
     }
 
     private boolean regionControl(float px,float py) {
-        return alps.available() && px>=14 && px<=209 && py>=18 && py<=84;
+        return px>=14 && px<=209 && ((alps.available() && py>=18 && py<84)
+                || (riviera.available() && py>=84 && py<=150));
     }
 
-    private void sheet(boolean alpine,float px,float pz) {
-        alps.visible=alpine && alps.available();
-        alps.credits=false;
-        viewport.alpine=alps.visible;
+    private Sheet location(float x,float z) {
+        return Sheet.at(x,z,alps.available(),riviera.available());
+    }
+
+    private void sheet(Sheet sheet,float px,float pz) {
+        atlas=sheet==Sheet.ALPS ? alps : sheet==Sheet.RIVIERA ? riviera : null;
+        credits=false;
+        viewport.sheet=sheet;
         viewport.zoom=0;
-        viewport.focus(alps.visible?AlpineAtlas.u(px):u(px),alps.visible?AlpineAtlas.v(pz):v(pz));
+        if (atlas!=null && location(px,pz)!=sheet) selectSite(atlas.selected);
+        else viewport.focus(sheet.u(px),sheet.v(pz));
         cancelTouch();
     }
 
     private void mapTap(float px,float py) {
-        if (!alps.visible) {
+        if (atlas==null) {
             choose(nearestIcon(px,py));
             return;
         }
-        for (int j=0;j<alps.sites.length;j++) {
-            float[] p=alps.sites[j].pose;
+        for (int j=0;j<atlas.sites.length;j++) {
+            float[] p=atlas.sites[j].pose;
             if (Vector2.dst2(px,py,x(p[0]),y(p[2]))<32*32) {
-                selectAlpine(j);
+                selectSite(j);
                 return;
             }
         }
     }
 
-    private void selectAlpine(int j) {
-        alps.selected=j;
-        float[] p=alps.sites[j].pose;
-        viewport.focus(AlpineAtlas.u(p[0]),AlpineAtlas.v(p[2]));
+    private void selectSite(int j) {
+        atlas.selected=j;
+        float[] p=atlas.sites[j].pose;
+        viewport.focus(viewport.sheet.u(p[0]),viewport.sheet.v(p[2]));
     }
 
-    public float[] alpineArrival() {
-        return alps.sites[alps.selected].pose.clone();
+    public float[] regionArrival() {
+        return atlas.sites[atlas.selected].pose.clone();
     }
 
-    private void alpineShapes(VehicleState car) {
-        for (int j=0;j<alps.sites.length;j++) {
-            float[] p=alps.sites[j].pose;
+    private void regionShapes(VehicleState car) {
+        for (int j=0;j<atlas.sites.length;j++) {
+            float[] p=atlas.sites[j].pose;
             float mx=x(p[0]),my=y(p[2]);
             ui.setColor(panel);
             ui.circle(mx,my,21,24);
-            ui.setColor(alps.selected==j?gold:cyan);
+            if (waypoint.active && waypoint.x==p[0] && waypoint.z==p[2]) {
+                ui.setColor(pink);
+                ui.circle(mx,my,24,32);
+                ui.setColor(panel);
+                ui.circle(mx,my,20,32);
+            }
+            ui.setColor(atlas.selected==j?gold:cyan);
             ui.circle(mx,my,16,24);
         }
-        if (car.x>=AlpineAtlas.LEFT) {
+        if (location(car.x,car.z)==viewport.sheet) {
             float mx=x(car.x),my=y(car.z);
             ui.setColor(panel);
             ui.circle(mx,my,10,20);
@@ -471,8 +490,8 @@ public final class EventMap extends InputAdapter implements Disposable {
         panel(18,636,64,66);
         panel(18,558,64,66);
         if (viewport.zoom>0) panel(18,480,64,66);
-        for (int i=0;i<alps.sites.length;i++) {
-            boolean chosen=i==alps.selected;
+        for (int i=0;i<atlas.sites.length;i++) {
+            boolean chosen=i==atlas.selected;
             float h=553-i*53;
             ui.setColor(chosen?.075f:.045f,chosen?.19f:.09f,chosen?.24f:.125f,1);
             ui.rect(width-302,h-24,284,48);
@@ -484,42 +503,53 @@ public final class EventMap extends InputAdapter implements Disposable {
         ui.rect(width-302,66,284,62);
     }
 
-    private void alpineNames(float cx) {
+    private void regionNames(float cx) {
         label("CLOSE    X",cx,696,17,Color.WHITE);
-        label("ALPINE FRONTIER",cx,638,22,cyan);
+        label(viewport.sheet.title,cx,638,22,cyan);
         label("FREE ROAM",cx,601,13,Color.LIGHT_GRAY);
         label("+",50,684,30,Color.WHITE);
         label("-",50,606,30,Color.WHITE);
         if (viewport.zoom>0) label("ALL",50,521,14,cyan);
-        for (int j=0;j<alps.sites.length;j++) {
-            AlpineAtlas.Site site=alps.sites[j];
+        for (int j=0;j<atlas.sites.length;j++) {
+            RegionalAtlas.Site site=atlas.sites[j];
             float y=553-j*53;
-            label((j+1)+"   "+site.title,cx,y+17,16,alps.selected==j?gold:Color.WHITE);
+            label((j+1)+"   "+site.title,cx,y+17,16,atlas.selected==j?gold:Color.WHITE);
             label(site.detail,cx,y-5,12,Color.LIGHT_GRAY);
         }
-        label(sprint.active()?"CANCEL SPRINT":"ALPINE SPRINT",cx,176,16,gold);
+        label(sprint.active()?"CANCEL SPRINT":atlas==alps?"ALPINE SPRINT":"GET DIRECTIONS",cx,176,16,gold);
         label("FAST TRAVEL",cx,106,18,panel);
-        label("MAP CREDITS",cx,38,13,cyan);
+        if (atlas==alps) label("MAP CREDITS",cx,38,13,cyan);
     }
 
     private void regionButton() {
-        if (!alps.available()) return;
+        if (!alps.available() && !riviera.available()) return;
         batch.end();
         ui.begin(ShapeRenderer.ShapeType.Filled);
-        panel(18,22,186,55);
-        ui.setColor(cyan);
-        ui.rect(18,22,4,55);
-        ui.triangle(34,40,48,60,62,40);
-        ui.triangle(48,40,61,55,73,40);
-        if (alps.credits) panel((width-320)*.5f-400,122,800,476);
+        if (alps.available()) {
+            panel(18,22,186,55);
+            ui.setColor(cyan);
+            ui.rect(18,22,4,55);
+            ui.triangle(34,40,48,60,62,40);
+            ui.triangle(48,40,61,55,73,40);
+        }
+        if (riviera.available()) {
+            panel(18,88,186,55);
+            ui.setColor(gold);
+            ui.rect(18,88,4,55);
+            ui.arc(52,114,12,0,180,18);
+            ui.rect(34,109,36,3);
+            ui.rect(40,103,24,3);
+        }
+        if (credits) panel((width-320)*.5f-400,122,800,476);
         ui.end();
         batch.begin();
-        label(alps.visible?"WORLD MAP":"ALPS",137,57,alps.visible?13:17,Color.WHITE);
-        if (alps.visible) {
+        if (alps.available()) label(atlas==alps?"WORLD MAP":"ALPS",137,57,atlas==alps?13:17,Color.WHITE);
+        if (riviera.available()) label(atlas==riviera?"WORLD MAP":"RIVIERA",135,123,atlas==riviera?13:16,Color.WHITE);
+        if (atlas==alps) {
             label("(c) OpenStreetMap contributors   /   ODbL   /   openstreetmap.org/copyright",
                     (width-320+194)*.5f,25,Math.min(11,(width-540)/55),Color.LIGHT_GRAY);
         }
-        if (!alps.credits) return;
+        if (!credits) return;
         float cx=(width-320)*.5f;
         label("GEOGRAPHIC SOURCES",cx,552,22,cyan);
         String[] lines={
@@ -553,7 +583,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         cameraView=eye;
         carClass=performanceClass;
         if (Gdx.input.isKeyJustPressed(com.badlogic.gdx.Input.Keys.BACK)) {
-            if (open && alps.credits) { alps.credits=false; return Action.NONE; }
+            if (open && credits) { credits=false; return Action.NONE; }
             if (open) { open=false; cancelTouch(); return Action.CLOSE; }
             if (resultReady()) return Action.DISMISS;
         }
@@ -576,9 +606,10 @@ public final class EventMap extends InputAdapter implements Disposable {
         layout(showMinimap,mirror);
         float px=tapX,py=tapY;
         if (open) {
-            if (alps.credits) { alps.credits=false; return Action.NONE; }
+            if (credits) { credits=false; return Action.NONE; }
             if (regionControl(px,py)) {
-                sheet(!alps.visible,state.x,state.z);
+                Sheet next=py<84 ? Sheet.ALPS : Sheet.RIVIERA;
+                sheet(viewport.sheet==next ? Sheet.WORLD : next,state.x,state.z);
                 return Action.NONE;
             }
             if (zoomControl(px,py)) {
@@ -588,21 +619,27 @@ public final class EventMap extends InputAdapter implements Disposable {
                 return Action.NONE;
             }
             if (px>width-320 && py>=652) { open=false; return Action.CLOSE; }
-            if (alps.visible) {
+            if (atlas!=null) {
                 if (px<width-320) return Action.NONE;
-                if (py<60) alps.credits=true;
+                if (py<60) credits=atlas==alps;
                 else if (py>=66 && py<=128) {
                     open=false;
                     sprint.cancel();
-                    return Action.ALPINE;
+                    return Action.REGION;
                 } else if (py>=140 && py<=196) {
                     if (sprint.active()) sprint.cancel();
-                    else {
+                    else if (atlas==riviera) {
+                        float[] p=atlas.sites[atlas.selected].pose;
+                        waypointSheet=viewport.sheet;
+                        waypoint.x=p[0];
+                        waypoint.z=p[2];
+                        waypoint.active=true;
+                    } else {
                         open=false;
                         sprint.begin();
                         return Action.SPRINT;
                     }
-                } else if (py>=209 && py<580) selectAlpine(Math.min(alps.sites.length-1,(int)((580-py)/53)));
+                } else if (py>=209 && py<580) selectSite(Math.min(atlas.sites.length-1,(int)((580-py)/53)));
                 return Action.NONE;
             }
             if (px>width-320 && py>=586) {
@@ -631,7 +668,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         if (mapAvailable() && mapHit(showMinimap,minimap.view,px,py,width)) {
             open=true;
             cancelTouch();
-            sheet(state.x>=5000 || sprint.active(),state.x,state.z);
+            sheet(sprint.active()?Sheet.ALPS:location(state.x,state.z),state.x,state.z);
             world.mapOpened();
             list(world.size()!=0 && !nearby(state));
             return Action.MAP;
@@ -714,6 +751,37 @@ public final class EventMap extends InputAdapter implements Disposable {
         ui.arc(x+halfWidth,y,radius,-90,180,16);
     }
 
+    /** Draw only the visible portion of the same route as the dial. Skip subpixel
+     * stations on the overview, resetting the pen every time we leave the sheet. */
+    private void directions() {
+        StreetMap.Point[] path=minimap.guide.preview();
+        if (path==null || path.length<2 || !waypoint.active || sprint.active()) return;
+        ui.setColor(pink);
+        float lastX=0,lastY=0;
+        boolean drawing=false;
+        for (StreetMap.Point p:path) {
+            float px=x(p.x),py=y(p.z);
+            if (px< -12 || px>width-308 || py< -12 || py>732 ||
+                    (atlas==riviera ? !p.regional() : location(p.x,p.z)!=viewport.sheet)) {
+                drawing=false;
+                continue;
+            }
+            if (drawing) {
+                if (Vector2.dst2(lastX,lastY,px,py)<4 && p!=path[path.length-1]) continue;
+                ui.rectLine(lastX,lastY,px,py,4);
+            }
+            lastX=px;
+            lastY=py;
+            drawing=true;
+        }
+    }
+
+    private boolean pinnedSite() {
+        if (atlas!=null) for (RegionalAtlas.Site site:atlas.sites)
+            if (waypoint.x==site.pose[0] && waypoint.z==site.pose[2]) return true;
+        return false;
+    }
+
     // Draw over the event cards without letting a pin cross into the list.
     private void waypointOverlay(VehicleState state,boolean metric) {
         float cx=(width-320)*.5f,wx=x(waypoint.x),wy=y(waypoint.z);
@@ -721,7 +789,11 @@ public final class EventMap extends InputAdapter implements Disposable {
         Gdx.gl.glEnable(GL20.GL_BLEND);
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
         ui.begin(ShapeRenderer.ShapeType.Filled);
-        if (waypoint.active && alps.visible==(alps.available() && waypoint.x>=5000) && wx>=0 && wx<=width-320 && wy>=0 && wy<=720)
+        // The entrance roads span two sheets. Keep a manually placed pin on
+        // the sheet that received it, even on the other side of a boundary.
+        if (waypoint.active && !pinnedSite()
+                && (viewport.sheet==waypointSheet || viewport.sheet==location(waypoint.x,waypoint.z))
+                && wx>=0 && wx<=width-320 && wy>=0 && wy<=720)
             target(wx,wy,19);
         pill(cx,cy,waypoint.active?211:147,17);
         target(cx-(waypoint.active?205:140),cy,11);
@@ -741,21 +813,21 @@ public final class EventMap extends InputAdapter implements Disposable {
         boolean dial=showMinimap && !open && !resultReady() && !player.lowFuel();
         // Start directions as soon as a pin is dropped, even with the full map still open.
         MapWaypoint target=sprint.active()?sprint.guidance():waypoint;
-        minimap.guide.update(state,target,showMinimap && !active() && !resultReady());
+        minimap.guide.update(state,target,(open || showMinimap) && !active() && !resultReady());
         if (dial)
             minimap.draw(batch,state,player,width,target);
         MinimapProjection view=minimap.view;
         boolean distance=dial && !sprint.active() && waypoint.active && view.scale>0;
         float dx=view.x+95*view.scale,dy=view.y-80*view.scale;
         if (open) {
-            if (!alps.visible && map==null) {
+            if (atlas==null && map==null) {
                 map=PackTexture.open("local/map/world.png");
                 map.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
             }
             ScreenUtils.clear(.029f,.066f,.103f,1);
             batch.begin();
-            batch.draw(alps.visible?alps.image():map,left,bottom,mapWidth,mapHeight);
-            if (!alps.visible) cameras();
+            batch.draw(atlas!=null?atlas.image():map,left,bottom,mapWidth,mapHeight);
+            if (atlas==null) cameras();
             batch.end();
         }
         float center=width*.5f, sidebar=width-160;
@@ -764,7 +836,8 @@ public final class EventMap extends InputAdapter implements Disposable {
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
         ui.begin(ShapeRenderer.ShapeType.Filled);
         if (open) {
-            if (alps.visible) alpineShapes(state); else routes(state);
+            directions();
+            if (atlas!=null) regionShapes(state); else routes(state);
         } else if (resultReady()) {
             panel(center-315,145,630,430);
             ui.setColor(cyan);
@@ -784,9 +857,9 @@ public final class EventMap extends InputAdapter implements Disposable {
             Gdx.gl.glEnable(GL20.GL_SCISSOR_TEST);
             Gdx.gl.glScissor(0,0,Math.round(Gdx.graphics.getBackBufferWidth()*(width-320)/width),
                     Gdx.graphics.getBackBufferHeight());
-            if (alps.visible) {
-                for (int j=0;j<alps.sites.length;j++) {
-                    float[] p=alps.sites[j].pose;
+            if (atlas!=null) {
+                for (int j=0;j<atlas.sites.length;j++) {
+                    float[] p=atlas.sites[j].pose;
                     label(Integer.toString(j+1),x(p[0]),y(p[2])+7,14,panel);
                 }
             } else if (cards.available()) {
@@ -798,7 +871,7 @@ public final class EventMap extends InputAdapter implements Disposable {
             waypointOverlay(state,metric);
             batch.flush();
             Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
-            if (alps.visible) alpineNames(sidebar); else names(sidebar);
+            if (atlas!=null) regionNames(sidebar); else names(sidebar);
             regionButton();
         } else if (resultReady()) {
             String score=special!=null?
@@ -842,6 +915,7 @@ public final class EventMap extends InputAdapter implements Disposable {
 
     @Override public void dispose() {
         alps.dispose();
+        riviera.dispose();
         minimap.dispose();
         cards.dispose();
         if (map!=null) map.dispose();

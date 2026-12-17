@@ -160,6 +160,7 @@ void main() {
         // Keep the physical elevation for the winter material as the overlap
         // skirt moves vertically during the detailed terrain handoff.
         panel=p;
+        tint=vec4(u_relief.x>=5000. ? 1. : 0.,0.,0.,1.);
         // Keep the overlapping coarse surface under the detailed ground.
         float drop=12.*(1.-smoothstep(490.,652.,distance(p,u_eye)));
         if (u_relief.x>=5000.) {

@@ -10,6 +10,7 @@ import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.rendering.RoadDistance;
+import com.genius.drivers.world.RegionPacks;
 import com.genius.drivers.progression.DriftEvent;
 import com.genius.drivers.progression.PickupEvent;
 import com.genius.drivers.progression.WorldProgress;
@@ -20,8 +21,8 @@ import com.genius.drivers.progression.PlayerProgress;
 final class Minimap implements Disposable {
     final MinimapProjection view=new MinimapProjection();
     final WaypointGuide guide=new WaypointGuide();
-    private Texture roads, route, alpine;
-    private boolean hasAlpine;
+    private Texture roads, route, alpine, riviera;
+    private boolean hasAlpine, hasRiviera;
     private ShaderProgram shader;
     private DriftEvent course;
     private Pixmap path;
@@ -35,6 +36,18 @@ final class Minimap implements Disposable {
         roads=RoadDistance.acquire();
         hasAlpine=Gdx.files.internal("alpine/index.json").exists() &&
                 Gdx.files.internal("alpine/roads.png").exists();
+        hasRiviera=RegionPacks.riviera() &&
+                Gdx.files.internal("riviera/roads.png").exists();
+    }
+
+    private static Texture bindRoads(Texture field,String path,int unit) {
+        if (field==null) {
+            field=new Texture(Gdx.files.internal(path),false);
+            field.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
+        }
+        field.bind(unit);
+        Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
+        return field;
     }
 
     private void setCourse(DriftEvent next) {
@@ -136,15 +149,10 @@ final class Minimap implements Disposable {
         if (view.scale<=0) return;
         if (roads==null) load();
         setCourse(player.event().active()?player.event():null);
-        boolean east=hasAlpine && state.x+view.range>=MinimapProjection.ALPINE_LEFT;
-        if (east) {
-            if (alpine==null) {
-                alpine=new Texture(Gdx.files.internal("alpine/roads.png"),false);
-                alpine.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
-            }
-            alpine.bind(2);
-            Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
-        }
+        boolean east=hasAlpine && state.x+view.range>=MinimapProjection.ALPINE_LEFT && state.z+view.range>=-3000;
+        boolean south=hasRiviera && state.z-view.range<=MinimapProjection.RIVIERA_TOP;
+        if (east) alpine=bindRoads(alpine,"alpine/roads.png",2);
+        if (south) riviera=bindRoads(riviera,"riviera/roads.png",3);
         boolean guided=route==null && waypoint.active && guide.bind(state,view.range);
         if (route!=null) {
             route.bind(1);
@@ -163,6 +171,13 @@ final class Minimap implements Disposable {
             shader.setUniformf("u_east",(state.x-MinimapProjection.ALPINE_LEFT)/w,
                     (MinimapProjection.ALPINE_TOP-state.z)/h,view.range/w,-view.range/h);
         } else shader.setUniformf("u_east",0,0,0,0);
+        shader.setUniformi("u_riviera",south?3:0);
+        if (south) {
+            float w=riviera.getWidth()*MinimapProjection.RIVIERA_DX;
+            float h=riviera.getHeight()*MinimapProjection.RIVIERA_DZ;
+            shader.setUniformf("u_south",(state.x-MinimapProjection.RIVIERA_LEFT)/w,
+                    (MinimapProjection.RIVIERA_TOP-state.z)/h,view.range/w,-view.range/h);
+        } else shader.setUniformf("u_south",0,0,0,0);
         shader.setUniformi("u_route",route!=null || guided?1:0);
         shader.setUniformi("u_guided",guided?1:0);
         if (guided) guide.project(shader,state,view.range);
@@ -185,6 +200,7 @@ final class Minimap implements Disposable {
         guide.dispose();
         setCourse(null);
         if (alpine!=null) alpine.dispose();
+        if (riviera!=null) riviera.dispose();
         if (roads!=null) {
             RoadDistance.release(roads);
             roads=null;

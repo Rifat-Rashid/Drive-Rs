@@ -102,9 +102,9 @@ final class TrafficPilot {
         }
     }
 
-    // Alpine points are 2.5 m apart. Use progress along the active segment
+    // Regional points are 2.5 m apart. Use progress along the active segment
     // instead of searching nearby hairpins or wrapping an open-ended path.
-    private void alpine(VehicleState car, float mph, float forwardSpeed, float followingLimit) {
+    private void profiled(VehicleState car, float mph, float forwardSpeed, float followingLimit) {
         float along=0;
         while (current.next!=null) {
             Point b=current.next;
@@ -118,7 +118,7 @@ final class TrafficPilot {
             current.cool();
             current=b;
         }
-        speedTarget=Math.min(current.alpineMph,followingLimit);
+        speedTarget=Math.min(current.profileMph,followingLimit);
         if (current.next==null || speedTarget==0) {
             steer=gas=0;
             parked=mph<1;
@@ -149,8 +149,8 @@ final class TrafficPilot {
             brake = forwardSpeed > 4 ? 1 : 0;
             return;
         }
-        if (current.alpineMph>=0) {
-            alpine(car,mph,forwardSpeed,followingLimit);
+        if (current.profileMph>=0) {
+            profiled(car,mph,forwardSpeed,followingLimit);
             return;
         }
         target.set(current.x - car.x, current.y - car.y, current.z - car.z);

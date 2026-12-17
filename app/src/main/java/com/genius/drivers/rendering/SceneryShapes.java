@@ -9,6 +9,18 @@ final class SceneryShapes {
     static final int GLOBAL=Short.MAX_VALUE;
     interface Sink { void accept(int x,int z,float[] values); }
 
+    /** Single SHP1 group, with the magic already consumed by Geometry.read. */
+    static float[] cell(ByteBuffer input,int x,int z) {
+        if (input.remaining()<16 || input.getInt()!=1 || input.getInt()!=x || input.getInt()!=z)
+            throw new IllegalArgumentException("Scenery cell mismatch");
+        int count=input.getInt();
+        if (count<1 || count>65535 || input.remaining()!=count*36)
+            throw new IllegalArgumentException("Scenery cell length");
+        float[] result=new float[count*9];
+        input.asFloatBuffer().get(result);
+        return result;
+    }
+
     static void read(byte[] bytes,Sink sink) {
         ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         if (b.remaining()<8 || b.getInt()!=0x31504853)

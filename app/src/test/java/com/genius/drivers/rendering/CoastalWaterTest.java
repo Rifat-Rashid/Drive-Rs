@@ -19,6 +19,17 @@ public final class CoastalWaterTest {
         assertArrayEquals(new short[]{3,4,5, 9,10,11, 6,7,8, 0,1,2},indices);
     }
 
+    @Test public void southernSeaTagDoesNotHideInlandWater() {
+        float[] v=new float[6*9];
+        for (int i=0;i<6;i++) {
+            set(v,i,9,0xfea08028);
+            v[i*9+2]=i<3 ? 9650:1400;
+        }
+        short[] faces={0,1,2,3,4,5};
+        assertEquals(3,CoastalWater.partition(v,faces));
+        assertArrayEquals(new short[]{3,4,5,0,1,2},faces);
+    }
+
     @Test public void isolatedOceanAndUnrelatedGeometry() {
         float[] v=new float[9*65535];
         for (int i=65532;i<65535;i++) set(v,i,9,0xff386f29);

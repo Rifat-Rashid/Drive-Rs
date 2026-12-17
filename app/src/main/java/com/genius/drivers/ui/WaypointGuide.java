@@ -1,6 +1,7 @@
 package com.genius.drivers.ui;
 
 import com.badlogic.gdx.Gdx;
+import com.genius.drivers.world.RegionPacks;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
@@ -46,8 +47,17 @@ final class WaypointGuide implements Disposable {
                 Gdx.app.error("Minimap","Cannot connect Alpine directions",e);
             }
         }
+        if (RegionPacks.riviera()) {
+            try {
+                map.connectRegion(ByteBuffer.wrap(Gdx.files.internal("riviera/navigation.bin").readBytes()));
+            } catch (RuntimeException e) {
+                Gdx.app.error("Minimap","Cannot connect Riviera directions",e);
+            }
+        }
         return map;
     }
+
+    StreetMap.Point[] preview() { return path; }
 
     void update(VehicleState car,MapWaypoint waypoint,boolean enabled) {
         if (!enabled || !waypoint.active) {

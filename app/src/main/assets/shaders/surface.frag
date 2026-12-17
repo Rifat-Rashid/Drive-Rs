@@ -223,7 +223,7 @@ void roadside(vec2 p,vec2 dx,vec2 dy,float d2,inout vec3 c,inout vec3 n,inout ve
     float edge=shoulder(textureLod(u_ground0,shoulderUV(p),0.).a,mix(grit.b,bend.x,.43));
     // The original signed distance map ends at the seam. Here the analytic
     // road cross-section supplies lateral UV, including at stacked bends.
-    if (p.x>5000.) edge=u_roadProfile.w<0. ? 1. : 1.-smoothstep(.02,.12,min(tex.x,1.-tex.x));
+    if (p.x>5000. || p.y>3000.) edge=u_roadProfile.w<0. ? 1. : 1.-smoothstep(.02,.12,min(tex.x,1.-tex.x));
     float weight=fade*(1.-detail.a)*smoothstep(.57,.85,n.y);
     float loose=max(float(u_roadProfile.w<0.),edge)*weight;
     // Work in the road albedo's display encoding. Keep the lane paint intact.
@@ -407,7 +407,7 @@ uniform vec2 u_valleyScale;
 uniform vec2 u_shaftScale;
 uniform vec3 u_fogGrid; // signed sample offsets and half a texel at the atlas seam
 float valleyDensity(vec3 p,float height) {
-    if (p.x>5000.) return 0.;
+    if (p.x>5000. || p.z>3000.) return 0.;
     vec2 uv = p.xz*u_valleyScale + vec2(.5,3./7.);
     vec3 field = textureLod(u_floor,uv,0.).rgb;
     float above = p.y-255.*field.r;
@@ -812,7 +812,7 @@ void looseGround(vec3 p,vec3 x,vec3 y,float d2,vec4 layers,inout vec3 c,inout ve
     vec4 bank=textureGrad(u_pavement,p.zx*.058,x.zx*.058,y.zx*.058);
     float edge=shoulder(textureLod(u_probe,shoulderUV(p.xz),0.).a,mix(grit.b,bend.x,.43))
                *smoothstep(.48,.88,n.y);
-    if (p.x>5000.) edge=tint.r;
+    if (p.x>5000. || p.z>3000.) edge=tint.r;
     float loose=near*(1.-.78*beachWeight)*(1.-.72*grass);
     float fragments=max(loose,near*edge);
     float leaf=grit.a*near*max(edge,grass)*(.67+.33*bank.b);
@@ -943,7 +943,7 @@ vec3 landscapeGround(vec4 paint,vec3 p,vec3 dx,vec3 dy,float d2,inout vec3 n,out
         // gates the verge only where the deck and ground share a level.
         float distanceByte=textureLod(u_probe,shoulderUV(p.xz),0.).a;
         edge=shoulder(distanceByte,tuft)*smoothstep(.48,.88,n.y)*near*smoothstep(.25,.8,tint.a);
-        if (p.x>5000.) edge=tint.r*near;
+        if (p.x>5000. || p.z>3000.) edge=tint.r*near;
         c=mix(c,vec3(.126,.091,.058)*(.79+.42*broad),.82*edge);
         float bare=grass*(1.-edge)*smoothstep(.72,.98,dry)*near;
         c=mix(c,vec3(.145,.091,.049)*(.62+.68*tuft),.45*bare);
@@ -1031,7 +1031,8 @@ vec3 originalTerrain(vec2 p,vec4 w,inout vec3 n) {
 
 vec3 terrain(vec2 p,out float sand,inout vec3 n,out vec2 finish) {
     vec2 st=p*.001+vec2(0.,1.);
-    vec4 w=texture(u_weights,(st*511.+.5)/512.);
+    vec2 page=vec2(textureSize(u_weights,0));
+    vec4 w=texture(u_weights,(st*(page-1.)+.5)/page);
     sand=w.r;
     finish=vec2(1.,0.);
     vec3 c=vec3(0.);
@@ -1387,7 +1388,7 @@ void main() {
     {
         float meters=length(ray);
         vec3 p=u_eye-ray;
-        bool scenic=p.x>=5000. && (p.x>12000. || p.z>3000. || p.z< -2000.);
+        bool scenic=tint.x>.5 && (p.x>12000. || p.z>3000. || p.z< -2000.);
         if ((!scenic && meters<490.) || meters>=u_terrainRange) discard;
         vec3 n=normalize(normal);
         vec3 diffuse=linearRGB(texture(u_tex,tex).rgb);

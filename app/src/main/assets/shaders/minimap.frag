@@ -2,9 +2,9 @@
 precision highp float;
 in vec2 uv;
 out vec4 result;
-uniform sampler2D u_texture, u_route, u_alpine;
+uniform sampler2D u_texture, u_route, u_alpine, u_riviera;
 uniform bool u_guided;
-uniform vec4 u_roads, u_track, u_east;
+uniform vec4 u_roads, u_track, u_east, u_south;
 uniform vec3 u_marker, u_waypoint;
 uniform vec2 u_heading, u_half;
 const vec3 ink=vec3(.014,.043,.079);
@@ -44,8 +44,9 @@ void main() {
     if (r>radius+8. && length(badge)>13.) discard;
     vec2 map=vec2(dot(p,north.yx*vec2(1.,-1.)),dot(p,north))/radius;
     vec2 original=u_roads.xy+map*u_roads.zw;
-    float field=original.x>1. ? 1. : textureLod(u_texture,original,0.).a;
+    float field=original.x<0. || original.x>1. || original.y>1. ? 1. : textureLod(u_texture,original,0.).a;
     if (u_east.z>0.) field=min(field,textureLod(u_alpine,u_east.xy+map*u_east.zw,0.).a);
+    if (u_south.z>0.) field=min(field,textureLod(u_riviera,u_south.xy+map*u_south.zw,0.).a);
     float d=(field*255.-128.)*.25;
     float fade=smoothstep(radius*.5,radius,r);
     vec3 c=mix(vec3(.055,.178,.226),ink,.4+.6*fade);

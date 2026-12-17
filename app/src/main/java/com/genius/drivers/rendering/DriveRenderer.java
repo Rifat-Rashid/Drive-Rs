@@ -461,7 +461,8 @@ public final class DriveRenderer implements Disposable {
                             boolean noLaterDepth) {
         if (hangar!=null) { hangar.dispose(); hangar=null; }
         if (floor!=null) { floor.dispose(); floor=null; }
-        boolean horizon=world!=null && (enhanced || (s.x>5000f && world.hasAlpine()));
+        boolean horizon=world!=null && (enhanced || (s.x>5000f && world.hasAlpine())
+                || (s.z< -3000f && world.hasRiviera()));
         if (horizon && reliefAvailable==null) reliefAvailable=Highlands.available();
         boolean extended=horizon && testStraight==null && Boolean.TRUE.equals(reliefAvailable);
         if (extended && highlands==null) highlands=new Highlands();
@@ -606,7 +607,8 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformi("u_enhanced",enhanced?1:0);
         // Highlands discard beyond their radial range, independent of field
         // of view. Bypass the winter path entirely on the western map.
-        boolean alpineView=winter.enabled() && camera.position.x+Highlands.FAR>5000;
+        boolean alpineView=winter.enabled() && camera.position.x+Highlands.FAR>5000
+                && camera.position.z-Highlands.FAR<3000;
         shader.setUniformf("u_alpineWinter",alpineView?1f:0f,winter.storm(),winter.melt(),winter.ice());
         shader.setUniformf("u_whiteout",weather.whiteout);
         boolean extended=!rear && !garage && highlands!=null;

@@ -103,11 +103,11 @@ final class Geometry implements Disposable {
     }
 
     static Upload prepare(String base,ByteBuffer b,Set<String> loaded,TerrainMaterial terrain,java.util.BitSet skip) {
-        return prepare(base,b,loaded,terrain,skip,false);
+        return prepare(base,b,loaded,terrain,skip,false,false);
     }
 
     static Upload prepare(String base,ByteBuffer b,Set<String> loaded,TerrainMaterial terrain,
-                          java.util.BitSet skip,boolean approach) {
+                          java.util.BitSet skip,boolean approach,boolean south) {
         int start=0;
         Upload upload = new Upload();
         try {
@@ -139,6 +139,7 @@ final class Geometry implements Disposable {
             b.asFloatBuffer().get(vertices);
             b.position(b.position() + nv*36);
             if (approach) AlpineBoundary.carve(vertices,9,part.terrain==null);
+            if (south && part.terrain!=null) RivieraBoundary.carve(vertices,9);
             // Index order is already clockwise in the authoring frame. Reflection produces CCW.
             for (int k=0; k<vertices.length; k+=9) {
                 Coordinates.vertex(vertices, k);
@@ -148,6 +149,13 @@ final class Geometry implements Disposable {
             b.asShortBuffer().get(indices);
             b.position(b.position()+ni*2);
             for (short index : indices) if ((index & 65535)>=nv) throw new IllegalArgumentException("Bad index");
+            if (south && ni%6==0 && terrain!=null && terrain.x>=5000
+                    && AlpinePack.winterMaterial(name)==AlpinePack.CONIFER) {
+                int kept=RivieraBoundary.clearCards(vertices,indices);
+                if (kept==0) continue;
+                if (kept!=ni) indices=java.util.Arrays.copyOf(indices,kept);
+                ni=kept;
+            }
             if (skip!=null) {
                 int end=start+ni/3;
                 int dst=0;
@@ -182,7 +190,7 @@ final class Geometry implements Disposable {
             }
             if (part.terrain!=null && part.flags==0 && part.landIndices==ni && base.equals("local/chunks/"))
                 part.occluder=TerrainScreen.build(vertices,indices,part.bounds);
-            if (base.equals("local/chunks/") && terrain!=null && terrain.x>=5000)
+            if (base.equals("local/chunks/") && terrain!=null && terrain.x>=5000 && terrain.z>=-3000)
                 part.flags|=AlpinePack.winterMaterial(name);
             part.emitters=StreetLights.extract(part.lampKind,vertices,indices);
             part.vertices=vertices;
@@ -228,6 +236,7 @@ final class Geometry implements Disposable {
         // The ridge uses the existing rough stone as an ordinary albedo. Its
         // sampler differs from the sRGB terrain layer, so keep a distinct key.
         if ("alpine_rock.png".equals(name)) return TerrainMaterial.BASE+"de8416392e72c5b390292.png";
+        if (name.startsWith("riviera_")) return AlpinePack.RIVIERA+name;
         return (name.startsWith("alpine_") ? AlpinePack.BASE : base)+name;
     }
 

@@ -94,8 +94,10 @@ void main() {
     float distanceToEye = length(view);
     view /= max(.001,distanceToEye);
     // Ground depth below mean sea level, sampled in the same frame as the waves.
-    vec2 uv = (p-vec2(-5000.,-2981.))/vec2(2048.,6400.);
-    float deep = uv.x<0. ? 12. : texture(u_depth,uv).r*15.-3.;
+    bool riviera=u_center.z< -6000.;
+    vec2 uv = riviera ? (p-vec2(-8000.,-12000.))/vec2(20000.,3000.)
+                      : (p-vec2(-5000.,-2981.))/vec2(2048.,6400.);
+    float deep = uv.x<0. || uv.x>1. ? 12. : texture(u_depth,uv).r*15.-3.;
     float depth = max(.0,deep+surface.y-u_center.y);
     vec2 motion = .05*vec2(u_clock);
     vec2 slope = ripple(p*(.1*u_bumpTiling.x)+u_bumpSpeed01.xy*motion);
@@ -142,6 +144,10 @@ void main() {
     float absorption = 1.-exp(-.30*path);
     vec3 shallows = mix(u_translucency,u_fog,.46)*vec3(1.,1.63,1.22);
     vec3 ocean = u_translucency*vec3(.49,.78,.83);
+    if (riviera) {
+        shallows=vec3(.028,.46,.39);
+        ocean=vec3(.008,.13,.23);
+    }
     vec3 body = mix(shallows,ocean,absorption)*(.64+.58*light)*shade;
     body *= mix(vec3(1.),vec3(.31,.49,.61),u_sky.y)*(1.-.86*u_sky.z);
     float crest = clamp((surface.y-8.72)*.9,0.,1.);

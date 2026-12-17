@@ -21,6 +21,7 @@ import com.genius.drivers.physics.AlpineWinter;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.simulation.RaceField;
 import com.genius.drivers.traffic.TrafficSystem;
+import com.genius.drivers.world.RegionPacks;
 
 /** A single continuous wave grid replaces the static sea faces in Enhanced views. */
 final class CoastalWater implements Disposable {
@@ -33,7 +34,10 @@ final class CoastalWater implements Disposable {
     private float ior,reflection,fresnel;
     private ShaderProgram shader;
     private Mesh grid;
-    private Texture detail,bathymetry;
+    private Texture detail,bathymetry,rivieraDepth;
+    private float[] westCenter,westExtent;
+    private final float[] southCenter={2000,9,-11800},southExtent={12800,2900};
+    private Shoreline west,south;
     private final WeatherCycle weather;
     private final Headlamps lights;
     private Shoreline shore;
@@ -60,12 +64,33 @@ final class CoastalWater implements Disposable {
         fog=field(data,"fog",3);
         translucency=field(data,"translucency",3);
         for (int i=0;i<FIELDS.length;i++) vectors[i]=field(data,FIELDS[i],4);
-        shore=new Shoreline(center,extent,intensity,vectors);
+        westCenter=center;
+        westExtent=extent;
+        west=shore=new Shoreline(center,extent,intensity,vectors);
+        if (RegionPacks.riviera() && Gdx.files.internal(AlpinePack.RIVIERA+"depth.png").exists())
+            south=new Shoreline(southCenter,southExtent,intensity,vectors);
         ior=data.getFloat("ior");
         reflection=data.getFloat("reflection");
         fresnel=data.getFloat("fresnelPower");
+        setBounds();
+    }
+
+    private void setBounds() {
         bounds.set(new Vector3(center[0]-extent[0],center[1]-2,-center[2]-extent[1]),
                 new Vector3(center[0]+extent[0],center[1]+2,-center[2]+extent[1]));
+    }
+
+    // The two seas are separated by over 5 km of upland, beyond the far
+    // plane. Reuse one wave grid, wash history and wake solver.
+    private void selectSea(float z) {
+        if (south==null) return;
+        boolean coast=z< -5950;
+        if (coast==(shore==south)) return;
+        reset();
+        center=coast?southCenter:westCenter;
+        extent=coast?southExtent:westExtent;
+        shore=coast?south:west;
+        setBounds();
     }
 
     private static float[] field(JsonValue data,String key,int count) {
@@ -79,7 +104,8 @@ final class CoastalWater implements Disposable {
 
     Shoreline step(WorldStream world,VehicleState s,VehicleConfig car,float dt,TrafficSystem traffic,
                    RaceField field,boolean covered,AlpineWinter winter,Shoreline lake) {
-        boolean snowy=winter.enabled() && s.x>5000 && s.y>149;
+        selectSea(s.z);
+        boolean snowy=winter.enabled() && s.x>5000 && s.y>149 && s.z>=-3000;
         if (weather.wet>.15f || snowy || (road!=null && road.live>0)) {
             if (road==null) road=new WaterSpray();
             road.stepRoad(world,s,traffic,field,weather.wet,dt,covered,snowy ? winter : null,lake);
@@ -147,7 +173,9 @@ final class CoastalWater implements Disposable {
 
     private static boolean ocean(float[] vertices,short index) {
         int p=(index&65535)*9;
-        return Math.abs(vertices[p+1]-9)<.00001f && Float.floatToRawIntBits(vertices[p+8])==0xff386f29;
+        if (Math.abs(vertices[p+1]-9)>=.00001f) return false;
+        int color=Float.floatToRawIntBits(vertices[p+8]);
+        return color==0xff386f29 || (vertices[p+2]>=9000 && color==0xfea08028);
     }
 
     // Fixed spacing near the viewer, widening out toward the horizon.
@@ -236,6 +264,7 @@ final class CoastalWater implements Disposable {
     /** Once for all cameras. Rasterize the actual displaced mesh overhead,
      * carrying high water and wake foam forward at fixed world texel centers. */
     void updateWash(float x,float y,float z) {
+        selectSea(z);
         if (!available() || !shore.nearby(x,z,SPAN*.5f) || Math.abs(y-shore.level)>17) {
             image=null;
             return;
@@ -305,7 +334,11 @@ final class CoastalWater implements Disposable {
         shader.setUniformi("u_depth",1);
         shader.setUniformi("u_cloud",2);
         sky.bindClouds(2);
-        bathymetry.bind(1);
+        if (shore==south && rivieraDepth==null) {
+            rivieraDepth=new Texture(Gdx.files.internal(AlpinePack.RIVIERA+"depth.png"));
+            rivieraDepth.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
+        }
+        (shore==south ? rivieraDepth : bathymetry).bind(1);
         detail.bind(0);
         gl.glDisable(GL20.GL_CULL_FACE);
         gl.glEnable(GL20.GL_BLEND);
@@ -327,6 +360,7 @@ final class CoastalWater implements Disposable {
         if (shader!=null) shader.dispose();
         if (grid!=null) grid.dispose();
         if (bathymetry!=null) bathymetry.dispose();
+        if (rivieraDepth!=null) rivieraDepth.dispose();
         if (detail!=null) detail.dispose();
         if (current!=null) current.dispose();
         if (pixels!=null) pixels.dispose();

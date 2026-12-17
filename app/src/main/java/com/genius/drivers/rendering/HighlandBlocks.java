@@ -17,6 +17,7 @@ final class HighlandBlocks {
     private final float[] planes=new float[6*6];
     private final Vector3 eye=new Vector3();
     private final float unit,bias;
+    private final boolean rim;
     private int cursor;
 
     HighlandBlocks(JsonValue tiles,ByteBuffer pixels,int width) {
@@ -25,6 +26,7 @@ final class HighlandBlocks {
 
     HighlandBlocks(JsonValue tiles,ByteBuffer pixels,int width,int west,int south,float unit,float bias) {
         this.unit=unit;
+        rim=west>=10;
         this.bias=bias;
         bounds=new float[tiles.size*STRIDE];
         ByteBuffer source=pixels.duplicate();
@@ -107,7 +109,7 @@ final class HighlandBlocks {
 
     private boolean visible(int i,float half) {
         float x=bounds[i],z=bounds[i+1],y=bounds[i+2],height=bounds[i+3];
-        boolean scenic=x>=5000 && (x>12000 || z>3000 || z< -2000);
+        boolean scenic=rim && (x>12000 || z>3000 || z< -2000);
         if (!inRange(x-eye.x,y-eye.y,z-eye.z,half,height,scenic?0:NEAR)) return false;
         for (int p=0;p<planes.length;p+=6) {
             float center=planes[p]*x+planes[p+1]*y+planes[p+2]*z+planes[p+3];

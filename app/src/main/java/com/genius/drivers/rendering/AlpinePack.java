@@ -9,6 +9,7 @@ import java.util.Arrays;
 /** Optional extension. All measurements and indices use the ordinary world grid. */
 final class AlpinePack {
     static final String BASE="alpine/";
+    static final String RIVIERA="riviera/";
     static final int LAKE=1<<20;
     static final int LIGHTS=1<<19;
     static final int TWO_SIDED=1<<17;
@@ -33,10 +34,14 @@ final class AlpinePack {
     private AlpinePack() {}
 
     static JsonValue index() {
-        FileHandle file=Gdx.files.internal(BASE+"index.json");
+        return index(BASE);
+    }
+
+    static JsonValue index(String base) {
+        FileHandle file=Gdx.files.internal(base+"index.json");
         if (!file.exists()) return null;
         JsonValue index=new JsonReader().parse(file);
-        if (index.getInt("version")!=1) throw new IllegalArgumentException("Alpine map version");
+        if (index.getInt("version")!=1) throw new IllegalArgumentException("Map version for "+base);
         return index;
     }
 
@@ -46,14 +51,18 @@ final class AlpinePack {
         final String stem;
 
         Cell(JsonValue row) {
+            this(row,BASE);
+        }
+
+        Cell(JsonValue row,String base) {
             x=row.getInt(0);
             z=row.getInt(1);
             road=row.getInt(2)!=0;
             solids=row.getInt(3)!=0;
             overlay=row.getInt(4)!=0;
             if (x!=(short)x || z!=(short)z || row.size!=5)
-                throw new IllegalArgumentException("Invalid Alpine cell");
-            stem=BASE+x+"_"+z;
+                throw new IllegalArgumentException("Invalid cell in "+base);
+            stem=base+x+"_"+z;
         }
     }
 

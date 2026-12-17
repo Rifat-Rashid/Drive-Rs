@@ -8,6 +8,9 @@ vec2 alpineCoverage(vec3 p,bool road) {
     float boundary=x-5000.;
     // Keep snow continuous into the non-driving mountain backdrop.
     if (road) boundary=min(min(boundary,12000.-x),min(z+3000.,2000.-z));
+    // Leave a snowy upper slope on the way out of Livigno. The lower
+    // Mediterranean passes warm gradually before winter drawing switches off.
+    else if (z< -3000. && x<=12000.) boundary=min(boundary,(z+4980.)*.08);
     float edge=smoothstep(0.,80.,boundary);
     float wave=sin(.017*x+.011*z)+.5*sin(.027*z-.031*x);
     float h=p.y+8.*wave+18.*u_alpineWinter.y-16.*u_alpineWinter.z;

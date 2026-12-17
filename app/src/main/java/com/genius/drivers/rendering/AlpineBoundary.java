@@ -28,7 +28,7 @@ final class AlpineBoundary {
         return copy;
     }
 
-    private static void box(float[] values,int i,float x0,float z0,float x1,float z1) {
+    static void box(float[] values,int i,float x0,float z0,float x1,float z1) {
         values[i]=(x0+x1)*.5f;
         values[i+1]=680;
         values[i+2]=(z0+z1)*.5f;

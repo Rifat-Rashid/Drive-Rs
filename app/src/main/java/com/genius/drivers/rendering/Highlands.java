@@ -24,7 +24,7 @@ final class Highlands implements Disposable {
     static final int CAPACITY=64;
     private static final String RELIEF="local/highlands/relief.png", COVER="local/highlands/cover.webp";
     private static final String ROCK=TerrainMaterial.BASE+"d1971ffd7f0c11a0ed6be.png";
-    private final Page original,alpine;
+    private final Page original,alpine,riviera;
     private final float[] centers=new float[CAPACITY*2];
     private final Texture rock;
     private final Mesh mesh;
@@ -72,6 +72,20 @@ final class Highlands implements Disposable {
         JsonValue tiles=new JsonReader().parse(Gdx.files.internal("local/chunks/index.json"));
         original=new Page(tiles,RELIEF,COVER,-10,-6,1f/128,-16);
         JsonValue index=AlpinePack.index(),page=index==null ? null : index.get("highlands");
+        JsonValue coast=index==null ? null : AlpinePack.index(AlpinePack.RIVIERA);
+        JsonValue south=coast==null ? null : coast.get("highlands");
+        // The old backdrop continued over the new pass. Retain the outer
+        // rim beyond the eastern edge, but never draw two pages in one cell.
+        if (south!=null && page!=null) {
+            JsonValue cells=page.require("cells");
+            for (int i=cells.size-1;i>=0;i--) {
+                JsonValue cell=cells.get(i);
+                if (cell.getInt(1)<-6 && cell.getInt(0)<24) cells.remove(i);
+            }
+        }
+        riviera=south==null ? null : new Page(south.require("cells"),AlpinePack.RIVIERA+"relief.png",
+                AlpinePack.RIVIERA+"cover.webp",south.getInt("x"),south.getInt("z"),
+                south.getFloat("unit"),south.getFloat("bias"));
         alpine=page==null ? null : new Page(page.require("cells"),AlpinePack.BASE+"relief.png",
                 AlpinePack.BASE+"cover.webp",page.getInt("x"),page.getInt("z"),
                 page.getFloat("unit"),page.getFloat("bias"));
@@ -116,6 +130,7 @@ final class Highlands implements Disposable {
         submittedBlocks=submittedTriangles=submittedDraws=0;
         draw(camera,shader,original);
         if (alpine!=null) draw(camera,shader,alpine);
+        if (riviera!=null) draw(camera,shader,riviera);
     }
 
     private void draw(Camera camera,ShaderProgram shader,Page page) {
@@ -144,6 +159,7 @@ final class Highlands implements Disposable {
         mesh.dispose();
         original.dispose();
         if (alpine!=null) alpine.dispose();
+        if (riviera!=null) riviera.dispose();
         rock.dispose();
     }
 }

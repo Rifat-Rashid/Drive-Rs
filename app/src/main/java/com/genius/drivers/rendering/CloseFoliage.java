@@ -94,6 +94,17 @@ final class CloseFoliage implements Disposable {
         }
 
         Grove(ByteBuffer data,ByteBuffer extra) {
+            this(data,extra,null);
+        }
+
+        private static int count(ByteBuffer group) {
+            if (group==null) return 0;
+            int n=group.getInt();
+            if (n<0 || group.remaining()!=n*28L) throw new IllegalArgumentException("Regional tree count");
+            return n;
+        }
+
+        Grove(ByteBuffer data,ByteBuffer extra,ByteBuffer south) {
             int n=data.getInt();
             if (n<=0 || n>64) throw new IllegalArgumentException("Tree species");
             files=new String[n];
@@ -108,16 +119,20 @@ final class CloseFoliage implements Disposable {
             }
             int total=data.getInt();
             if (total<=0 || data.remaining()!=total*28L) throw new IllegalArgumentException("Tree count");
-            int additional=extra==null ? 0 : extra.getInt();
-            if (additional<0 || (extra!=null && extra.remaining()!=additional*28L))
-                throw new IllegalArgumentException("Alpine tree count");
-            entries=new Tree[total+additional];
-            for (int i=0;i<total;i++) entries[i]=new Tree(data,n);
-            for (int i=total;i<entries.length;i++) entries[i]=new Tree(extra,n);
+            int additional=count(extra);
+            Tree[] all=new Tree[total+additional+count(south)];
+            for (int i=0;i<total;i++) all[i]=new Tree(data,n);
+            int used=total;
+            for (int i=0;i<additional;i++) {
+                Tree tree=new Tree(extra,n);
+                if (south==null || !RivieraBoundary.bridgeTree(tree.x,-tree.z)) all[used++]=tree;
+            }
+            for (int i=total+additional;i<all.length;i++) all[used++]=new Tree(south,n);
+            entries=used==all.length ? all : Arrays.copyOf(all,used);
             Arrays.sort(entries,Comparator.comparingDouble(t->t.x));
             // Some source records repeat the exact same mesh and transform.
             // Retain the first occurrence and the complete placement list.
-            for (int i=1;i<total;i++) {
+            for (int i=1;i<entries.length;i++) {
                 Tree t=entries[i];
                 for (int j=i-1;j>=0 && entries[j].x==t.x;j--) {
                     if (t.samePlacement(entries[j])) {
@@ -185,7 +200,10 @@ final class CloseFoliage implements Disposable {
         JsonValue index=AlpinePack.index();
         ByteBuffer extra=index!=null && index.getBoolean("trunks",false)
                 ? Geometry.read(AlpinePack.BASE+"trees.drz",0x31525441) : null;
-        grove=Gdx.files.internal(path).exists() ? new Grove(Geometry.read(path,0x31455254),extra) : null;
+        JsonValue coast=index==null ? null : AlpinePack.index(AlpinePack.RIVIERA);
+        ByteBuffer south=coast!=null && coast.getBoolean("trunks",false)
+                ? Geometry.read(AlpinePack.RIVIERA+"trees.drz",0x31525441) : null;
+        grove=Gdx.files.internal(path).exists() ? new Grove(Geometry.read(path,0x31455254),extra,south) : null;
         trees=new Geometry[grove==null ? 0 : grove.files.length];
         batches=new Batch[trees.length];
         for (int i=0;i<trees.length;i++) {

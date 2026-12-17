@@ -36,10 +36,10 @@ public final class AlpineTrafficTest {
             int max=0;
             for (Point point:lane.points) {
                 assertTrue(point.x>5100);
-                max=Math.max(max,point.alpineMph);
+                max=Math.max(max,point.profileMph);
                 assertNull(point.branches);
                 if (point.next==null) {
-                    assertEquals(0,point.alpineMph);
+                    assertEquals(0,point.profileMph);
                     assertEquals(lane.points.length-1,point.index);
                     continue;
                 }
@@ -47,7 +47,7 @@ public final class AlpineTrafficTest {
                 double spacing=Math.hypot(b.x-point.x,b.z-point.z);
                 assertTrue(spacing>2.3 && spacing<2.6);
                 assertTrue(Math.abs(point.y-b.y)<.6);
-                assertTrue(point.alpineMph-b.alpineMph<=8);
+                assertTrue(point.profileMph-b.profileMph<=8);
             }
             assertTrue(max>=25 && max<45);
         }
@@ -67,7 +67,7 @@ public final class AlpineTrafficTest {
             graph.scan(player,camera,enhanced);
             for (Point p;(p=graph.draw())!=null;) {
                 assertTrue(p.index>60 && p.index<p.lane.points.length-165);
-                assertTrue(p.alpineMph>18);
+                assertTrue(p.profileMph>18);
                 assertTrue(p.distance2(player)>150*150 && p.distance2(player)<300*300);
                 seen.add(p);
             }

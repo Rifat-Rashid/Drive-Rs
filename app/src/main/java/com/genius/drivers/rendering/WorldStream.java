@@ -23,7 +23,7 @@ final class WorldStream implements Disposable {
             new LinkedBlockingQueue<>(),task->new Thread(task,"World data"));
     private final Map<String,Texture> textures=new HashMap<>();
     private final Map<Integer,Tile> catalog=new HashMap<>();
-    private final boolean alpineInstalled;
+    private final boolean alpineInstalled,rivieraInstalled;
     private final List<Tile> desired=new ArrayList<>();
     private final List<Tile> active=new ArrayList<>();
     // One render decode, plus at most one collision-only race cell. Speculation
@@ -40,7 +40,7 @@ final class WorldStream implements Disposable {
     private final ArrayList<Tile> forecast=new ArrayList<>(AHEAD_LIMIT);
     private final List<Tile> projected=new ArrayList<>(15);
     private final WorldAhead ahead=new WorldAhead();
-    private WorldAhead.Roads lanes, route;
+    private WorldAhead.Roads lanes, rivieraLanes, route;
     private boolean pruneAfterUpload;
     // Per stream, read on the render thread. Hits count actual activations.
     int predictionDecodes, predictionHits, predictionReady, predictionDrops;
@@ -71,7 +71,7 @@ final class WorldStream implements Disposable {
         final boolean road;
         final String stem;
         Geometry geometry, overlay;
-        AlpinePack.Cell alpine;
+        AlpinePack.Cell alpine, crossing;
         TerrainMaterial material;
         boolean structures, collidable, simulated;
         final RoadObjects.Mask mask;
@@ -87,6 +87,7 @@ final class WorldStream implements Disposable {
         Data data;
         int ground, pavement, scenery, obstacleHandle;
         float[] obstacles;
+        String shapeFile;
 
         Tile(int x,int z,boolean road) {
             this.x=x;
@@ -108,7 +109,7 @@ final class WorldStream implements Disposable {
             ground=world.addRoad(data.terrain,9);
             if (data.road!=null) pavement=world.addRoad(data.road,15);
             if (data.solids!=null) scenery=world.addRoad(data.solids,0);
-            if (obstacles!=null) obstacleHandle=world.addScenery(obstacles);
+            if (data.obstacles!=null) obstacleHandle=world.addScenery(data.obstacles);
         }
 
         void simulate(boolean enabled) {
@@ -174,6 +175,7 @@ final class WorldStream implements Disposable {
         Geometry.Upload render, props;
         BeachMask sand;
         MeadowField meadow;
+        final float[] obstacles;
         final float lowest;
 
         // Only immutable asset metadata and the submitted mask choice cross
@@ -182,7 +184,10 @@ final class WorldStream implements Disposable {
             try {
                 AlpinePack.Cell pack=tile.alpine;
                 String stem=pack==null || pack.overlay ? tile.stem : pack.stem;
+                obstacles=tile.shapeFile==null ? tile.obstacles :
+                        SceneryShapes.cell(Geometry.read(tile.shapeFile,0x31504853),tile.x,tile.z);
                 float[] grid=Geometry.collision(stem+".ter.drz");
+                if (tile.crossing!=null) RivieraBoundary.carve(grid,3);
                 float[] pavement=tile.road?tile.pavement(racing):null;
                 if (pack!=null && pack.overlay) {
                     AlpineBoundary.carve(grid,3,false);
@@ -190,6 +195,8 @@ final class WorldStream implements Disposable {
                 }
                 if (pack!=null && pack.road)
                     pavement=AlpinePack.join(pavement,Geometry.collision(pack.stem+".col.drz"));
+                if (tile.crossing!=null && tile.crossing.road)
+                    pavement=AlpinePack.join(pavement,Geometry.collision(tile.crossing.stem+".col.drz"));
                 lowest=lowestSurface(grid,pavement);
                 terrain=VehiclePhysics.cookRoad(grid);
                 if (pavement!=null) road=VehiclePhysics.cookRoad(pavement);
@@ -197,6 +204,8 @@ final class WorldStream implements Disposable {
                         ? Geometry.collision(STRUCTURES+tile.x+"_"+tile.z+".col.drz") : null;
                 if (pack!=null && pack.solids)
                     scenery=AlpinePack.join(scenery,Geometry.collision(pack.stem+".sol.drz"));
+                if (tile.crossing!=null && tile.crossing.solids)
+                    scenery=AlpinePack.join(scenery,Geometry.collision(tile.crossing.stem+".sol.drz"));
                 if (scenery!=null) solids=VehiclePhysics.cookRoad(scenery);
             } catch (RuntimeException | Error failure) {
                 close();
@@ -211,10 +220,11 @@ final class WorldStream implements Disposable {
                 boolean original=pack==null || pack.overlay;
                 String stem=original ? tile.stem : pack.stem;
                 render=Geometry.prepare(BASE,Geometry.read(stem+".drs.drz",0x31535244),
-                        cached,tile.material,tile.hidden(racing),pack!=null && pack.overlay);
-                if (pack!=null && pack.overlay) {
+                        cached,tile.material,tile.hidden(racing),pack!=null && pack.overlay,tile.crossing!=null);
+                AlpinePack.Cell seam=tile.crossing!=null ? tile.crossing : pack;
+                if (seam!=null && seam.overlay) {
                     try (Geometry.Upload extra=Geometry.prepare(BASE,
-                            Geometry.read(pack.stem+".drs.drz",0x31535244),cached)) {
+                            Geometry.read(seam.stem+".drs.drz",0x31535244),cached)) {
                         render.parts.addAll(extra.parts);
                         extra.pixels.forEach(render.pixels::putIfAbsent);
                         extra.pixels.entrySet().removeIf(e->render.pixels.get(e.getKey())==e.getValue());
@@ -349,24 +359,35 @@ final class WorldStream implements Disposable {
             }
         }
         JsonValue index=AlpinePack.index();
-        if (index!=null) addAlpineCells(index);
+        if (index!=null) addRegion(index,AlpinePack.BASE);
         alpineInstalled=catalog.containsKey(id(10,0));
+        JsonValue coast=alpineInstalled ? AlpinePack.index(AlpinePack.RIVIERA) : null;
+        rivieraInstalled=coast!=null;
+        if (rivieraInstalled) addRegion(coast,AlpinePack.RIVIERA);
     }
 
     boolean hasAlpine() { return alpineInstalled; }
+    boolean hasRiviera() { return rivieraInstalled; }
 
-    private void addAlpineCells(JsonValue index) {
+    private void addRegion(JsonValue index,String base) {
+        boolean south=base.equals(AlpinePack.RIVIERA);
         Map<Integer,TerrainMaterial> materials=new HashMap<>();
         for (JsonValue row:index.require("materials")) {
             TerrainMaterial material=new TerrainMaterial(row);
             materials.put(id(cell(material.x),cell(material.z)),material);
         }
         for (JsonValue row:index.require("cells")) {
-            AlpinePack.Cell pack=new AlpinePack.Cell(row);
+            AlpinePack.Cell pack=new AlpinePack.Cell(row,base);
             int key=id(pack.x,pack.z);
             Tile tile=catalog.get(key);
-            if (pack.overlay!=(tile!=null) || (tile!=null && tile.alpine!=null))
-                throw new IllegalArgumentException("Invalid Alpine seam "+pack.stem);
+            if (pack.overlay!=(tile!=null) || (tile!=null && (tile.crossing!=null
+                    || (tile.alpine!=null && (!south || tile.alpine.overlay)))))
+                throw new IllegalArgumentException("Invalid regional seam "+pack.stem);
+            if (south && pack.overlay) {
+                tile.crossing=pack;
+                if (tile.alpine!=null) tile.obstacles=RivieraBoundary.clearTrunks(tile.obstacles);
+                continue;
+            }
             if (tile==null) {
                 tile=new Tile(pack.x,pack.z,false);
                 tile.material=materials.get(id(pack.x&~1,pack.z&~1));
@@ -375,13 +396,24 @@ final class WorldStream implements Disposable {
             }
             tile.alpine=pack;
         }
-        if (index.getBoolean("trunks",false))
-            SceneryShapes.read(Gdx.files.internal(AlpinePack.BASE+"trunks.bin").readBytes(),(x,z,rows)->{
+        // Regional forest capsules are held only while the tile is in the
+        // simulation window. Loading a race elsewhere never decodes them.
+        JsonValue shapes=index.get("shapeCells");
+        if (shapes!=null) {
+            for (JsonValue row:shapes) {
+                Tile tile=catalog.get(id(row.getInt(0),row.getInt(1)));
+                if (tile==null || tile.alpine==null || tile.alpine.overlay || tile.shapeFile!=null
+                        || tile.obstacles!=null || !tile.alpine.stem.startsWith(base))
+                    throw new IllegalArgumentException("Invalid forest cell");
+                tile.shapeFile=tile.alpine.stem+".shp.drz";
+            }
+        } else if (index.getBoolean("trunks",false))
+            SceneryShapes.read(Gdx.files.internal(base+"trunks.bin").readBytes(),(x,z,rows)->{
                 Tile tile=catalog.get(id(x,z));
                 if (tile==null || tile.alpine==null) throw new IllegalArgumentException("Unknown forest");
                 tile.obstacles=AlpinePack.join(tile.obstacles,rows);
             });
-        if (boundaries!=null) boundaries=AlpineBoundary.adapt(boundaries);
+        if (boundaries!=null) boundaries=south ? RivieraBoundary.adapt(boundaries) : AlpineBoundary.adapt(boundaries);
     }
 
     static int cell(float p) { return (int)Math.floor(p/SIDE); }
@@ -498,7 +530,7 @@ final class WorldStream implements Disposable {
             waiting.remove();
             // A PhysX actor retains its mesh even if the render tile gets evicted.
             try {
-                if (t.obstacles!=null) raceMeshes.add(physics.addScenery(t.obstacles));
+                if (data.obstacles!=null) raceMeshes.add(physics.addScenery(data.obstacles));
                 raceMeshes.add(physics.addRoad(data.terrain,9));
                 if (data.road!=null) raceMeshes.add(physics.addRoad(data.road,15));
                 if (data.solids!=null) raceMeshes.add(physics.addRoad(data.solids,0));
@@ -728,9 +760,13 @@ final class WorldStream implements Disposable {
 
     private void project(float px,float pz) {
         VehicleState car=physics==null ? null : physics.state();
-        if (route==null && lanes==null && traffic!=null && car!=null && car.x==px && car.z==pz
-                && car.vx*car.vx+car.vz*car.vz>4) lanes=new WorldAhead.Roads(traffic.roadLanes());
-        if (ahead.forecast(px,pz,car,route==null?lanes:route)) roadForecasts++;
+        WorldAhead.Roads predictionRoads=pz < -3000 ? rivieraLanes : lanes;
+        if (route==null && predictionRoads==null && traffic!=null && car!=null && car.x==px && car.z==pz
+                && car.vx*car.vx+car.vz*car.vz>4) {
+            if (pz < -3000) predictionRoads=rivieraLanes=new WorldAhead.Roads(traffic.rivieraRoadLanes());
+            else predictionRoads=lanes=new WorldAhead.Roads(traffic.roadLanes());
+        }
+        if (ahead.forecast(px,pz,car,route==null?predictionRoads:route)) roadForecasts++;
         int last=current,lastEx=edgeX,lastEz=edgeZ;
         for (int i=0;i<ahead.count;i++) {
             float ax=ahead.pathX[i],az=ahead.pathZ[i];

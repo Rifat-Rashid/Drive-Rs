@@ -27,6 +27,19 @@ public final class SceneryShapesTest {
         assertEquals(2,index[0]);
     }
 
+    @Test public void streamedCellChecksOwnerAndPayload() {
+        ByteBuffer b=ByteBuffer.wrap(Arrays.copyOf(pack(),56)).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(4,1);
+        b.position(4);
+        assertArrayEquals(new float[]{10,20,30,0,1,0,1,2,11},
+                SceneryShapes.cell(b,-2,-6),0);
+        b.position(4);
+        assertThrows(IllegalArgumentException.class,()->SceneryShapes.cell(b,-1,-6));
+        b.limit(55);
+        b.position(4);
+        assertThrows(IllegalArgumentException.class,()->SceneryShapes.cell(b,-2,-6));
+    }
+
     @Test public void rejectsCorruptStreams() {
         byte[] valid=pack();
         for (int length=0;length<valid.length;length++) invalid(Arrays.copyOf(valid,length));

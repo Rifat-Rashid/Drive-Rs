@@ -1,0 +1,79 @@
+[
+  {
+    "id": "aurelia",
+    "title": "Port Aurelia",
+    "subtitle": "Marina  /  Waterfront",
+    "spawn": [
+      4359.7567,
+      13.0,
+      -9503.6823,
+      93.4064
+    ]
+  },
+  {
+    "id": "porto",
+    "title": "Porto Stella",
+    "subtitle": "Fishing harbour",
+    "spawn": [
+      8743.7897,
+      13.0033,
+      -9582.4723,
+      -75.4096
+    ]
+  },
+  {
+    "id": "beach",
+    "title": "Lido del Sole",
+    "subtitle": "Western beaches",
+    "spawn": [
+      604.0103,
+      21.1651,
+      -10255.5698,
+      120.6482
+    ]
+  },
+  {
+    "id": "cliffs",
+    "title": "Via Costiera",
+    "subtitle": "Cliff road",
+    "spawn": [
+      7182.1291,
+      37.2354,
+      -10583.5235,
+      -144.1789
+    ]
+  },
+  {
+    "id": "descent",
+    "title": "Monte Rosso",
+    "subtitle": "Mountain descent",
+    "spawn": [
+      9547.5131,
+      258.3943,
+      -5232.3823,
+      84.581
+    ]
+  },
+  {
+    "id": "motorway",
+    "title": "Autostrada",
+    "subtitle": "Motorway  /  Eastbound",
+    "spawn": [
+      1619.9678,
+      66.3081,
+      -6507.0668,
+      79.7088
+    ]
+  },
+  {
+    "id": "vineyards",
+    "title": "Vigneti",
+    "subtitle": "Vineyard road",
+    "spawn": [
+      -1981.1084,
+      160.4077,
+      -4568.5878,
+      -62.3458
+    ]
+  }
+]

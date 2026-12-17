@@ -34,6 +34,27 @@ Enable hardware keyboard input on the `Pixel_10` AVD. With that emulator closed,
 
 Hold **W** to accelerate or **S** to brake and reverse. Hold **A** or **D** at the same time to steer. The launcher enables `QtRawKeyboardInput` so Android receives each press and release independently. Use the launcher again after closing the emulator. The embedded Android Studio window uses a different keyboard input path.
 
+## Riviera
+
+With the driving and Alpine packs installed, open the map and tap **RIVIERA**. Select a stop, then choose **GET DIRECTIONS** or **FAST TRAVEL**. The sheet switches automatically when you drive into the region. To reach it on the road, take any of the three tunnels on the original southern edge or the bridge south from Livigno. The same roads, collision surfaces and traffic routes are available in Legacy and Enhanced.
+
+This fictional Mediterranean region covers 20 × 9 km. The ground mesh measures 145.03 km² above mean sea level. The remaining 34.97 km² includes the sea and harbour basins. Its 365.07 km of roads include a divided motorway, cliffside viaduct and 270 multiway junctions.
+
+| Stop | Drive |
+| --- | --- |
+| Port Aurelia | Take the casino streets down to the marina and waterfront terraces. |
+| Porto Stella | Follow the old fishing harbour past the bell tower and moored boats. |
+| Via Costiera | Cross the ten stone arches by the lighthouse. Continue west for the coastal tunnel and Lido del Sole beach. |
+| Monte Rosso | Follow the switchbacks down from the high country. |
+| Vigneti | Explore the estate roads and vine rows. Look for Castello delle Vigne on the western ridge. |
+| Autostrada | Follow the green through signs along the 19.51 km motorway. Blue signs mark exits. |
+
+To exercise installed crossings, stops and longer drives, install both debug APKs and run the following on your selected test device.
+
+```sh
+adb shell am instrument -w -e rivieraDrive 1 -e class com.genius.drivers.rendering.RivieraDriveTest com.genius.drivers.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## Alpine Winter
 
 With the optional Alpine pack installed, both graphics modes show snow at high elevations and reduce grip per wheel. Enhanced adds drifting snowfall, changing visibility, icy patches, thaw, powder trails and snow on the car and windshield. The weather changes as you climb and as the forecast advances.

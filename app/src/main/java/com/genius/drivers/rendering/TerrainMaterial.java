@@ -52,7 +52,7 @@ final class TerrainMaterial {
         if (!sandLayer) return 0;
         if (sand==null) {
             // The player enabled Enhanced on a tile that Legacy had already uploaded.
-            Pixmap source=rgba(new Pixmap(Gdx.files.internal(BASE+files[0])));
+            Pixmap source=rgba(new Pixmap(Gdx.files.internal(Geometry.path(BASE,files[0]))));
             try { sand=weights(source); }
             finally { source.dispose(); }
         }
@@ -85,7 +85,7 @@ final class TerrainMaterial {
             if (enhanced && prepared!=null) sand=prepared;
             if (enhanced && sandLayer && sand==null) {
                 // The initial synchronous spawn has no worker decode. Reuse these pixels for upload.
-                sand=weights(upload.pixels.computeIfAbsent(files[0], key -> rgba(new Pixmap(Gdx.files.internal(BASE+key)))));
+                sand=weights(upload.pixels.computeIfAbsent(files[0], key -> rgba(new Pixmap(Gdx.files.internal(Geometry.path(BASE,key))))));
             }
             layers[0]=cache.computeIfAbsent(files[0],key ->
                     Geometry.texture(BASE,key,upload.pixels.remove(key)));

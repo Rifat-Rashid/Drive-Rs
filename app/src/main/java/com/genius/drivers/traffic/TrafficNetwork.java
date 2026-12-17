@@ -12,6 +12,7 @@ import java.util.Random;
 /** Non-racing lanes in simulation coordinates. Road meshes use the same origin. */
 final class TrafficNetwork {
     static final class Lane {
+        final TrafficNetwork owner;
         final int limit;
         final Point[] points;
         int density;
@@ -19,7 +20,8 @@ final class TrafficNetwork {
         private float minX=Float.POSITIVE_INFINITY, minZ=Float.POSITIVE_INFINITY;
         private float maxX=Float.NEGATIVE_INFINITY, maxZ=Float.NEGATIVE_INFINITY;
 
-        Lane(int limit, int count) {
+        Lane(TrafficNetwork owner,int limit, int count) {
+            this.owner = owner;
             this.limit = limit;
             points = new Point[count];
         }
@@ -46,9 +48,9 @@ final class TrafficNetwork {
         final Lane lane;
         final int index;
         final float x, y, z;
-        // The original graph has junction bytes. Alpine lanes use that byte
+        // The original graph has junction bytes. The expansion lanes use that byte
         // for an offline speed profile and a prevalidated spawn mask.
-        final int alpineMph;
+        final int profileMph;
         Point next;
         Point[] branches;
         int cooling;
@@ -59,19 +61,19 @@ final class TrafficNetwork {
             cooling=5;
         }
 
-        Point(Lane lane, int index, ByteBuffer data, boolean alpine) {
+        Point(Lane lane, int index, ByteBuffer data, boolean profiled) {
             this.lane = lane;
             this.index = index;
             x = data.getFloat();
             y = data.getFloat();
             z = data.getFloat();
             if (!Float.isFinite(x+y+z)) throw new IllegalArgumentException("Traffic coordinate");
-            int flags = alpine ? data.get() & 255 : 0;
-            alpineMph = alpine ? flags & 127 : -1;
+            int flags = profiled ? data.get() & 255 : 0;
+            profileMph = profiled ? flags & 127 : -1;
             spawnable = flags >= 128;
-            if (alpine && (alpineMph > 60 || (spawnable && alpineMph == 0)
-                    || (index == lane.points.length - 1 && alpineMph != 0)))
-                throw new IllegalArgumentException("Alpine traffic speed");
+            if (profiled && (profileMph > 60 || (spawnable && profileMph == 0)
+                    || (index == lane.points.length - 1 && profileMph != 0)))
+                throw new IllegalArgumentException("Regional traffic speed");
         }
 
         float distance2(VehicleState car) {
@@ -130,14 +132,28 @@ final class TrafficNetwork {
         this(bytes,settings,random,false);
     }
 
-    TrafficNetwork(byte[] bytes, JsonValue settings, Random random, boolean alpine) {
+    TrafficNetwork(byte[] bytes, JsonValue settings, Random random, boolean profiled) {
+        this(bytes,random,profiled,square(settings.getFloat("minSpawnZone")),
+                square(settings.getFloat("actizeZone")),square(settings.getFloat("spawnZone")),
+                square(settings.getFloat("waypointRadius")),settings.getInt("maxChecksPerFrame"));
+    }
+
+    // Reuse only the spawn parameters. Keeping the JSON until the driver enters
+    // another region would retain every vehicle model and handling curve too.
+    TrafficNetwork region(byte[] bytes, int seed) {
+        return new TrafficNetwork(bytes,new Random(seed),true,minimum2,visible2,outer2,reach2,checks);
+    }
+
+    private TrafficNetwork(byte[] bytes, Random random, boolean profiled, float minimum2,
+                           float visible2, float outer2, float reach2, int checks) {
         this.random = random;
-        minimum2 = square(settings.getFloat("minSpawnZone"));
-        visible2 = square(settings.getFloat("actizeZone"));
-        outer2 = square(settings.getFloat("spawnZone"));
-        reach2 = square(settings.getFloat("waypointRadius"));
+        this.minimum2 = minimum2;
+        this.visible2 = visible2;
+        this.outer2 = outer2;
+        this.reach2 = reach2;
+        this.checks = checks;
         ByteBuffer data = ByteBuffer.wrap(bytes);
-        if (data.remaining()<12 || data.getInt() != (alpine ? 0x44525441 : 0x44525431))
+        if (data.remaining()<12 || data.getInt() != (profiled ? 0x44525441 : 0x44525431))
             throw new IllegalArgumentException("Lane version");
         int laneCount = data.getInt(), pointCount = data.getInt();
         if (laneCount < 1 || pointCount < laneCount || data.remaining() < laneCount*8L + pointCount*13L)
@@ -150,17 +166,20 @@ final class TrafficNetwork {
             int limit = data.getInt(), n = data.getInt();
             if (limit <= 0 || n < 1 || n > pointCount - first)
                 throw new IllegalArgumentException("Invalid lane");
-            lanes[i] = new Lane(limit, n);
+            lanes[i] = new Lane(this,limit, n);
             first += n;
         }
         if (first != pointCount) throw new IllegalArgumentException("Point count");
-        int[][] links = alpine ? null : new int[pointCount][];
-        int k = 0;
+        int[][] links = profiled ? null : new int[pointCount][];
+        int k = 0, profiledSpawns = 0;
         for (Lane lane : lanes) {
             for (int i = 0; i < lane.points.length; i++, k++) {
-                Point p = lane.points[i] = points[k] = new Point(lane, i, data, alpine);
+                Point p = lane.points[i] = points[k] = new Point(lane, i, data, profiled);
                 if (i > 0) lane.points[i - 1].next = p;
-                if (alpine) continue;
+                if (profiled) {
+                    if (p.spawnable) profiledSpawns++;
+                    continue;
+                }
                 int n = data.get() & 0xff;
                 if (n == 0) continue;
                 links[k] = new int[n];
@@ -168,7 +187,7 @@ final class TrafficNetwork {
             }
         }
         if (data.hasRemaining()) throw new IllegalArgumentException("Unexpected traffic data");
-        for (int i = 0; !alpine && i < points.length; i++) {
+        for (int i = 0; !profiled && i < points.length; i++) {
             int[] ids = links[i];
             if (ids == null) continue;
             Point p = points[i];
@@ -179,14 +198,15 @@ final class TrafficNetwork {
                 p.branches[j] = points[id];
             }
         }
-        Point[] normal = new Point[points.length];
-        Point[] dense = new Point[points.length];
-        checks = settings.getInt("maxChecksPerFrame");
+        // Regional masks are known at decode time. Allocate their spawn lists
+        // exactly once instead of staging two full-size waypoint arrays.
+        Point[] normal = new Point[profiled ? (profiledSpawns+1)/2 : points.length];
+        Point[] dense = new Point[profiled ? profiledSpawns : points.length];
         candidates = new Point[Math.multiplyExact(checks,2)];
         // Use the same single random draw per waypoint in either graphics mode.
         // Every original candidate remains available in the denser population.
         for (Point p : points) {
-            if (alpine) {
+            if (profiled) {
                 if (!p.spawnable) continue;
                 if ((denseCount & 1)==0) normal[count++] = p;
                 dense[denseCount++] = p;
@@ -200,8 +220,8 @@ final class TrafficNetwork {
             p.spawnable=true;
             p.lane.include(p,count,denseCount);
         }
-        spawn=Arrays.copyOf(normal,count);
-        denseSpawn=Arrays.copyOf(dense,denseCount);
+        spawn=profiled ? normal : Arrays.copyOf(normal,count);
+        denseSpawn=profiled ? dense : Arrays.copyOf(dense,denseCount);
     }
 
     private static float square(float f) { return f*f; }
