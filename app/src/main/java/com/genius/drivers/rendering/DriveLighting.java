@@ -7,6 +7,7 @@ import com.badlogic.gdx.graphics.glutils.FrameBufferCubemap;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
+import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.utils.BufferUtils;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.VehicleState;
@@ -18,11 +19,14 @@ import java.util.List;
 /** Enhanced outdoor passes. All positions here have already been converted to render coordinates. */
 final class DriveLighting implements Disposable {
     private static final Cubemap.CubemapSide[] SIDES = Cubemap.CubemapSide.values();
-    private static final int PROBE_UNIT=9, STATIC_UNIT=10, MOVING_UNIT=11, CUBE_UNIT=12, CONTACT_UNIT=15;
+    private static final int PROBE_UNIT=9, STATIC_UNIT=10, CUBE_UNIT=12, CONTACT_UNIT=15;
+    static final int MOVING_UNIT=11;
     private static final float CONTACT_WIDTH=18, CONTACT_HEIGHT=12;
     private final ShaderProgram sun=program("sun"), probe=program("probe"), rain=program("rain");
     private final ShaderProgram depth=ShadowBatch.program();
-    private final ShadowBatch shadows=new ShadowBatch(), undersides=new ShadowBatch();
+    private final ShadowBatch shadows=new ShadowBatch(), player=new ShadowBatch(), undersides=new ShadowBatch();
+    private final Matrix4 actorProjection=new Matrix4(), focused=new Matrix4();
+    private final BoundingBox contactBounds=new BoundingBox();
     private final WeatherCycle weather;
     final SunShafts shafts=new SunShafts();
     final StreetLights streets=new StreetLights();
@@ -32,8 +36,12 @@ final class DriveLighting implements Disposable {
     static final int CASCADE_SIZE=1024;
     static final float NEAR_SPAN=56, FAR_SPAN=224;
     static final float CUBE_FAR=128;
-    private final Depth landscape=new Depth(2*CASCADE_SIZE,CASCADE_SIZE), cars=new Depth(768,512);
-    private final Depth contacts=new Depth(384,384);
+    // Both tiles share a light axis and depth range. Only the projected XY spans differ.
+    static final int VEHICLE_TILE=768;
+    static final float TRAFFIC_WIDTH=62, TRAFFIC_HEIGHT=28, PLAYER_SPAN=8;
+    static final float FOCUS_X=TRAFFIC_WIDTH/PLAYER_SPAN, FOCUS_Y=TRAFFIC_HEIGHT/PLAYER_SPAN;
+    private final Depth landscape=new Depth(2*CASCADE_SIZE,CASCADE_SIZE), cars=new Depth(2*VEHICLE_TILE,VEHICLE_TILE);
+    private final Clearance contacts=new Clearance();
     private final OrthographicCamera underneath=new OrthographicCamera();
     private final LocalCube reflections=new LocalCube();
     private final OrthographicCamera fixed=new OrthographicCamera(), distant=new OrthographicCamera(),
@@ -57,7 +65,7 @@ final class DriveLighting implements Disposable {
     private float blend;
 
     /** Depth-only framebuffer with filtered hardware comparisons, including on GL context reload. */
-    private static final class Depth extends RenderTarget {
+    private static class Depth extends RenderTarget {
         boolean dirty;
         Depth(int w,int h) {
             super(new FrameBufferBuilder(w,h).addDepthTextureAttachment(GL30.GL_DEPTH_COMPONENT24,GL20.GL_UNSIGNED_INT));
@@ -74,6 +82,17 @@ final class DriveLighting implements Disposable {
             gl.glReadBuffer(GL20.GL_NONE);
             gl.glTexParameteri(GL20.GL_TEXTURE_2D,GL30.GL_TEXTURE_COMPARE_MODE,GL30.GL_COMPARE_REF_TO_TEXTURE);
             gl.glTexParameteri(GL20.GL_TEXTURE_2D,GL30.GL_TEXTURE_COMPARE_FUNC,GL20.GL_LEQUAL);
+        }
+    }
+
+    // Preserve the actual bottom height. Filtering depth against the cleared
+    // background would invent a sloping surface around every tire and bumper.
+    private static final class Clearance extends Depth {
+        Clearance() { super(512,512); }
+        @Override protected void attachFrameBufferColorTexture(Texture texture) {
+            super.attachFrameBufferColorTexture(texture);
+            Gdx.gl30.glTexParameteri(GL20.GL_TEXTURE_2D,GL30.GL_TEXTURE_COMPARE_MODE,GL20.GL_NONE);
+            texture.setFilter(Texture.TextureFilter.Nearest,Texture.TextureFilter.Nearest);
         }
     }
 
@@ -220,32 +239,43 @@ final class DriveLighting implements Disposable {
             landscape.dirty=false;
         }
         // A slowly changing sun formerly defeated every parked-car cache hit.
-        // At the farthest caster (151 m), .15 mrad moves a shadow by at most
-        // 2.3 cm, below half the smaller 28 m / 512 texel.
+        // Limit angular drift to well below a texel at the edge of the car.
         if (cars.dirty || movingAnchor.dst2(position)>.0005f*.0005f
                 || movingSun.dst2(weather.sun)>.00015f*.00015f) {
             movingAnchor.set(position);
             movingSun.set(weather.sun);
-            sunCamera(moving,position,62,28,false);
+            sunCamera(moving,position,TRAFFIC_WIDTH,TRAFFIC_HEIGHT,false);
         }
         pass=moving;
         program=depth;
         shadows.begin(moving,cars.dirty);
+        player.begin(moving,cars.dirty);
+    }
+
+    static void focus(Matrix4 result,Matrix4 projection) {
+        result.setToScaling(FOCUS_X,FOCUS_Y,1).mul(projection);
     }
 
     void endShadows() {
-        finish(shadows,cars);
-        Gdx.gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
-    }
-
-    private boolean finish(ShadowBatch batch,Depth target) {
-        if (!batch.update(pass)) return false;
-        target.begin();
-        Gdx.gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
-        batch.draw(depth);
-        target.end();
-        target.dirty=false;
-        return true;
+        boolean trafficChanged=shadows.update(moving);
+        boolean playerChanged=player.update(moving);
+        GL20 gl=Gdx.gl;
+        if (trafficChanged || playerChanged) {
+            // Clear the entire atlas, including a vacated traffic tile, in one pass.
+            // Each actor is rasterized once. Keep its contact projection separate.
+            actorProjection.set(moving.combined);
+            focus(focused,actorProjection);
+            cars.begin();
+            gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
+            gl.glViewport(VEHICLE_TILE,0,VEHICLE_TILE,VEHICLE_TILE);
+            shadows.draw(depth,actorProjection);
+            gl.glViewport(0,0,VEHICLE_TILE,VEHICLE_TILE);
+            gl.glPolygonOffset(1f,2);
+            player.draw(depth,focused);
+            cars.end();
+            cars.dirty=false;
+        }
+        gl.glDisable(GL20.GL_POLYGON_OFFSET_FILL);
     }
 
     /** Measure actual clearance to the underside of nearby vehicles and props.
@@ -263,7 +293,16 @@ final class DriveLighting implements Disposable {
         undersides.begin(underneath,contacts.dirty);
     }
 
-    void endContacts() { contactChange|=finish(undersides,contacts); }
+    void endContacts() {
+        if (!undersides.update(underneath)) return;
+        undersides.bounds(contactBounds);
+        contacts.begin();
+        Gdx.gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
+        undersides.draw(depth,underneath.combined);
+        contacts.end();
+        contacts.dirty=false;
+        contactChange=true;
+    }
 
     /** A single local plane resolves parallax close to the driver. Beyond its
      * valid range or on a different grade the road falls back to the cube. */
@@ -340,7 +379,7 @@ final class DriveLighting implements Disposable {
     }
 
     void endReflection(Sky sky,CityLight city,boolean openWorld) {
-        if (openWorld) ocean.draw(lens,sky,1);
+        if (openWorld) ocean.draw(lens,sky,1,this);
         sky.draw(lens,null,city,true);
         reflections.end();
         face=(face+1)%6;
@@ -403,8 +442,10 @@ final class DriveLighting implements Disposable {
     }
 
     ShaderProgram casterShader() { return program; }
-    ShadowBatch shadowBatch() {
-        return program!=depth ? null : pass==moving ? shadows : undersides;
+    ShadowBatch shadowBatch(boolean ownCar) {
+        if (program!=depth) return null;
+        if (pass==underneath) return undersides;
+        return ownCar ? player : shadows;
     }
 
     void vehicleTint(Material material,float brake) {
@@ -434,13 +475,23 @@ final class DriveLighting implements Disposable {
         landscape.getColorBufferTexture().bind(STATIC_UNIT);
     }
 
+    void bindVehicles(ShaderProgram shader) {
+        shader.setUniformMatrix("u_movingVP",actorProjection);
+        shader.setUniformf("u_shadowCrop",FOCUS_X,FOCUS_Y,1f/VEHICLE_TILE,shadows.empty()?0f:1f);
+        cars.getColorBufferTexture().bind(MOVING_UNIT);
+    }
+
     void bind(ShaderProgram shader,PerspectiveCamera camera,boolean rear) {
         bindSun(shader);
         shader.setUniformf("u_roadCapture",blend);
-        shader.setUniformMatrix("u_movingVP",shadows.projection);
-        cars.getColorBufferTexture().bind(MOVING_UNIT);
+        bindVehicles(shader);
         contacts.getColorBufferTexture().bind(CONTACT_UNIT);
         shader.setUniformf("u_contactScale",1/CONTACT_WIDTH,1/CONTACT_HEIGHT);
+        // The widest tap reaches 24.1 cm along one axis. Include a texel and
+        // the sub-millimetre tolerance of the stationary cache as well.
+        float x=underneath.position.x,z=underneath.position.z;
+        shader.setUniformf("u_contactRect",contactBounds.min.x-x-.29f,contactBounds.min.z-z-.29f,
+                contactBounds.max.x-x+.29f,contactBounds.max.z-z+.29f);
         if (puddleImage!=null && !rear) {
             // The two-dimensional probe unit is shared with the indoor fixture atlas.
             puddleImage.bind(PROBE_UNIT);

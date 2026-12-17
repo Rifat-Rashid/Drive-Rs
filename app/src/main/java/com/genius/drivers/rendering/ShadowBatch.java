@@ -12,7 +12,7 @@ import java.util.Arrays;
 /** Depth-only actors. Compare against the last rasterized pose so small
  * suspension tremors can settle without hiding slow, accumulated motion. */
 final class ShadowBatch {
-    // Half a millimetre is about 1% of one contact texel (18 m / 384).
+    // Half a millimetre is under 5% of one focused shadow texel.
     private static final float TOLERANCE=.0005f;
     private static final class Draw {
         Geometry.Part part;
@@ -34,7 +34,6 @@ final class ShadowBatch {
     private ArrayList<Draw> pending=new ArrayList<>(), saved=new ArrayList<>();
     private int count, size=-1;
     private final Vector3 origin=new Vector3(), direction=new Vector3(), up=new Vector3();
-    final Matrix4 projection=new Matrix4();
     private boolean changed;
 
     void begin(Camera camera,boolean dirty) {
@@ -80,7 +79,6 @@ final class ShadowBatch {
             origin.set(camera.position);
             direction.set(camera.direction);
             up.set(camera.up);
-            projection.set(camera.combined);
             ArrayList<Draw> old=saved;
             saved=pending;
             pending=old;
@@ -92,9 +90,22 @@ final class ShadowBatch {
         return redraw;
     }
 
-    void draw(ShaderProgram shader) {
+    boolean empty() { return size==0; }
+
+    // Use the exact poses which populate the depth texture, including wheel
+    // replacements, active body panels, nearby competitors and moving props.
+    void bounds(BoundingBox out) {
+        out.inf();
+        for (int i=0;i<size;i++) {
+            Draw draw=saved.get(i);
+            out.ext(draw.part.bounds,draw.model);
+        }
+    }
+
+    void draw(ShaderProgram shader,Matrix4 light) {
+        if (empty()) return;
         shader.bind();
-        shader.setUniformMatrix("u_light",projection);
+        shader.setUniformMatrix("u_light",light);
         Matrix4 previous=null;
         for (int i=0;i<size;i++) {
             Draw draw=saved.get(i);

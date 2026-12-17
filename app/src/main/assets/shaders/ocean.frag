@@ -2,6 +2,9 @@
 precision highp float;
 in vec3 surface;
 in vec3 normal;
+in vec3 movingShadow;
+uniform highp sampler2DShadow u_moving;
+uniform vec4 u_shadowCrop;
 uniform highp sampler2D u_depth;
 uniform highp sampler2D u_wash;
 uniform vec4 u_washMap;
@@ -14,6 +17,29 @@ uniform vec3 u_eye, u_translucency, u_fog, u_optics, u_sun, u_haze, u_zenith;
 uniform vec4 u_bumpTiling, u_bumpSpeed01, u_bumpSpeed23, u_sky;
 uniform float u_clock, u_horizonGain;
 out vec4 result;
+
+// Test the displaced wave, not the submerged seabed. The two non-overlapping
+// tiles use the same depth axis. Noise on the water hides the smaller kernel.
+float waveShadow() {
+    vec3 p=movingShadow;
+    vec3 edge=abs(p-.5);
+    float border=max(max(edge.x,edge.y),edge.z);
+    if (border>=.49) return 1.;
+    vec2 uv=(p.xy-.5)*u_shadowCrop.xy+.5;
+    float light=1.;
+    if (max(abs(uv.x-.5),abs(uv.y-.5))<.49) {
+        vec3 q=vec3(.5*uv.x,uv.y,p.z-.000012);
+        vec3 stepUV=vec3(.42,.65,0.)*u_shadowCrop.z;
+        light=.25*(texture(u_moving,q+stepUV)+texture(u_moving,q-stepUV)
+                  +texture(u_moving,q+stepUV*vec3(1.,-1.,1.))
+                  +texture(u_moving,q-stepUV*vec3(1.,-1.,1.)));
+    }
+    if (u_shadowCrop.w>0.) {
+        float other=texture(u_moving,vec3(.5+.5*p.x,p.y,p.z-.00005));
+        light=min(light,mix(other,1.,smoothstep(.35,.49,border)));
+    }
+    return light;
+}
 
 vec2 ripple(vec2 uv) {
     return texture(u_detail,uv).rg*2.-1.;
@@ -88,7 +114,9 @@ void main() {
     float f0 = (u_optics.x-1.)/(u_optics.x+1.);
     float fresnel = f0*f0+(1.-f0*f0)*pow(1.-incidence,u_optics.y);
     float reflection = u_optics.z*(.10+.90*fresnel);
-    float sun = (1.-.85*u_sky.y)*(1.-u_sky.z);
+    float visible=waveShadow();
+    float sun = (1.-.85*u_sky.y)*(1.-u_sky.z)*visible;
+    float shade=1.-.49*(1.-visible)*(1.-.88*u_sky.y)*(1.-.94*u_sky.z);
     vec3 haze = mix(u_haze,vec3(.145,.165,.24),u_sky.z);
     vec3 sky = skyColor(ray,haze);
     float light = clamp(dot(n,u_sun),0.,1.);
@@ -96,7 +124,7 @@ void main() {
     float absorption = 1.-exp(-.30*path);
     vec3 shallows = mix(u_translucency,u_fog,.46)*vec3(1.,1.63,1.22);
     vec3 ocean = u_translucency*vec3(.49,.78,.83);
-    vec3 body = mix(shallows,ocean,absorption)*(.64+.58*light);
+    vec3 body = mix(shallows,ocean,absorption)*(.64+.58*light)*shade;
     body *= mix(vec3(1.),vec3(.31,.49,.61),u_sky.y)*(1.-.86*u_sky.z);
     float crest = clamp((surface.y-8.72)*.9,0.,1.);
     body += vec3(.06,.215,.168)*sun*crest*(.32+.68*light);
@@ -115,7 +143,7 @@ void main() {
         float edge=1.-smoothstep(.018,.14+.14*lace,depth);
         float foam=max(.72*edge,wake)*(.21+.77*lace)*(1.-smoothstep(48.,185.,distanceToEye));
         vec3 white=vec3(.83,.94,.96)*(1.-.33*u_sky.y)*(1.-.76*u_sky.z);
-        color=mix(color,white,foam);
+        color=mix(color,white*shade,foam);
         through*=1.-foam;
     }
     result = vec4(mix(color,haze,fog),1.-through);

@@ -3,6 +3,7 @@ package com.genius.drivers.rendering;
 import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
+import com.badlogic.gdx.math.collision.BoundingBox;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -66,5 +67,45 @@ public final class ShadowBatchTest {
         batch.add(car,pose.idt());
         batch.add(wheel,pose.rotate(Vector3.X,45));
         assertFalse(batch.update(camera));
+    }
+
+    @Test public void focusedTileMatchesReceiverCoordinatesAndPreservesDepth() {
+        // Project the same vertices on both sides of the map origin and at a
+        // coastline-sized offset. Only the light-space X and Y may change.
+        Matrix4 broad=new Matrix4(),focused=new Matrix4();
+        for (float x:new float[]{0,-3812.8f,4650}) {
+            broad.setToOrtho(-31,31,-14,14,1,288)
+                    .rotate(Vector3.X,18).rotate(Vector3.Y,37).translate(-x,-10,2148);
+            DriveLighting.focus(focused,broad);
+            for (float z:new float[]{-2.8f,0,2.8f}) {
+                Vector3 point=new Vector3(x+.84f,10.6f,-2148+z);
+                Vector3 wide=point.cpy().prj(broad);
+                Vector3 close=point.cpy().prj(focused);
+                assertEquals(wide.x*DriveLighting.FOCUS_X,close.x,.0003f);
+                assertEquals(wide.y*DriveLighting.FOCUS_Y,close.y,.0003f);
+                assertEquals(wide.z,close.z,0);
+                assertTrue(Math.max(Math.abs(close.x),Math.abs(close.y))<.98f);
+            }
+        }
+    }
+
+    @Test public void contactBoundsFollowTransformedMeshesAndReleaseAbsentTraffic() {
+        BoundingBox box=new BoundingBox();
+        batch.begin(camera,false);
+        batch.add(car,pose.setToTranslation(-4,0,5).rotate(Vector3.Y,90));
+        batch.add(wheel,pose.setToTranslation(6,1,0));
+        assertTrue(batch.update(camera));
+        batch.bounds(box);
+        assertEquals(-7,box.min.x,.00001f);
+        assertEquals(6.2f,box.max.x,.00001f);
+        assertEquals(-.36f,box.min.z,.00001f);
+        assertEquals(6,box.max.z,.00001f);
+        assertTrue(frame(false,wheel));
+        batch.bounds(box);
+        assertEquals(5.8f,box.min.x,.00001f);
+        assertTrue(frame(false));
+        assertTrue(batch.empty());
+        batch.bounds(box);
+        assertFalse(box.isValid());
     }
 }

@@ -2,6 +2,8 @@
 precision highp float;
 in vec2 a_position;
 uniform mat4 u_viewProjection;
+uniform mat4 u_movingVP;
+out vec3 movingShadow;
 uniform vec3 u_center, u_eye, u_intensity;
 uniform vec2 u_extent;
 uniform float u_clock;
@@ -33,5 +35,7 @@ void main() {
     vec3 dx = vec3(1.,0.,0.)+u_intensity*vec3(dot(lateral,x*x),dot(slope,x),dot(lateral,x*z));
     vec3 dz = vec3(0.,0.,1.)+u_intensity*vec3(dot(lateral,x*z),dot(slope,z),dot(lateral,z*z));
     normal = cross(dz,dx)*vec3(1.,1.,-1.);
-    gl_Position = u_viewProjection*vec4(surface.xy,-surface.z,1.);
+    vec4 world=vec4(surface.xy,-surface.z,1.);
+    movingShadow=(u_movingVP*world).xyz*.5+.5;
+    gl_Position = u_viewProjection*world;
 }

@@ -7,8 +7,11 @@ in vec3 panel;
 in vec4 tint;
 uniform sampler2D u_tex, u_floor;
 uniform highp samplerCube u_environment, u_local;
-uniform highp sampler2DShadow u_landscape, u_moving, u_contact;
+uniform highp sampler2DShadow u_landscape, u_moving;
+uniform highp sampler2D u_contact;
+uniform vec4 u_shadowCrop; // XY crop, inverse tile size, occupied traffic tile
 uniform vec2 u_contactScale;
+uniform vec4 u_contactRect;
 uniform vec4 u_poolPlane;
 uniform mat4 u_puddleVP;
 uniform sampler2D u_pavement;
@@ -72,19 +75,42 @@ vec3 filmRGB(vec3 color) {
     return displayRGB(color - excess*excess/(excess+.24));
 }
 
-// Orthographic depth, smooth coverage at both borders, filtered comparison per tap.
-float sunlightAt(highp sampler2DShadow depth, vec3 p, vec2 halfStep) {
-    vec3 edge=abs(p-.5);
-    float border=max(max(edge.x,edge.y),edge.z);
-    if (border>=.5) return 1.;
-    p.z-=.00008;
-    float lit=texture(depth,p+vec3(halfStep,0.))+texture(depth,p-vec3(halfStep,0.));
-    return mix(.5*lit,1.,smoothstep(.35,.49,border));
-}
-
 float shadowBorder(vec3 p) {
     vec3 e=abs(p-.5);
     return max(max(e.x,e.y),e.z);
+}
+
+// The player occupies the left tile, other actors the right. An actor outside
+// the focused frustum can still shadow the car, so take the union of both.
+float vehicleSun(vec3 p) {
+    float border=shadowBorder(p);
+    if (border>=.49) return 1.;
+    float light=1.;
+    float pixel=u_shadowCrop.z;
+    vec2 uv=(p.xy-.5)*u_shadowCrop.xy+.5;
+    if (max(abs(uv.x-.5),abs(uv.y-.5))<.49) {
+        // Estimate light travel from the caster centre in metres. Grow the
+        // penumbra along long sunset shadows, retaining fine wheel detail.
+        float travel=max(0.,p.z*287.-151.);
+        float radius=clamp(.66+.45*travel,.66,3.3);
+        vec2 stepUV=vec2(.5,1.)*(pixel*radius);
+        vec3 a=vec3(stepUV*vec2(.97,.24),0.);
+        vec3 b=vec3(stepUV*vec2(-.69,.72),0.);
+        vec3 c=vec3(stepUV*vec2(.28,.96),0.);
+        vec3 q=vec3(.5*uv.x,uv.y,p.z-.000012);
+        light=.25*texture(u_moving,q)+.125*(texture(u_moving,q-a)+texture(u_moving,q+a)
+                 +texture(u_moving,q-b)+texture(u_moving,q+b)
+                 +texture(u_moving,q-c)+texture(u_moving,q+c));
+    }
+    if (u_shadowCrop.w>0.) {
+        vec3 q=vec3(.5+.5*p.x,p.y,p.z-.00005);
+        vec3 a=vec3(.24,.28,0.)*pixel;
+        vec3 b=vec3(-.14,.48,0.)*pixel;
+        float traffic=.25*(texture(u_moving,q-a)+texture(u_moving,q+a)
+                          +texture(u_moving,q-b)+texture(u_moving,q+b));
+        light=min(light,mix(traffic,1.,smoothstep(.35,.49,border)));
+    }
+    return light;
 }
 
 // Each half of the atlas is a complete sun view with a distinct texel footprint.
@@ -114,8 +140,7 @@ float staticSun(vec3 local,vec3 distant) {
 
 float daylight() {
     float scenery=staticSun(fixedShadow,farShadow);
-    float vehicles=sunlightAt(u_moving,movingShadow,vec2(.39/768.,-.38/512.));
-    return min(scenery,vehicles);
+    return min(scenery,vehicleSun(movingShadow));
 }
 
 // Estimate relief in metres from packed slope, roughness and marking coverage.
@@ -480,26 +505,35 @@ vec3 headlamps(vec3 n,vec3 albedo) {
     return (albedo+.008)*vec3(4.75,4.38,3.68)*(u_headlights*energy);
 }
 
-// The bottom-facing depth map records the nearest underside, viewed from below.
-// Two small taps catch tire contact, four wider taps soften the underbody edge.
-float contactShade(vec3 offset) {
+// The upward-facing depth texture stores the lowest surface over each point.
+// Measure clearance against the receiver's tangent plane so banked roads and
+// sloping sand don't leave one side of the car apparently floating.
+float underside(vec3 p,vec2 slope,vec2 delta,float reach) {
+    float z=textureLod(u_contact,p.xy+delta*u_contactScale.x,0.).r;
+    if (z>=1.) return 0.;
+    float gap=(z-p.z)/u_contactScale.y-dot(slope,delta);
+    float height=max(0.,gap)/reach;
+    return smoothstep(-.18,-.04,gap)*(1.-smoothstep(.65,1.15,gap))/(1.+height*height);
+}
+
+float contactShade(vec3 offset,vec3 receiver) {
+    if (any(lessThan(offset.xz,u_contactRect.xy)) || any(greaterThan(offset.xz,u_contactRect.zw))) return 1.;
     vec3 p = .5+offset.xzy*u_contactScale.xxy;
     vec3 edge = abs(p-.5);
     float extent = max(max(edge.x,edge.y),edge.z);
     if (extent>.49) return 1.;
-    float below = texture(u_contact,p-vec3(0.,0.,.16*u_contactScale.y));
-    vec2 tight = vec2(.057,.032)*u_contactScale.x;
-    vec3 tire = p+vec3(0.,0.,.112*u_contactScale.y);
-    float nearLit = texture(u_contact,tire+vec3(tight,0.))
-                  + texture(u_contact,tire-vec3(tight,0.));
-    vec2 wide = vec2(.115,.065)*u_contactScale.x;
-    vec3 body = p+vec3(0.,0.,.49*u_contactScale.y);
-    float bodyLit = texture(u_contact,body+vec3(wide,0.))
-                  + texture(u_contact,body-vec3(wide,0.))
-                  + texture(u_contact,body+vec3(-wide.y,wide.x,0.))
-                  + texture(u_contact,body+vec3(wide.y,-wide.x,0.));
-    float occlusion = max(0.,below-.18*nearLit-.16*bodyLit);
-    return 1.-.86*occlusion*(1.-smoothstep(.37,.49,extent));
+    vec2 slope=-receiver.xz/max(.25,receiver.y);
+    vec2 a=vec2(.042,.017),b=vec2(-a.y,a.x);
+    float tire=underside(p,slope,a,.105)+underside(p,slope,-a,.105)
+              +underside(p,slope,b,.105)+underside(p,slope,-b,.105);
+    vec2 c=vec2(.118,.064),d=vec2(-c.y,c.x);
+    vec2 e=vec2(.241,-.078),f=vec2(-e.y,e.x);
+    float body=underside(p,slope,c,.38)+underside(p,slope,-c,.38)
+              +underside(p,slope,d,.38)+underside(p,slope,-d,.38)
+              +underside(p,slope,e,.38)+underside(p,slope,-e,.38)
+              +underside(p,slope,f,.38)+underside(p,slope,-f,.38);
+    float occlusion=.103*tire+.067*body;
+    return 1.-occlusion*(1.-smoothstep(.37,.48,extent));
 }
 
 // Soft, rounded footprint on receivers near the player. No extra shadow pass.
@@ -966,11 +1000,11 @@ void main() {
     if ((u_mode & 16) != 0) {
         vec3 offset = u_body - ray;
         if (u_enhanced) {
-            if (!u_garage && n.y>.25) lit*=contactShade(offset);
-            if (dot(offset,offset)<36. && n.y>.25) {
+            if (!u_garage && normal.y>.25) lit*=contactShade(offset,normal);
+            if (u_garage && dot(offset,offset)<36. && n.y>.25) {
                 float proximity = 1.-smoothstep(1.,1.8,abs(offset.y));
                 float contact = 1.-smoothstep(-.17,.49,footprint(offset.xz));
-                lit *= 1.-proximity*(u_garage ? .58 : .26)*contact;
+                lit *= 1.-proximity*.58*contact;
             }
         } else {
             float along = dot(offset.xz,u_front.xz);

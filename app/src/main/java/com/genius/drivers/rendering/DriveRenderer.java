@@ -272,7 +272,7 @@ public final class DriveRenderer implements Disposable {
 
     private void drawProps(Camera camera,Geometry model,float[] poses) {
         ShaderProgram pass=camera==null?lighting.casterShader():shader;
-        ShadowBatch depth=camera==null?lighting.shadowBatch():null;
+        ShadowBatch depth=camera==null?lighting.shadowBatch(false):null;
         for (int i=0;i<poses.length;i+=VehiclePhysics.Props.STRIDE) {
             Coordinates.vector(position,poses[i],poses[i+1],poses[i+2]);
             float scale=poses[i+7];
@@ -619,7 +619,7 @@ public final class DriveRenderer implements Disposable {
             if (items!=null) items.draw(camera,enhanced?1-.67f*weather.night:1);
         }
         if (lighting!=null && world!=null && circuit==null && testStraight==null)
-            lighting.ocean.draw(camera,sky,rear?1f:HORIZON_GAIN);
+            lighting.ocean.draw(camera,sky,rear?1f:HORIZON_GAIN,lighting);
         if (showroom==null) sky.draw(camera,garage ? light : null,city,enhanced);
         shader.bind();
         if (resolve) shader.setUniformi("u_resolve",2);
@@ -710,7 +710,7 @@ public final class DriveRenderer implements Disposable {
         carPose.set(position,rotation);
         boolean player=car==this.car;
         ShaderProgram pass=auxiliary?lighting.casterShader():shader;
-        ShadowBatch depth=auxiliary?lighting.shadowBatch():null;
+        ShadowBatch depth=auxiliary?lighting.shadowBatch(player):null;
         if (player) {
             // The road can reflect the player. Only the two depth passes skip textures.
             showcase.drawDriver(pass,carPose,depth);
