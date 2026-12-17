@@ -4,6 +4,7 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Preferences;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.FrameRate;
+import com.genius.drivers.rendering.RoadSettings;
 import com.genius.drivers.world.DriveView;
 
 /** The same options are available in the hangar and while driving is paused. */
@@ -21,6 +22,7 @@ public final class OptionsMenu implements Disposable {
     private final DriveView view;
     private final DriveHud hud;
     private final Preferences save;
+    private final RoadOptions roadPage;
 
     public OptionsMenu(FrameRate rate,DriveView view,DriveHud hud,Preferences save) {
         this(rate,view,hud,save,false);
@@ -28,10 +30,16 @@ public final class OptionsMenu implements Disposable {
 
     /** An unsaved weather preview can start Enhanced. Subsequent selections still apply. */
     public OptionsMenu(FrameRate rate,DriveView view,DriveHud hud,Preferences save,boolean previewWeather) {
+        this(rate,view,hud,save,previewWeather,new RoadSettings());
+    }
+
+    public OptionsMenu(FrameRate rate,DriveView view,DriveHud hud,Preferences save,boolean previewWeather,
+                       RoadSettings roads) {
         this.rate=rate;
         this.view=view;
         this.hud=hud;
         this.save=save;
+        roadPage=new RoadOptions(roads,save);
         minimap=save==null || save.getBoolean("minimap",true);
         enhanced=save==null ? previewWeather : save.getBoolean("enhanced",false);
         mirror=save==null || save.getBoolean("mirror",true);
@@ -60,7 +68,31 @@ public final class OptionsMenu implements Disposable {
 
     public boolean closeRequested() {
         if (!Gdx.input.justTouched()) return false;
-        return select(hit(Gdx.input.getX(),Gdx.input.getY(),Gdx.graphics.getWidth(),Gdx.graphics.getHeight()));
+        return touch(Gdx.input.getX(),Gdx.input.getY(),Gdx.graphics.getWidth(),Gdx.graphics.getHeight());
+    }
+
+    public boolean backToOptions() {
+        if (!roadPage.open) return false;
+        roadPage.open=false;
+        return true;
+    }
+
+    boolean touch(float px,float py,float w,float h) {
+        float s=scale(w,h), x=(px-w/2)/s, y=(py-h/2)/s;
+        int cell=hit(px,py,w,h);
+        if (roadPage.open) {
+            if (cell==CLOSE) {
+                roadPage.open=false;
+                return y<0; // The cross closes all settings, Back returns to the first page.
+            }
+            roadPage.touch(x,y);
+            return false;
+        }
+        if (enhanced && x>=-300 && x< -150 && Math.abs(y-CROSS)<34) {
+            roadPage.open=true;
+            return false;
+        }
+        return select(cell);
     }
 
     boolean select(int cell) {
@@ -127,10 +159,24 @@ public final class OptionsMenu implements Disposable {
         float x=w/(2*s),y=h/(2*s);
         ui.begin(2*x,2*y);
         ui.shade(0,0,2*x,2*y,.54f);
-        ui.panel(x-334,y-HALF_PANEL,668,2*HALF_PANEL,.93f);
-        ui.text("heading","OPTIONS",x,y+CROSS+4,38,true,1);
+        boolean roads=roadPage.open;
+        int half=roads?358:334;
+        ui.panel(x-half,y-HALF_PANEL,2*half,2*HALF_PANEL,.93f);
+        ui.text("heading",roads?"ROAD SETTINGS":"OPTIONS",x,y+CROSS+4,38,true,1);
         ui.image("close",x+263,y+CROSS-21,42,42,1,.85f);
-        ui.strip(x-299,y+TOP-19,598,2,.14f,.82f,1,.95f,true);
+        ui.strip(x-half+35,y+TOP-19,2*half-70,2,.14f,.82f,1,.95f,true);
+        if (roads) roadPage.draw(ui,x,y);
+        else drawGeneral(x,y);
+        ui.panel(x-142,y+DONE,284,76,.88f,.25f,.51f,1);
+        ui.text("heading",roads?"BACK":inDrive?"RESUME":"DONE",x,y+DONE+38,29,true,1);
+        ui.end();
+    }
+
+    private void drawGeneral(float x,float y) {
+        if (enhanced) {
+            ui.fill(x-296,y+CROSS-23,140,48,.04f,.34f,.45f,.95f);
+            ui.text("title","ROADS",x-226,y+CROSS+1,22,true,1);
+        }
         for(int i=0;i<NAMES.length;i++) {
             float top=y+TOP+i*STEP;
             ui.text("title",NAMES[i],x-292,top+HEIGHT/2,24,false,.95f);
@@ -156,9 +202,6 @@ public final class OptionsMenu implements Disposable {
                         current?1:enabled?.78f:.34f);
             }
         }
-        ui.panel(x-142,y+DONE,284,76,.88f,.25f,.51f,1);
-        ui.text("heading",inDrive?"RESUME":"DONE",x,y+DONE+38,29,true,1);
-        ui.end();
     }
 
     @Override public void dispose() { if (ui!=null) ui.dispose(); }

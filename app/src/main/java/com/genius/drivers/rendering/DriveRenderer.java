@@ -131,6 +131,7 @@ public final class DriveRenderer implements Disposable {
     private final WeatherCycle weather = new WeatherCycle();
     private final Sky sky = new Sky(weather);
     public boolean enhanced;
+    public final RoadSettings roads=new RoadSettings();
     private DriveLighting lighting;
     private final TerrainDetail groundDetail=new TerrainDetail();
     private final IrradianceField irradiance=new IrradianceField();
@@ -174,7 +175,7 @@ public final class DriveRenderer implements Disposable {
     public SpeedCameras.Camera flash;
 
     public float roadWetness() {
-        return enhanced ? weather.wet : 0;
+        return roads.gripWetness(enhanced,weather.wet);
     }
 
     private void prepareLighting() {
@@ -429,6 +430,7 @@ public final class DriveRenderer implements Disposable {
         }
         if (enhanced && !garage) {
             prepareLighting();
+            lighting.roadSettings(roads.enabled,roads.detail,roads.wear,roads.visibleWetness,roads.reflections);
             if (detail) {
                 if (!cockpit.active) lighting.ocean.keepAboveWater(camera,s);
                 lighting.ocean.updateWash(s.x,s.y,s.z);
@@ -644,6 +646,7 @@ public final class DriveRenderer implements Disposable {
                     texture=next;
                     part.mesh.render(shader,GL20.GL_TRIANGLES,draw.first,draw.count);
                 }
+                if (lighting!=null) lighting.endPavement();
             }
             if (extended) {
                 gl.glEnable(GL20.GL_CULL_FACE);

@@ -148,7 +148,7 @@ final class DriveGame extends ApplicationAdapter {
         hud.setProgress(progress);
         view.tilt=view.hasTilt() && run==null && save.getBoolean("tilt",false);
         hud.metric=run==null && save.getBoolean("metric",false);
-        options=new OptionsMenu(refresh,view,hud,run==null?save:null,Float.isFinite(weatherStart));
+        options=new OptionsMenu(refresh,view,hud,run==null?save:null,Float.isFinite(weatherStart),renderer.roads);
         paint = new PaintShop(save,progress);
         if (run==null) {
             music=new MenuMusic(save);
@@ -619,6 +619,7 @@ final class DriveGame extends ApplicationAdapter {
                 options.freeCamera());
         view.sample();
         boolean back=(run==null || "choice".equals(run) || "zone".equals(run)) && Gdx.input.isKeyJustPressed(Input.Keys.BACK);
+        if (back && options.backToOptions()) back=false;
         if (showChoice(back)) return;
         if (atHome) {
             if (homeOptions) {

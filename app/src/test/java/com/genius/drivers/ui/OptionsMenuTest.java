@@ -1,6 +1,7 @@
 package com.genius.drivers.ui;
 
 import com.badlogic.gdx.Preferences;
+import com.genius.drivers.rendering.RoadSettings;
 import org.junit.Test;
 
 import java.lang.reflect.Proxy;
@@ -34,6 +35,7 @@ public final class OptionsMenuTest {
                 new Class<?>[]{Preferences.class},(proxy,method,args)->{
                     switch (method.getName()) {
                         case "getBoolean": return stored.getOrDefault(args[0],(Boolean)args[1]);
+                        case "getInteger": return args[1];
                         case "putBoolean": pending.put((String)args[0],(Boolean)args[1]); return proxy;
                         case "flush": stored.putAll(pending); pending.clear(); return null;
                         default: throw new AssertionError(method);
@@ -114,5 +116,79 @@ public final class OptionsMenuTest {
         assertEquals(MenuLayout.OPTIONS,MenuLayout.hit(1790,52,1350,0,0));
         assertEquals(MenuLayout.DAILY,MenuLayout.hit(1790,187,1350,0,0));
         assertEquals(MenuLayout.NONE,MenuLayout.hit(1790,52,1350,0,3));
+    }
+
+    @Test public void roadOptionsRequireEnhancedAndReturnToTheFirstPageOnBack() {
+        for (int[] viewport:new int[][]{{1280,720},{2424,1080},{1024,768}}) {
+            float w=viewport[0],h=viewport[1],s=Math.min(w/1280,h/720);
+            RoadSettings roads=new RoadSettings();
+            OptionsMenu menu=new OptionsMenu(null,null,null,null,false,roads);
+            assertFalse(menu.touch(w/2-226*s,h/2-296*s,w,h));
+            assertFalse(menu.backToOptions());
+            menu.select(9);
+            assertFalse(menu.touch(w/2-226*s,h/2-296*s,w,h));
+            assertFalse(menu.touch(w/2+38*s,h/2-208*s,w,h));
+            assertFalse(roads.enabled);
+            assertFalse(menu.touch(w/2,h/2+285*s,w,h));
+            assertFalse(menu.backToOptions());
+            assertTrue(menu.touch(w/2,h/2+285*s,w,h));
+            menu.touch(w/2-226*s,h/2-296*s,w,h);
+            assertTrue(menu.touch(w/2+284*s,h/2-296*s,w,h));
+            assertFalse(menu.backToOptions());
+            menu.touch(w/2-226*s,h/2-296*s,w,h);
+            assertTrue(menu.backToOptions());
+        }
+    }
+
+    @Test public void roadStyleAndWeatherChoicesAreIndependentAndPersist() {
+        Map<String,Object> stored=new HashMap<>(),pending=new HashMap<>();
+        Preferences prefs=(Preferences)Proxy.newProxyInstance(Preferences.class.getClassLoader(),
+                new Class<?>[]{Preferences.class},(proxy,method,args)->{
+                    switch (method.getName()) {
+                        case "getInteger":
+                        case "getBoolean": return stored.getOrDefault(args[0],args[1]);
+                        case "putInteger":
+                        case "putBoolean": pending.put((String)args[0],args[1]); return proxy;
+                        case "flush": stored.putAll(pending); pending.clear(); return null;
+                        default: throw new AssertionError(method);
+                    }
+                });
+        RoadSettings roads=new RoadSettings();
+        RoadOptions page=new RoadOptions(roads,prefs);
+        assertTrue(roads.enabled && roads.detail && roads.wear && roads.visibleWetness && roads.wetGrip);
+        assertEquals(RoadSettings.FULL,roads.reflections);
+        page.touch(141,-208); // Gap between Standard and Realistic
+        page.touch(24,-174);  // Space between rows
+        assertTrue(stored.isEmpty());
+        page.touch(24,-208);
+        page.touch(24,-140);
+        page.touch(24,-72);
+        page.touch(24,-4);
+        page.touch(24,64);
+        assertTrue(roads.detail && roads.wear && roads.visibleWetness);
+        assertEquals(RoadSettings.FULL,roads.reflections);
+        page.touch(24,132);
+        assertFalse(roads.wetGrip);
+        page.touch(230,-208);
+        page.touch(24,-140);
+        page.touch(24,-72);
+        page.touch(24,64);
+        assertEquals(RoadSettings.SKY,roads.reflections);
+        page.touch(142,64);
+        page.touch(24,-4);
+        page.touch(270,64); // Hidden reflections should retain the previous selection.
+        RoadSettings restored=new RoadSettings();
+        RoadOptions reloaded=new RoadOptions(restored,prefs);
+        assertTrue(restored.enabled);
+        assertFalse(restored.detail);
+        assertFalse(restored.wear);
+        assertFalse(restored.visibleWetness);
+        assertFalse(restored.wetGrip);
+        assertEquals(RoadSettings.LOCAL,restored.reflections);
+        reloaded.touch(230,-4);
+        reloaded.touch(270,64);
+        assertTrue(restored.visibleWetness);
+        assertEquals(RoadSettings.FULL,restored.reflections);
+        assertFalse(restored.wetGrip);
     }
 }

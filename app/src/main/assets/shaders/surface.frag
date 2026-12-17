@@ -17,7 +17,9 @@ uniform vec4 u_poolPlane;
 uniform mat4 u_puddleVP;
 uniform sampler2D u_pavement;
 uniform vec2 u_roadParams;
-uniform float u_looseRoad;
+uniform vec4 u_roadProfile; // aggregate, repairs, wheel bands, atlas category
+uniform vec4 u_asphalt; // 0 previous / 1 light / 2 detailed, wear, visible wetness, reflections
+uniform vec2 u_wind;
 uniform vec4 u_trail; // centre in simulation XZ, seconds modulo 64, 0 off / 1 detail / 2 live
 uniform int u_groundSet;
 uniform float u_capture;
@@ -200,7 +202,7 @@ void roadside(vec2 p,vec2 dx,vec2 dy,float d2,inout vec3 c,inout vec3 n,inout ve
     vec4 grit=textureGrad(u_weights,p*.215+bend*.145,dx*.167,dy*.167);
     float edge=shoulder(textureLod(u_ground0,shoulderUV(p),0.).a,mix(grit.b,bend.x,.43));
     float weight=fade*(1.-detail.a)*smoothstep(.57,.85,n.y);
-    float loose=max(u_looseRoad,edge)*weight;
+    float loose=max(float(u_roadProfile.w<0.),edge)*weight;
     // Work in the road albedo's display encoding. Keep the lane paint intact.
     c=mix(c,vec3(.39,.333,.267),.67*edge*weight);
     c*=1.+(grit.b-.5)*(.18*weight+1.39*loose);
@@ -208,12 +210,12 @@ void roadside(vec2 p,vec2 dx,vec2 dy,float d2,inout vec3 c,inout vec3 n,inout ve
     c=mix(c,dryLeaf*(.64+.72*grit.b),grit.a*loose);
     detail.b=mix(detail.b,.91,.59*loose);
     n=normalize(n+vec3(grit.r-.502,0.,grit.g-.502)*(.17*weight+.94*loose));
-    if (u_looseRoad>0.) tireRelief(p,true,fade,c,n);
+    if (u_roadProfile.w<0.) tireRelief(p,true,fade,c,n);
 }
 
 // Use the mesh derivatives to convert a metric offset to UV on banked roads,
 // including mirrored islands. Keep both textures on the original mip footprint.
-vec3 roadSurface(vec3 n,out vec4 detail,out vec4 sampleColor) {
+vec3 roadSurface(vec3 n,bool asphalt,out vec4 detail,out vec4 sampleColor,out float bands) {
     vec3 x=-dFdx(ray), y=-dFdy(ray);
     vec2 a=dFdx(tex), b=dFdy(tex);
     float det=a.x*b.y-a.y*b.x;
@@ -221,7 +223,9 @@ vec3 roadSurface(vec3 n,out vec4 detail,out vec4 sampleColor) {
     detail=textureGrad(u_pavement,uv,a,b);
     float d2=dot(ray,ray);
     float height=dot(n,ray);
-    if (u_enhanced && d2<484. && height>.05 && abs(det)>=1e-12) {
+    // Keep the print and repairs registered on detailed asphalt. The old
+    // relief pass is retained for the loose surfaces and the original path.
+    if (!asphalt && u_enhanced && d2<484. && height>.05 && abs(det)>=1e-12) {
         vec3 across=cross(y,n), along=cross(n,x);
         float area=dot(x,across);
         if (abs(area)>1e-12) {
@@ -233,10 +237,17 @@ vec3 roadSurface(vec3 n,out vec4 detail,out vec4 sampleColor) {
         }
     }
     sampleColor=textureGrad(u_tex,uv,a,b);
-    if (u_trail.w>.5 && d2<1225.)
+    if (u_trail.w>.5 && d2<1225. && (!asphalt || u_asphalt.y>.5))
         roadside(u_eye.xz-ray.xz,x.xz,y.xz,d2,sampleColor.rgb,n,detail);
+    bands=0.;
     if (abs(det)<1e-12) return n;
     vec3 t=x*b.y-y*a.y, v=y*a.x-x*b.x;
+    if (asphalt && u_roadProfile.z>0.) {
+        // Reject repurposed highway UVs spanning a whole junction or race
+        // course. The two-lane ribbons repeat across roughly 10 to 16 m.
+        float width=length(t)/abs(det);
+        bands=u_roadProfile.z*smoothstep(6.,9.,width)*(1.-smoothstep(16.,20.,width));
+    }
     vec2 xy=detail.rg*2.-1.;
     // Padding outside a normal atlas island can encode impossible unit normals.
     if (dot(xy,xy)>1.15) return n;
@@ -446,22 +457,138 @@ vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
     return color;
 }
 
-// Two scales of stationary runoff define the puddles. A shallow film darkens
-// the surrounding asphalt but only standing water gives a clear reflection.
-vec3 wetRoad(vec3 base, vec3 n, vec3 v, float grazing, out float reflectivity) {
-    vec3 world = u_eye-ray;
-    float field = texture(u_waterBreakup,world.xz*.043).r;
-    float fine = texture(u_waterBreakup,world.zx*.151+vec2(.37,.21)).r;
-    float wet = u_weather.w*smoothstep(.51,.88,normal.y);
-    float level = .829-.077*wet;
-    float pooling = smoothstep(level-.013,level+.014,mix(field,fine,.22));
-    vec3 smoothNormal = normalize(mix(n,normal,.91*pooling));
-    vec3 r = reflect(-v,smoothNormal);
+// Project the close-view texture onto the actual height of each slab. Its
+// two gradients in world space are (1,.18,0) and (0,-.23,1). Adjacent road
+// batches share this frame, including where the source UVs restart.
+vec2 pavingPoint(vec3 p) { return p.xz+vec2(.18,-.23)*p.y; }
+
+// A small capillary wave expands at each impact. Only solve this inside
+// near, rain-exposed pools. The outer ring dies before reaching a cell edge.
+vec2 ripple(vec2 p,float footprint) {
+    vec2 at=p*2.17;
+    vec4 seed=dropSeed(vec3(floor(at),3.));
+    float t=fract(u_wind.x*95.492966+seed.z);
+    vec2 delta=fract(at)-(.22+.56*seed.xy);
+    float r=length(delta);
+    float q=(r-.178*t)/(.017+footprint);
+    return delta*q*max(0.,1.-q*q)*(1.-t)*(.5+seed.w);
+}
+
+// Return perceptual roughness, water film and standing water separately.
+// All albedo operations below act on decoded linear light.
+vec3 asphaltMaterial(inout vec3 c,inout vec3 n,vec4 detail,float bands) {
+    float d2=dot(ray,ray);
+    vec3 up=normalize(normal);
+    vec2 p=pavingPoint(u_eye-ray);
+    vec3 horizontal=-dFdx(ray), vertical=-dFdy(ray);
+    vec2 dx=pavingPoint(horizontal), dy=pavingPoint(vertical);
+    const mat2 turn=mat2(.8,.6,-.6,.8);
+    // Rotate the broad field relative to the grain. Its low-frequency age
+    // component controls which of the smaller repairs survive in each area.
+    const mat2 district=turn*(1./137.);
+    vec2 age=textureGrad(u_ground3,district*p,district*dx,district*dy).rg;
+    vec4 field=textureGrad(u_ground3,p/29.7,dx/29.7,dy/29.7);
+    float road=smoothstep(.74,.94,up.y);
+    // The urban atlas shares its upper and right panels with non-road art.
+    if (u_roadProfile.w>1.5)
+        road*=float(tex.x<.50 && tex.y>.37);
+    float paint=detail.a;
+    float binder=road*(1.-paint);
+    float margin=abs(fract(tex.x)-.5);
+    float near=1.-smoothstep(625.,5184.,d2);
+    float grain=0., pores=0.;
+    vec2 tilt=vec2(0.);
+    if (u_asphalt.x>1.5 && near>0.) {
+        // RG slope, B porosity and A relative stone brightness. Both repeats
+        // keep their own gradients. Rotate the fine slopes back before mixing.
+        vec4 stone=textureGrad(u_ground2,p/1.63,dx/1.63,dy/1.63);
+        tilt=stone.rg-.502;
+        grain=stone.a-.493;
+        pores=stone.b-.504;
+        if (d2<100.) {
+            const mat2 micro=turn*(1./.267);
+            vec4 grit=textureGrad(u_ground2,micro*p,micro*dx,micro*dy);
+            float fade=1.-smoothstep(6.,100.,d2);
+            tilt+=((grit.rg-.502)*turn)*(.52*fade);
+            grain+=(grit.a-.493)*(.89*fade);
+        }
+        if (bands>0. && d2<484.) {
+            // Subdue the oversized flecks in wide source ribbons using the
+            // same albedo at a coarser mip. Guard the stripes against bleed.
+            float guard=smoothstep(.006,.026,margin)*(1.-smoothstep(.36,.406,margin));
+            vec3 substrate=linearRGB(textureLod(u_tex,tex,3.7).rgb*tint.rgb);
+            float soft=(1.-smoothstep(81.,484.,d2))*guard*bands*binder;
+            c=mix(c,substrate,.54*soft);
+        }
+    }
+    float strength=near*u_roadProfile.x;
+    float broad=age.g-.5, local=field.g-.5;
+    float weathered=0., seal=0., rubber=0., stain=0.;
+    if (u_asphalt.y>.5) {
+        float path=abs(abs(margin-.215)-.097+.036*local);
+        float tires=bands*(1.-smoothstep(.011,.062,path));
+        rubber=tires*(.46+.42*age.r+.25*local)*binder;
+        float ageMask=smoothstep(.27,.63,age.g+.23*(age.r-.5));
+        weathered=u_roadProfile.y*ageMask*binder;
+        // Lower amplitudes reject colour compression at the patch boundary.
+        float repair=smoothstep(.13,.7,field.b);
+        seal=weathered*max(.72*repair,field.a);
+        if (u_roadProfile.w>=1.)
+            stain=smoothstep(.76,.89,field.r-.42*local)*weathered;
+        // A few chips in the existing paint, with no change to coverage.
+        c*=1.-paint*strength*(.026+.37*smoothstep(.19,.48,-grain));
+        c*=1.-.32*rubber-.58*seal-.18*stain;
+    }
+    float flecks=(grain*1.38-.28*pores)*strength*(1.-.56*seal);
+    c*=1.+binder*clamp(flecks+.66*broad+.58*local+.21*(field.r-.5),-.79,1.16);
+    c*=1.+binder*vec3(.057,.012,-.085)*(broad+local);
+
+    float gloss=clamp((1.-detail.b)*u_roadParams.x,0.,1.);
+    float rough=clamp(.94-.59*gloss+.28*pores*strength+.065*local,.66,.95);
+    rough=mix(rough,.58-.11*gloss,paint);
+    rough-=.084*rubber+.092*seal+.075*stain;
+    float film=u_weather.w*u_asphalt.z*road;
+    float pool=0.;
+    if (film>0.) {
+        // Sheltered pavement receives very little rain. A thin film can
+        // remain on grades, but drainage precludes deep pools above 8%.
+        float sky=smoothstep(.17,.55,indirectLight.a);
+        // Some sloping concrete sections have vertical shading normals.
+        // Also check the actual triangle plane, independent of its winding.
+        vec3 face=cross(horizontal,vertical);
+        float grade2=dot(face.xz,face.xz)/max(dot(face,face),1e-24);
+        float drainage=1.-smoothstep(.0004,.0064,max(dot(up.xz,up.xz),grade2));
+        const mat2 runoff=mat2(.928,-.371,.371,.928)*(1./8.17);
+        float dips=textureGrad(u_ground3,runoff*p,runoff*dx,runoff*dy).r;
+        float basin=.59*field.r+.12*age.r+.29*dips+.085*rubber-.06*seal;
+        film*=mix(.12,1.,sky);
+        pool=sky*drainage*smoothstep(.43,.94,film)
+            *smoothstep(.622-.066*film,.710-.066*film,basin);
+        c*=1.-film*(.39-.26*paint+.05*local)-.12*pool;
+        rough=mix(rough,.112+.303*rough+.12*local,film);
+        rough=mix(rough,.16,pool);
+    }
+
+    // Project slopes onto the local tangent plane. This preserves the road
+    // crown and rotation on curves independent of UV handedness.
+    vec3 slope=vec3(tilt.x,dot(tilt,vec2(.18,-.23)),tilt.y);
+    slope-=up*dot(up,slope);
+    vec3 bumps=(n-up)*mix(.47,.26,paint)+slope*(.53*strength*binder);
+    n=up+bumps*((1.-.51*film)*(1.-.92*pool));
+    if (u_weather.z>0. && pool>.02 && d2<225. && u_asphalt.x>1.5) {
+        float footprint=max(length(dx),length(dy));
+        n.xz+=ripple(p,footprint)*(pool*u_weather.z*(1.-smoothstep(.012,.067,footprint)));
+    }
+    n=normalize(n);
+    return vec3(rough,film,pool);
+}
+
+vec3 roadReflection(vec3 n,vec3 r,float pooling,float lod,bool asphalt) {
     vec3 tint = mix(u_haze,u_zenith,clamp(r.y,0.,1.));
-    vec3 reflection = tint*tint;
-    if (u_roadCapture>0.) {
-        vec3 sampleRGB = textureLod(u_local,r,4.2-2.65*pooling).rgb;
-        reflection = mix(reflection,sampleRGB*sampleRGB,u_roadCapture);
+    vec3 reflection = asphalt ? linearRGB(tint) : tint*tint;
+    if (u_roadCapture>0. && u_asphalt.w>.5) {
+        vec3 sampleRGB = textureLod(u_local,r,lod).rgb;
+        reflection = mix(reflection,asphalt ? linearRGB(sampleRGB) : sampleRGB*sampleRGB,u_roadCapture);
     }
     if (pooling>0. && u_poolPlane.w>0.) {
         // Reproject from the camera that captured this frame, including on
@@ -470,7 +597,7 @@ vec3 wetRoad(vec3 base, vec3 n, vec3 v, float grazing, out float reflectivity) {
         float valid = (1.-smoothstep(.08,.42,abs(height)))
                       *smoothstep(.96,.997,dot(normal,u_poolPlane.xyz))
                       *(1.-smoothstep(34.,78.,length(ray)));
-        vec4 clip = u_puddleVP*vec4(world,1.);
+        vec4 clip = u_puddleVP*vec4(u_eye-ray,1.);
         vec2 uv = .5+.5*clip.xy/max(clip.w,.01);
         vec2 edge = min(uv,1.-uv);
         valid *= smoothstep(0.,.017,min(edge.x,edge.y))*step(.1,clip.w);
@@ -478,10 +605,23 @@ vec3 wetRoad(vec3 base, vec3 n, vec3 v, float grazing, out float reflectivity) {
         // reflected silhouettes, especially in the rain.
         uv += (n.xz-normal.xz)*(.006+.012*u_weather.z);
         vec3 captured = textureLod(u_probe,uv,0.).rgb;
-        reflection = mix(reflection,captured*captured,valid*pooling);
+        reflection = mix(reflection,asphalt ? linearRGB(captured) : captured*captured,valid*pooling);
     }
+    return reflection;
+}
+
+// Original Enhanced reflection path, also used for loose terrain.
+vec3 wetRoad(vec3 base, vec3 n, vec3 v, float grazing, out float reflectivity) {
+    vec3 world = u_eye-ray;
+    float field = texture(u_waterBreakup,world.xz*.043).r;
+    float fine = texture(u_waterBreakup,world.zx*.151+vec2(.37,.21)).r;
+    float wet = u_weather.w*smoothstep(.51,.88,normal.y);
+    float level = .829-.077*wet;
+    float pooling = smoothstep(level-.013,level+.014,mix(field,fine,.22));
+    vec3 smoothNormal = normalize(mix(n,normal,.91*pooling));
+    vec3 reflection = roadReflection(n,reflect(-v,smoothNormal),pooling,4.2-2.65*pooling,false);
     float fresnel = .16+.66*grazing*grazing;
-    reflectivity = wet*(.14+.86*pooling)*(.36+.64*grazing);
+    reflectivity = u_asphalt.w>1.5 ? wet*(.14+.86*pooling)*(.36+.64*grazing) : 0.;
     return mix(base*(1.-.47*wet),reflection,fresnel*wet*(.17+.83*pooling));
 }
 
@@ -930,10 +1070,11 @@ void main() {
     }
     bool ground = (u_mode & 32)!=0;
     bool pavement = (u_mode & 2048)!=0;
+    bool asphalt = pavement && u_asphalt.x>.5 && u_roadProfile.w>=0.;
     vec4 sampleColor, detail;
-    float sand=0.;
+    float sand=0., bands=0.;
     vec3 n=normalize(normal);
-    if (pavement) n=roadSurface(n,detail,sampleColor);
+    if (pavement) n=roadSurface(n,asphalt,detail,sampleColor,bands);
     else if (ground) sampleColor=vec4(terrain((u_eye.xz-u_origin)-ray.xz,sand,n),1.);
     else sampleColor=texture(u_tex,tex);
     vec4 albedo = ground ? sampleColor : sampleColor * tint;
@@ -961,6 +1102,8 @@ void main() {
     }
     vec3 v = normalize(ray);
     vec3 diffuse = ground ? albedo.rgb : linearRGB(albedo.rgb);
+    vec3 pavementState=vec3(0.);
+    if (asphalt) pavementState=asphaltMaterial(diffuse,n,detail,bands);
     if ((u_mode & 262144)!=0 && u_trail.w>.5) {
         float rock=1.-smoothstep(8100.,40000.,dot(ray,ray));
         vec3 x=-dFdx(ray),y=-dFdy(ray);
@@ -1057,6 +1200,27 @@ void main() {
             color=mix(color,sky*sky,film*fresnel*(1.-.42*u_weather.y));
             color+=film*sunlightColor()*visibility*(.12*glint+.029*highlight(n,v,u_sunDirection,.24));
             reflectivity=film*(.31+.43*edge);
+        } else if (asphalt) {
+            float rough=pavementState.x, moisture=pavementState.y, pool=pavementState.z;
+            // Dielectric substrate under a water film. Broaden the specular
+            // lobe and limit its grazing response as the surface gets rougher.
+            float f0=mix(.038,.020,moisture);
+            float grazing=1.-clamp(dot(n,v),0.,1.);
+            float edge=grazing*grazing;
+            float schlick=edge*edge*grazing;
+            // A partially wetted rough surface broadens the grazing lobe.
+            float fresnel=mix(f0,1.-rough,mix(schlick,edge,.31*moisture));
+            float weight=fresnel*(1.-.82*rough)*mix(.43,1.,visibility)*indirectLight.a;
+            vec3 env=u_haze*u_haze;
+            if (moisture>0.) {
+                vec3 resolved=roadReflection(n,reflect(-v,n),pool,rough*8.,true);
+                env=mix(env,resolved,smoothstep(0.,.45,moisture));
+                // Restrict the existing screen trace to sharp wet regions.
+                if (u_asphalt.w>1.5) reflectivity=pool*(.22+.58*grazing);
+            }
+            color=mix(color,env,weight);
+            float ndl=max(0.,dot(n,u_sunDirection));
+            color+=sunlightColor()*visibility*ndl*f0*highlight(n,v,u_sunDirection,rough);
         } else if (pavement) {
             // Gloss resolves worn asphalt. Marking coverage sharpens the paint highlight.
             float glossRoad=clamp((1.-detail.b)*u_roadParams.x,0.,1.);
@@ -1065,7 +1229,7 @@ void main() {
             float grazing=1.-clamp(dot(n,v),0.,1.);
             float sheen=(.022+.20*glossRoad)*grazing*grazing;
             color+=u_haze*u_haze*sheen*mix(.40,1.,visibility);
-            if (u_weather.w>0.) {
+            if (u_weather.w*u_asphalt.z>0.) {
                 color=wetRoad(color,n,v,grazing,reflectivity);
                 rough=mix(rough,.24,u_weather.w*.68);
             }
@@ -1082,10 +1246,17 @@ void main() {
             if (ground && u_terrainRange>0. && u_night>0.)
                 color+=diffuse*ridgeLight(n,u_eye.y-ray.y)*smoothstep(160.,420.,length(ray));
             vec3 receiver = pavement ? mix(normal,n,.32) : n;
-            if (u_headlights>0.) color += headlamps(receiver,diffuse,v);
+            if (u_headlights>0.) {
+                // On a wet patch more of the headlight beam travels away
+                // from the driver. Keep the retroreflective stripes legible.
+                vec3 lampColor=diffuse;
+                if (asphalt) lampColor*=1.-(1.-detail.a)*(.17*pavementState.y+.54*pavementState.z);
+                color+=headlamps(receiver,lampColor,v);
+            }
             if (u_night>0.) color+=vec3(3.5,1.76,.65)*streetEmission()*u_night;
             if ((u_poolCount+u_trafficCount)>0 && dot(ray,ray)<16900.) {
-                float highlightStrength=pavement ? .06+.5*u_weather.w : painted ? gloss : water.x;
+                float highlightStrength=pavement ? .06+.5*u_weather.w*u_asphalt.z : painted ? gloss : water.x;
+                if (asphalt) highlightStrength=.04+.39*pavementState.y+.30*pavementState.z;
                 color+=roadLights(receiver,diffuse,v,highlightStrength);
             }
         }

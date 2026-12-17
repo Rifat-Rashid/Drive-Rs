@@ -15,10 +15,11 @@ import java.util.Map;
 /** Packed surface detail maps keyed by the original mesh part's albedo name. */
 final class RoadDetail implements Disposable {
     private static final String ROOT = "local/road-detail/";
-    private static final int UNIT = 13;
+    static final int UNIT = 13;
     private static final int FLOOR_UNIT = 7;
     private final Map<String, Material> parts = new HashMap<>();
     private final Output output;
+    final RoadFinish finish = new RoadFinish();
     private Material current;
     private ShaderProgram program;
     private Texture valleys;
@@ -26,14 +27,14 @@ final class RoadDetail implements Disposable {
     private static final class Material {
         final String path;
         final float gloss, normal;
-        final boolean loose;
+        final RoadFinish.Profile profile;
 
         Material(JsonValue row) {
             String image = row.getString("image");
             if (!image.matches("[a-zA-Z0-9_-]+[.]webp"))
                 throw new IllegalArgumentException("Invalid road detail filename: " + image);
             path = ROOT + image;
-            loose = image.equals("ruts.webp") || image.equals("dirt.webp");
+            profile = RoadFinish.Profile.of(image);
             gloss = row.getFloat("glossScale");
             normal = row.getFloat("normalScale");
             if (!Float.isFinite(gloss) || !Float.isFinite(normal))
@@ -79,13 +80,15 @@ final class RoadDetail implements Disposable {
         }
     }
 
-    void beginFrame(ShaderProgram shader) {
+    void beginFrame(ShaderProgram shader,boolean rear) {
         beginFrame();
         bindValleys(shader);
+        finish.begin(shader,rear);
     }
 
     boolean bind(String partName, ShaderProgram shader) {
         Material next = parts.get(partName);
+        finish.filter(next!=null && next.profile!=RoadFinish.Profile.LOOSE);
         if (next == null) return false;
         if (next == current && shader == program) return true;
         Material previous = current;
@@ -102,8 +105,10 @@ final class RoadDetail implements Disposable {
         if (previous == null || program != shader ||
                 previous.gloss != next.gloss || previous.normal != next.normal)
             output.parameters(shader, next.gloss, next.normal);
-        if (shader!=null && (previous==null || program!=shader || previous.loose!=next.loose))
-            shader.setUniformf("u_looseRoad",next.loose ? 1f : 0f);
+        if (shader!=null && (previous==null || program!=shader || previous.profile!=next.profile)) {
+            RoadFinish.Profile p=next.profile;
+            shader.setUniformf("u_roadProfile",p.grain,p.repairs,p.lanes,p.kind);
+        }
         current = next;
         program = shader;
         return true;
@@ -113,6 +118,7 @@ final class RoadDetail implements Disposable {
         beginFrame();
         parts.clear();
         if (valleys != null) valleys.dispose();
+        finish.dispose();
         output.dispose();
     }
 

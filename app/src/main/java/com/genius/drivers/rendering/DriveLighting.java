@@ -207,6 +207,7 @@ final class DriveLighting implements Disposable {
 
     /** Keep stationary shadows stable while the player moves within the cached region. */
     void beginShadows(List<Geometry> scene,Vector3 position,CloseFoliage foliage) {
+        if (landscape.dirty) road.finish.restore();
         GL20 gl=Gdx.gl;
         gl.glDisable(GL20.GL_BLEND);
         gl.glDisable(GL20.GL_CULL_FACE);
@@ -382,7 +383,8 @@ final class DriveLighting implements Disposable {
     /** A single local plane resolves parallax close to the driver. Beyond its
      * valid range or on a different grade the road falls back to the cube. */
     boolean beginPuddles(List<Geometry> scene,PerspectiveCamera camera,VehicleState state,boolean atRest) {
-        if (weather.wet<=.12f || !candidate.fit(state) || candidate.height(camera.position)<=.08f) {
+        if (!road.finish.planar() || weather.wet<=.12f || !candidate.fit(state)
+                || candidate.height(camera.position)<=.08f) {
             puddleImage=null;
             return false;
         }
@@ -580,7 +582,7 @@ final class DriveLighting implements Disposable {
         if (filled==6) {
             reflections.getColorBufferTexture().bind(CUBE_UNIT);
         }
-        road.beginFrame(shader);
+        road.beginFrame(shader,rear);
     }
 
     float capture() { return blend; }
@@ -605,7 +607,13 @@ final class DriveLighting implements Disposable {
         gl.glDepthMask(true);
     }
 
+    void roadSettings(boolean enabled,boolean detail,boolean wear,boolean visibleWetness,int reflections) {
+        road.finish.settings(enabled,detail,wear,visibleWetness,reflections);
+    }
+
     boolean pavement(String name,ShaderProgram shader) { return road.bind(name,shader); }
+
+    void endPavement() { road.finish.filter(false); }
 
     void invalidate() {
         tiles.clear();
