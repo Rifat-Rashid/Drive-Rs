@@ -22,6 +22,12 @@ With a compatible driving pack, select **Enhanced** in Options and open **Scener
 
 Choose **Standard** in Scenery to return to the earlier landscape while keeping your **Roads** settings. Legacy retains its original rendering. New grass is decorative and has no collision or grip effect. Packs without meadow masks use the previous roadside grass where available.
 
+## Free Roam waypoints
+
+Tap the bottom-left minimap to open the full map. If the minimap is off, tap **MAP** at the top right. **Double-tap** a spot to set or move your waypoint. **Hold** anywhere on the map for about half a second to clear it. A single tap still selects an event.
+
+The minimap shows the pink marker and straight-line distance. When the destination is beyond the minimap, an arrow at the edge points toward it. You can keep one waypoint for the current session.
+
 ## Driving with a Windows keyboard
 
 Enable hardware keyboard input on the `Pixel_10` AVD. With that emulator closed, run `powershell -NoProfile -File .\Start-DrivePixel.ps1` from the project root. Select the running device in Android Studio and run the app. Click inside the standalone emulator window to give it keyboard focus.

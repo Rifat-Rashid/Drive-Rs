@@ -37,6 +37,31 @@ public final class MinimapProjectionTest {
         assertEquals(0,map.north,.001);
     }
 
+    @Test public void waypointTracksTheRoadAndStaysFiniteAtTheCar() {
+        map.update(1280,car);
+        assertFalse(map.projectWaypoint(80,-120));
+        assertEquals(map.right(80,-120),map.waypointX,.001);
+        assertEquals(map.ahead(80,-120),map.waypointY,.001);
+        assertFalse(map.projectWaypoint(0,0));
+        assertEquals(0,map.waypointX,0);
+        assertEquals(0,map.waypointY,0);
+    }
+
+    @Test public void distantWaypointKeepsItsBearingAsTheCarTurns() {
+        map.update(1280,car);
+        assertFalse(map.projectWaypoint(0,.70f*map.range));
+        assertTrue(map.projectWaypoint(0,.99f*map.range));
+        assertTrue(map.projectWaypoint(3000,4000));
+        assertEquals(64,Math.hypot(map.waypointX,map.waypointY),.001);
+        assertEquals(3f/4,map.waypointX/map.waypointY,.001);
+        float x=map.waypointX,y=map.waypointY;
+        car.qw=car.qy=(float)Math.sqrt(.5);
+        map.update(1280,car);
+        assertTrue(map.projectWaypoint(3000,4000));
+        assertEquals(-y,map.waypointX,.001);
+        assertEquals(x,map.waypointY,.001);
+    }
+
     @Test public void roadTextureUsesUpperLeftOriginAndSquareTexels() {
         assertEquals(0,MinimapProjection.u(-4736),0);
         assertEquals(1,MinimapProjection.u(4992),0);

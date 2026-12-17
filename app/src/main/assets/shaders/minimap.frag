@@ -4,7 +4,7 @@ in vec2 uv;
 out vec4 result;
 uniform sampler2D u_texture, u_route;
 uniform vec4 u_roads, u_track;
-uniform vec3 u_marker;
+uniform vec3 u_marker, u_waypoint;
 uniform vec2 u_heading, u_half;
 const vec3 ink=vec3(.014,.043,.079);
 const vec3 ice=vec3(.26,.91,1.);
@@ -60,8 +60,31 @@ void main() {
     c*=1.-.26*fade;
     float alpha=mix(.86,1.,fill(edge));
     float distanceToMarker=length(u_marker.xy);
-    if (u_marker.z>0. && distanceToMarker>15. && distanceToMarker<radius) {
-        vec2 v=p-u_marker.xy*min(1.,(radius-17.)/distanceToMarker);
+    bool hasEvent=u_marker.z>0. && distanceToMarker>15. && distanceToMarker<radius;
+    vec2 eventPos=hasEvent ? u_marker.xy*min(1.,(radius-17.)/distanceToMarker) : vec2(0.);
+    if (u_waypoint.z>0.) {
+        vec2 v=p-u_waypoint.xy;
+        float targetDistance=length(v);
+        if (targetDistance<30.) {
+            // Expand to a halo when the car or an event badge sits on the target.
+            float gap=min(length(u_waypoint.xy),distance(u_waypoint.xy,eventPos));
+            float ring=mix(18.,8.,smoothstep(3.,18.,gap));
+            float shape=min(abs(targetDistance-ring)-1.8,targetDistance-2.2);
+            if (u_waypoint.z>1.5) {
+                // Trail the target so the compass tab cannot cover the bearing cue.
+                vec2 axis=normalize(u_waypoint.xy);
+                float side=abs(dot(v,vec2(axis.y,-axis.x)));
+                float arrow=abs(dot(v,axis)+side*.86+13.)*.76;
+                shape=min(shape,max(arrow-2.,side-8.));
+            }
+            c=mix(c,ink,fill(shape-2.9));
+            c=mix(c,white,fill(shape-1.35));
+            c=mix(c,vec3(1.,.28235,.53725),fill(shape));
+            alpha=max(alpha,fill(shape-2.9));
+        }
+    }
+    if (hasEvent) {
+        vec2 v=p-eventPos;
         if (length(v)<16.) {
             c=eventBadge(v,u_marker.z,c);
             alpha=1.;

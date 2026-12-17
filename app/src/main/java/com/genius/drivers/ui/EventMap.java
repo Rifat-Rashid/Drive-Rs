@@ -39,15 +39,16 @@ public final class EventMap extends InputAdapter implements Disposable {
     private final WorldProgress world;
     private final WorldMapCards cards;
     private final MapViewport viewport=new MapViewport();
-    private int mapPointer=-1,downX,downY;
-    private boolean dragged,iconReleased;
+    private final MapGesture gesture=new MapGesture();
+    private final MapWaypoint waypoint=new MapWaypoint();
+    private boolean controlReleased;
 
     /** The full map and the three closer views share one focus in normalized map space. */
     static final class MapViewport {
         private static final float[] SCALES={0,.4f,.6f,.75f};
         int zoom;
         float u=.5f,v=.5f;
-        float width(float overview) { return zoom==0?overview:14280*SCALES[zoom]; }
+        float width(float overview) { return zoom==0?overview:MapWaypoint.WIDTH*SCALES[zoom]; }
         void focus(float x,float y) { u=MathUtils.clamp(x,0,1); v=MathUtils.clamp(y,0,1); }
         void move(float dx,float dy) {
             if (zoom>0) focus(u-dx/width(0),v-2*dy/width(0));
@@ -56,22 +57,41 @@ public final class EventMap extends InputAdapter implements Disposable {
     }
 
     @Override public boolean touchDragged(int x,int y,int pointer) {
-        if (!open || pointer!=mapPointer) return false;
-        if (Math.abs(x-downX)+Math.abs(y-downY)>10 || dragged) {
-            float k=720f/Gdx.graphics.getHeight();
-            viewport.move((x-downX)*k,(y-downY)*k);
-            downX=x; downY=y;
-            dragged=true;
-        }
+        if (!open) return false;
+        float k=720f/Gdx.graphics.getHeight();
+        gesture.drag(pointer,x*k,720-y*k,viewport);
         return true;
     }
 
     @Override public boolean touchUp(int x,int y,int pointer,int button) {
-        if (pointer!=mapPointer) return false;
-        iconReleased=open && !dragged;
-        tapX=x; tapY=y;
-        mapPointer=-1;
+        if (!open) return false;
+        float k=720f/Gdx.graphics.getHeight();
+        switch (gesture.release(pointer,x*k,720-y*k,Gdx.input.getCurrentEventTime())) {
+            case PLACE:
+                waypoint.place(gesture.x,gesture.y,left,bottom,mapWidth);
+                break;
+            case CLEAR:
+                waypoint.active=false;
+                break;
+            case CONTROL:
+                tapX=gesture.x;
+                tapY=gesture.y;
+                controlReleased=true;
+                break;
+            default: break;
+        }
         return true;
+    }
+
+    @Override public boolean touchCancelled(int x,int y,int pointer,int button) {
+        if (!open) return false;
+        cancelTouch();
+        return true;
+    }
+
+    public void cancelTouch() {
+        gesture.cancel();
+        controlReleased=false;
     }
     private final IntArray entries=new IntArray();
     private boolean races;
@@ -83,25 +103,34 @@ public final class EventMap extends InputAdapter implements Disposable {
     private final Minimap minimap = new Minimap();
     private final Color cyan = Color.valueOf("7de8ff");
     private final Color gold = Color.valueOf("ffc54e");
+    private final Color pink = Color.valueOf("ff4889");
     private final Color panel = new Color(.022f,.043f,.062f,.91f);
     private final SpeedCameras cameras;
     private Texture map,ring,camera,star;
     private float width, left, mapWidth, mapHeight, bottom;
     private boolean open;
-    private int tapX,tapY;
+    private float tapX,tapY;
+
+    private boolean zoomControl(float px,float py) {
+        return cards.available() && px<92 && py>=480 && (py>=558 || viewport.zoom>0);
+    }
 
     // Pointer zero may already be holding a pedal when a second finger taps the map.
     @Override public boolean touchDown(int x,int y,int pointer,int button) {
-        tapX=x;
-        tapY=y;
-        iconReleased=false;
-        if (open && x*720f/Gdx.graphics.getHeight()<width-320) {
-            mapPointer=pointer;
-            downX=x; downY=y;
-            dragged=false;
-            return true;
+        float k=720f/Gdx.graphics.getHeight(),px=x*k,py=720-y*k;
+        if (!open) {
+            tapX=px;
+            tapY=py;
+            return false;
         }
-        return false;
+        if (controlReleased) return true;
+        boolean control=px>=width-320 || zoomControl(px,py);
+        long now=Gdx.input.getCurrentEventTime();
+        // Finish a pending icon selection before a quick subsequent Fast Travel press.
+        if (control && gesture.singleTap(now,true)) choose(nearestIcon(gesture.x,gesture.y));
+        if (control || (px>=left && px<=left+mapWidth && py>=bottom && py<=bottom+mapHeight))
+            gesture.press(pointer,px,py,!control,now);
+        return true;
     }
 
     public EventMap(PlayerProgress player,SpeedCameras cameras) {
@@ -115,8 +144,8 @@ public final class EventMap extends InputAdapter implements Disposable {
 
     public boolean visible() { return open; }
 
-    public static float u(float x) { return .5f + (x+737.6f)/14280f; }
-    public static float v(float z) { return .5f - (z-488f)/7140f; }
+    public static float u(float x) { return .5f + (x-MapWaypoint.CENTER_X)/MapWaypoint.WIDTH; }
+    public static float v(float z) { return .5f - (z-MapWaypoint.CENTER_Z)/MapWaypoint.HEIGHT; }
     private float x(float x) { return left+mapWidth*u(x); }
     private float y(float z) { return bottom+mapHeight*(1-v(z)); }
 
@@ -220,6 +249,16 @@ public final class EventMap extends InputAdapter implements Disposable {
             if (d<best) { best=d;selected=j; }
         }
         return selected;
+    }
+
+    private void choose(int index) {
+        if (index<0 || index>=entries.size) return;
+        page=index/PAGE;
+        select(entries.get(index));
+        if (cards.available()) {
+            if (viewport.zoom==0) viewport.change(1);
+            focusSelected();
+        }
     }
 
     static boolean canEnter(float squared,float mph,float range,boolean active) {
@@ -382,7 +421,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         cameraView=eye;
         carClass=performanceClass;
         if (Gdx.input.isKeyJustPressed(com.badlogic.gdx.Input.Keys.BACK)) {
-            if (open) { open=false; iconReleased=false; mapPointer=-1; return Action.CLOSE; }
+            if (open) { open=false; cancelTouch(); return Action.CLOSE; }
             if (resultReady()) return Action.DISMISS;
         }
         if (!open && mapAvailable()) {
@@ -394,14 +433,17 @@ public final class EventMap extends InputAdapter implements Disposable {
                 }
             }
         }
-        if (!iconReleased && !Gdx.input.justTouched()) return Action.NONE;
-        if (open && mapPointer>=0) return Action.NONE;
-        iconReleased=false;
-        layout(showMinimap,mirror);
-        float px=tapX*width/Gdx.graphics.getWidth();
-        float py=720-tapY*720f/Gdx.graphics.getHeight();
         if (open) {
-            if (cards.available() && px<92 && py>=480 && (py>=558 || viewport.zoom>0)) {
+            long now=System.nanoTime();
+            if (gesture.hold(now)) waypoint.active=false;
+            if (gesture.singleTap(now,false)) choose(nearestIcon(gesture.x,gesture.y));
+            if (!controlReleased) return Action.NONE;
+            controlReleased=false;
+        } else if (!Gdx.input.justTouched()) return Action.NONE;
+        layout(showMinimap,mirror);
+        float px=tapX,py=tapY;
+        if (open) {
+            if (zoomControl(px,py)) {
                 if (py>=632) viewport.change(1);
                 else if (py>=558) viewport.change(-1);
                 else viewport.zoom=0;
@@ -424,17 +466,7 @@ public final class EventMap extends InputAdapter implements Disposable {
                 if (cards.available()) focusSelected();
                 return Action.NONE;
             }
-            int index=-1;
-            if (px<width-320) index=nearestIcon(px,py);
-            else if (py>=190 && py<580) index=page*PAGE+(int)((580-py)/PITCH);
-            if (index>=0 && index<entries.size) {
-                page=index/PAGE;
-                select(entries.get(index));
-                if (cards.available()) {
-                    if (viewport.zoom==0) viewport.change(1);
-                    focusSelected();
-                }
-            }
+            if (py>=190 && py<580) choose(page*PAGE+(int)((580-py)/PITCH));
             return Action.NONE;
         }
         if (resultReady()) {
@@ -443,7 +475,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         }
         if (mapAvailable() && mapHit(showMinimap,minimap.view,px,py,width)) {
             open=true;
-            mapPointer=-1;
+            cancelTouch();
             viewport.zoom=0;
             viewport.focus(u(state.x),v(state.z));
             world.mapOpened();
@@ -460,7 +492,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         return Action.NONE;
     }
 
-    private void label(String s,float px,float py,float size,Color color) {
+    private void label(CharSequence s,float px,float py,float size,Color color) {
         font.getData().setScale(size/font.getCapHeight());
         font.setColor(color);
         font.draw(batch,s,px,py,0,Align.center,false);
@@ -508,13 +540,56 @@ public final class EventMap extends InputAdapter implements Disposable {
         }
     }
 
-    public void draw(VehicleState state, boolean showMinimap, boolean mirror) {
+    private void target(float x,float y,float r) {
+        ui.setColor(panel);
+        ui.circle(x,y,r,32);
+        ui.setColor(Color.WHITE);
+        ui.circle(x,y,r*.84f,32);
+        ui.setColor(pink);
+        ui.circle(x,y,r*.74f,32);
+        ui.setColor(panel);
+        ui.circle(x,y,r*.5f,24);
+        ui.setColor(Color.WHITE);
+        ui.circle(x,y,r*.23f,16);
+    }
+
+    private void pill(float x,float y,float halfWidth,float radius) {
+        ui.setColor(panel);
+        ui.rect(x-halfWidth,y-radius,halfWidth*2,radius*2);
+        ui.arc(x-halfWidth,y,radius,90,180,16);
+        ui.arc(x+halfWidth,y,radius,-90,180,16);
+    }
+
+    // Draw over the event cards without letting a pin cross into the list.
+    private void waypointOverlay(VehicleState state,boolean metric) {
+        float cx=(width-320)*.5f,wx=x(waypoint.x),wy=y(waypoint.z);
+        float cy=waypoint.active && wy>650 && Math.abs(wx-cx)<250 ? 24 : 696;
+        Gdx.gl.glEnable(GL20.GL_BLEND);
+        Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
+        ui.begin(ShapeRenderer.ShapeType.Filled);
+        if (waypoint.active && wx>=0 && wx<=width-320 && wy>=0 && wy<=720)
+            target(wx,wy,19);
+        pill(cx,cy,waypoint.active?211:147,17);
+        target(cx-(waypoint.active?205:140),cy,11);
+        ui.end();
+        batch.begin();
+        if (waypoint.active) {
+            label(waypoint.distance(state.x,state.z,metric),cx-153,cy+6,13,pink);
+            label("DOUBLE TAP TO MOVE    /    HOLD TO CLEAR",cx+54,cy+5,11,Color.WHITE);
+        } else label("DOUBLE TAP TO SET WAYPOINT",cx+15,cy+6,12,Color.WHITE);
+    }
+
+    public void draw(VehicleState state, boolean showMinimap, boolean mirror,boolean metric) {
         layout(showMinimap,mirror);
         projection.setToOrtho2D(0,0,width,720);
         batch.setProjectionMatrix(projection);
         ui.setProjectionMatrix(projection);
-        if (showMinimap && !open && !resultReady() && !player.lowFuel())
-            minimap.draw(batch,state,player,width);
+        boolean dial=showMinimap && !open && !resultReady() && !player.lowFuel();
+        if (dial)
+            minimap.draw(batch,state,player,width,waypoint);
+        MinimapProjection view=minimap.view;
+        boolean distance=dial && waypoint.active && view.scale>0;
+        float dx=view.x+95*view.scale,dy=view.y-80*view.scale;
         if (open) {
             if (map==null) {
                 map=PackTexture.open("local/map/world.png");
@@ -538,23 +613,29 @@ public final class EventMap extends InputAdapter implements Disposable {
             ui.setColor(cyan);
             ui.rect(center-150,180,300,70);
         } else {
+            if (distance) {
+                pill(dx,dy,34*view.scale,14*view.scale);
+                target(dx-31*view.scale,dy,9*view.scale);
+            }
             if (!showMinimap && mapAvailable()) panel(width-151,653,151,67);
             if (near || active()) panel(banner.x,banner.top-banner.h,banner.w,banner.h);
         }
         ui.end();
         batch.begin();
         if (open) {
+            batch.flush();
+            Gdx.gl.glEnable(GL20.GL_SCISSOR_TEST);
+            Gdx.gl.glScissor(0,0,Math.round(Gdx.graphics.getBackBufferWidth()*(width-320)/width),
+                    Gdx.graphics.getBackBufferHeight());
             if (cards.available()) {
                 int selectedId=entries.size==0?-1:races?source(selectedRace):
                         special!=null?special.sourceId():event.sourceId();
-                batch.flush();
-                Gdx.gl.glEnable(GL20.GL_SCISSOR_TEST);
-                Gdx.gl.glScissor(0,0,Math.round(Gdx.graphics.getBackBufferWidth()*(width-320)/width),
-                        Gdx.graphics.getBackBufferHeight());
                 cards.draw(batch,font,races,left,bottom,mapWidth,selectedId,viewport.zoom>0);
-                batch.flush();
-                Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
             }
+            batch.end();
+            waypointOverlay(state,metric);
+            batch.flush();
+            Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
             names(sidebar);
         } else if (resultReady()) {
             String score=special!=null?
@@ -569,6 +650,8 @@ public final class EventMap extends InputAdapter implements Disposable {
             label("+"+credits+" CR      +"+xp+" XP",center,366,23,gold);
             label("CONTINUE",center,228,20,panel);
         } else {
+            if (distance) label(waypoint.distance(state.x,state.z,metric),dx+10*view.scale,
+                    dy+6*view.scale,12*view.scale,Color.WHITE);
             landmarks();
             if (!showMinimap && mapAvailable()) label("MAP",width-75,698,19,cyan);
             if (near || active()) {

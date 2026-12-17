@@ -9,6 +9,7 @@ final class MinimapProjection {
     private static final float TEXEL=2.375f;
     static final float WIDTH=4096*TEXEL, HEIGHT=3072*TEXEL;
     float x, y, scale, range, east, north=1;
+    float waypointX, waypointY;
 
     static float u(float worldX) { return (worldX+4736)/WIDTH; }
     static float v(float worldZ) { return (4160-worldZ)/HEIGHT; }
@@ -46,4 +47,17 @@ final class MinimapProjection {
 
     float right(float dx,float dz) { return (north*dx-east*dz)*RADIUS/range; }
     float ahead(float dx,float dz) { return (east*dx+north*dz)*RADIUS/range; }
+
+    /** Every marker moved inward to clear the rim gets a bearing cue. */
+    boolean projectWaypoint(float dx,float dz) {
+        waypointX=right(dx,dz);
+        waypointY=ahead(dx,dz);
+        float distance=(float)Math.sqrt(waypointX*waypointX+waypointY*waypointY);
+        float limit=RADIUS-24;
+        if (distance>limit) {
+            waypointX*=limit/distance;
+            waypointY*=limit/distance;
+        }
+        return distance>limit;
+    }
 }

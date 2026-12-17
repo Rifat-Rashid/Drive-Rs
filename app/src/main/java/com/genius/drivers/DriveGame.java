@@ -789,12 +789,12 @@ final class DriveGame extends ApplicationAdapter {
                 default: break;
             }
             if (map.visible()) {
-                map.draw(scene.state(),options.minimapEnabled(),options.mirrorEnabled());
+                map.draw(scene.state(),options.minimapEnabled(),options.mirrorEnabled(),hud.metric);
                 return;
             }
             if (map.resultReady()) {
                 renderer.draw(scene.state(),command,driver.brake(),trafficEnabled);
-                map.draw(scene.state(),options.minimapEnabled(),options.mirrorEnabled());
+                map.draw(scene.state(),options.minimapEnabled(),options.mirrorEnabled(),hud.metric);
                 return;
             }
         }
@@ -870,7 +870,7 @@ final class DriveGame extends ApplicationAdapter {
         else hud.draw(view,driver,city!=null || circuit!=null);
         if (city!=null && !paused) city.hud.draw(city.course,progress,mode.ordinal());
         else if (circuit!=null && !paused) circuit.hud.draw(circuit.race,circuit.mode);
-        else if (!flat && !paused) map.draw(scene.state(),options.minimapEnabled(),options.mirrorEnabled());
+        else if (!flat && !paused) map.draw(scene.state(),options.minimapEnabled(),options.mirrorEnabled(),hud.metric);
         if (log!=null) log.frame(step);
     }
 
@@ -1025,6 +1025,7 @@ final class DriveGame extends ApplicationAdapter {
 
     @Override public void pause() {
         view.releaseKeys();
+        if (map!=null) map.cancelTouch();
         if (startup!=null) startup.pause();
         if (log!=null) log.flush();
         if (scene!=null) { progress.save(); paused=!choosing && !progress.lowFuel(); audio.pause(); }

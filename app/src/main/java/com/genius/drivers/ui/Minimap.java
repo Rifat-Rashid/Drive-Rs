@@ -127,7 +127,7 @@ final class Minimap implements Disposable {
         shader.setUniformf("u_marker",view.right(dx,dz),view.ahead(dx,dz),kind);
     }
 
-    void draw(SpriteBatch batch,VehicleState state,PlayerProgress player,float width) {
+    void draw(SpriteBatch batch,VehicleState state,PlayerProgress player,float width,MapWaypoint waypoint) {
         view.update(width,state);
         if (view.scale<=0) return;
         if (roads==null) load();
@@ -148,6 +148,10 @@ final class Minimap implements Disposable {
             shader.setUniformf("u_track",(state.x-left)/w,(top-state.z)/h,view.range/w,-view.range/h);
         } else shader.setUniformf("u_track",0,0,0,0);
         marker(state,player);
+        if (waypoint.active) {
+            boolean far=view.projectWaypoint(waypoint.x-state.x,waypoint.z-state.z);
+            shader.setUniformf("u_waypoint",view.waypointX,view.waypointY,far?2:1);
+        } else shader.setUniformf("u_waypoint",0,0,0);
         float side=MinimapProjection.EXTENT*view.scale;
         batch.draw(roads,view.x-side,view.y-side,2*side,2*side);
         batch.end();
