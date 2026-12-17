@@ -6,6 +6,10 @@ uniform mat4 u_viewProjection;
 uniform vec3 u_right, u_up;
 out vec2 local;
 out vec3 spray;
+flat out float illumination;
+
+uniform highp sampler2DShadow u_moving;
+// HEADLAMPS
 
 void main() {
     int corner=gl_VertexID&3;
@@ -19,4 +23,5 @@ void main() {
     vec2 p=vec2(v.y,-v.x)*(local.x*radius)+v*(local.y*tail);
     gl_Position=u_viewProjection*vec4(a_position+u_right*p.x+u_up*p.y,1.);
     spray=a_spray.yzw;
+    illumination=scatter(a_position);
 }

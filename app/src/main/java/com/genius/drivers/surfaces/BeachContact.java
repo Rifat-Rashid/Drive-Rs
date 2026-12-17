@@ -10,9 +10,13 @@ final class BeachContact {
 
     void clear() { sand=damp=depth=flooded=0; }
 
-    void sample(SurfaceSystem.Coast coast,Vector3 point,float radius) {
+    static float sandWeight(float raw) {
         // Fade out small amounts of sand painted over other terrain layers.
-        sand=smooth(.28f,.84f,coast.sand(point.x,point.z));
+        return smooth(.28f,.84f,raw);
+    }
+
+    void sample(SurfaceSystem.Coast coast,Vector3 point,float radius) {
+        sand=coast.sandWeight(point.x,point.z);
         if (!coast.nearWater(point.y)) {
             damp=depth=flooded=0;
             return;

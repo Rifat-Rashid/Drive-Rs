@@ -20,6 +20,7 @@ final class TerrainMaterial {
     private final String[] files = new String[5];
     private final Texture[] layers = new Texture[5];
     private final boolean sandLayer;
+    private final int groundSet;
     private BeachMask sand;
 
     // Keep one immutable table across the stream worker and synchronous spawn loads.
@@ -39,6 +40,8 @@ final class TerrainMaterial {
         files[0] = row.getString("mask");
         for (int i=0; i<4; i++) files[i+1] = row.require("layers").getString(i);
         sandLayer="d7333f27d4aa3f029a1c7.png".equals(files[1]);
+        // Painted meadow, coastal bluffs and the darker alpine layer stack.
+        groundSet=sandLayer ? 1 : "d06c3dfdc27537e3a3883.png".equals(files[1]) ? 2 : 0;
         scale = row.require("scale").asFloatArray();
         if (scale.length!=4) throw new IllegalArgumentException("Layer scales");
     }
@@ -136,6 +139,7 @@ final class TerrainMaterial {
     void bind(ShaderProgram shader) {
         shader.setUniformf("u_origin",x,-z);
         shader.setUniform4fv("u_scale",scale,0,4);
+        if (shader.hasUniform("u_groundSet")) shader.setUniformi("u_groundSet",groundSet);
         for (int i=0; i<layers.length; i++) layers[i].bind(i+1);
     }
 }

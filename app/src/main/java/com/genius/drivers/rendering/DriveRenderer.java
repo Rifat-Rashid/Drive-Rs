@@ -132,6 +132,8 @@ public final class DriveRenderer implements Disposable {
     private final Sky sky = new Sky(weather);
     public boolean enhanced;
     private DriveLighting lighting;
+    private final TerrainDetail groundDetail=new TerrainDetail();
+    private final IrradianceField irradiance=new IrradianceField();
     private EnhancedPost post;
     private RearView mirror;
     private float bodyHeight;
@@ -146,9 +148,7 @@ public final class DriveRenderer implements Disposable {
 
     public DriveRenderer(TrafficSystem traffic) {
         this.traffic=traffic;
-        shader = new ShaderProgram(Gdx.files.internal("shaders/surface.vert"),
-                                   Gdx.files.internal("shaders/surface.frag"));
-        if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
+        shader=Headlamps.program("surface");
         world = new WorldStream(traffic);
         camera.near = .16f;
         camera.far = WORLD_FAR;
@@ -184,6 +184,8 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void resetCoast() {
+        groundDetail.reset();
+        irradiance.reset();
         if (lighting!=null) lighting.ocean.reset();
     }
 
@@ -192,11 +194,23 @@ public final class DriveRenderer implements Disposable {
                 ? lighting.ocean.splashStrength() : 0;
     }
 
+    private boolean detailedWorld() {
+        return enhanced && world!=null && circuit==null && testStraight==null;
+    }
+
+    public boolean drawsMudTracks() {
+        return detailedWorld() && weather.wet>=TerrainTrails.MIN_WET;
+    }
+
     /** Once per physics step, never per camera. */
-    public Shoreline stepCoast(VehicleState state,float dt) {
-        if (!enhanced || world==null || circuit!=null || testStraight!=null) return null;
+    public Shoreline stepCoast(VehicleState state,float dt,boolean showTraffic) {
+        if (!detailedWorld()) return null;
         prepareLighting();
-        return lighting.ocean.step(world,state,vehicle,dt);
+        irradiance.advance(world.sheltered(state.x,state.y+bodyHeight*.5f,state.z),dt);
+        Shoreline shoreline=lighting.ocean.step(world,state,vehicle,dt,showTraffic?traffic:null,field,
+                irradiance.sheltered());
+        groundDetail.step(state,vehicle,dt,weather.wet,shoreline);
+        return shoreline;
     }
 
     public void advanceWeather(float delta) {
@@ -406,7 +420,7 @@ public final class DriveRenderer implements Disposable {
     private void draw(VehicleState s, DriveCommand input, float braking, boolean showTraffic, boolean garage,
                       boolean showMirror) {
         CityLight city=circuit==null ? null : circuit.daylight;
-        boolean detail=enhanced && !garage && world!=null && testStraight==null;
+        boolean detail=!garage && detailedWorld();
         if (detail && foliage==null) foliage=new CloseFoliage();
         if (!detail && foliage!=null) {
             bend.reset();
@@ -426,6 +440,10 @@ public final class DriveRenderer implements Disposable {
             actors(showTraffic,null);
             vehicle(s,vehicle,input,car,mounts,braking,true);
             lighting.endShadows();
+            if (lighting.beginHeadlights(showcase,carPose,headlights(city))) {
+                actors(showTraffic,null);
+                lighting.endHeadlights(scene,foliage,world==null?null:world.objects,barriers);
+            }
             lighting.beginContacts(lightOrigin);
             actors(showTraffic,null);
             vehicle(s,vehicle,input,car,mounts,braking,true);
@@ -443,6 +461,8 @@ public final class DriveRenderer implements Disposable {
                 lighting.endReflection(sky,city,detail);
             }
         } else if (lighting!=null) {
+            groundDetail.dispose();
+            irradiance.dispose();
             lighting.dispose();
             lighting=null;
             post.dispose();
@@ -465,6 +485,11 @@ public final class DriveRenderer implements Disposable {
                     world!=null && testStraight==null && circuit==null);
         }
         drawView(camera,s,input,braking,showTraffic,garage,city,false);
+    }
+
+    private float headlights(CityLight city) {
+        if (city!=null && (city.light.hour<8 || city.light.hour>18)) return 1;
+        return Math.max(weather.headlights,irradiance.enclosure());
     }
 
     private void drawView(PerspectiveCamera camera,VehicleState s,DriveCommand input,float braking,boolean showTraffic,
@@ -502,12 +527,15 @@ public final class DriveRenderer implements Disposable {
         boolean extended=!rear && !garage && highlands!=null;
         shader.setUniformf("u_terrainRange",extended ? Highlands.FAR : 0);
         shader.setUniformi("u_resolve",resolve?1:0);
+        shader.setUniformf("u_trail",0f,0f,0f,0f);
+        boolean detailedGround=resolve && detailedWorld();
+        irradiance.bind(shader,!garage && detailedWorld());
         shader.setUniformi("u_garage",garage?1:0);
         shader.setUniformi("u_room",showroom!=null?1:0);
         shader.setUniformi("u_city",city==null?0:1);
         DriveLighting.samplers(shader);
         shader.setUniformf("u_capture",0f);
-        float headlights=city!=null && (city.light.hour<8 || city.light.hour>18) ? 1 : weather.headlights;
+        float headlights=headlights(city);
         if (lighting!=null) {
             lighting.bind(shader,camera,rear);
             if (world!=null && testStraight==null) lighting.ocean.bindSand(shader);
@@ -517,7 +545,7 @@ public final class DriveRenderer implements Disposable {
             if (!rear && foliage!=null) bend.bind(shader,s,halfSize,front);
             else shader.setUniformi("u_bendCount",0);
             float night=city!=null && (city.light.hour<6 || city.light.hour>=20)?1:weather.night;
-            cockpit.light=1-.84f*night-.38f*weather.storm*(1-night);
+            cockpit.light=1-.84f*night-Math.max(.38f*weather.storm,.55f*irradiance.enclosure())*(1-night);
             lighting.streets.bind(shader,camera,circuit==null?world.visible:circuit.visible,
                     night,headlights,showTraffic?traffic:null,field);
             shader.setUniformf("u_worldScale",city!=null ? 1f : rear || world==null ? DETAIL_SCALE : WORLD_SCALE);
@@ -576,6 +604,14 @@ public final class DriveRenderer implements Disposable {
             draws.collect(circuit==null?world.visible:circuit.visible,camera,lighting,extended,rear);
             // Draw opaque road geometry before layered ground and two-sided cutouts.
             for (int pass=0; pass<3; pass++) {
+                if (detailedGround) {
+                    // The layered terrain pass borrows the pavement and weather units.
+                    if (pass==2) {
+                        lighting.bind(shader,camera,rear);
+                        sky.bindSurface(shader);
+                    }
+                    groundDetail.bind(shader,pass);
+                }
                 if (pass==2) gl.glDisable(GL20.GL_CULL_FACE);
                 TerrainMaterial bound=null;
                 Texture texture=null;
@@ -599,6 +635,7 @@ public final class DriveRenderer implements Disposable {
                                 part.terrain.hasSand() && lighting.ocean.available()) flags|=SAND;
                     }
                     else if (lighting!=null && lighting.pavement(part.name,shader)) flags|=2048;
+                    else if (detailedGround && TerrainDetail.cliff(part.name)) flags|=1<<18;
                     if (flags!=lastMode) shader.setUniformi("u_mode",flags);
                     lastMode=flags;
                     Texture next=(flags&SAND)!=0 && lighting.ocean.wash()!=null
@@ -614,8 +651,8 @@ public final class DriveRenderer implements Disposable {
                 gl.glDisable(GL20.GL_CULL_FACE);
             }
             if (near) foliage.draw(camera,shader,world);
-            if (circuit==null && world!=null) world.objects.draw(camera,enhanced?1-.67f*weather.night:1);
-            if (barriers!=null) barriers.draw(camera,enhanced?1-.67f*weather.night:1);
+            if (circuit==null && world!=null) world.objects.draw(camera,enhanced?1-.67f*weather.night:1,lighting);
+            if (barriers!=null) barriers.draw(camera,enhanced?1-.67f*weather.night:1,lighting);
             if (items!=null) items.draw(camera,enhanced?1-.67f*weather.night:1);
         }
         if (lighting!=null && world!=null && circuit==null && testStraight==null)
@@ -629,7 +666,7 @@ public final class DriveRenderer implements Disposable {
             if (resolve) {
                 shader.setUniformi("u_resolve",3);
                 // Stop new impacts on the car. Retain accumulated wetness and road grip.
-                if (raining && world.sheltered(s.x,s.y+bodyHeight*.5f,s.z))
+                if (raining && irradiance.sheltered())
                     shader.setUniformf("u_weather",weather.clouds,weather.storm,0,weather.wet);
                 shader.setUniformf("u_bodyRain",s.vx,s.vy,-s.vz,weather.phase*WeatherCycle.PERIOD);
                 shader.setUniformf("u_capture",lighting.capture());
@@ -645,7 +682,7 @@ public final class DriveRenderer implements Disposable {
         gl.glDisable(GL20.GL_CULL_FACE);
         if (resolve) post.resolve(camera);
         if (lighting!=null && world!=null && testStraight==null) lighting.ocean.drawSpray(camera);
-        if (resolve && cockpit.active) cockpit.glass(post.resolved(),covered?0:weather.rain,s);
+        if (resolve && cockpit.active) cockpit.glass(post,covered?0:weather.rain,s);
         if (lighting!=null && !covered) lighting.drawRain(camera,s.vx,s.vy,-s.vz);
         gl.glDisable(GL20.GL_DEPTH_TEST);
     }
@@ -775,6 +812,8 @@ public final class DriveRenderer implements Disposable {
 
     @Override public void dispose() {
         cockpit.dispose();
+        groundDetail.dispose();
+        irradiance.dispose();
         if (highlands!=null) highlands.dispose();
         if (foliage!=null) foliage.dispose();
         if (flames!=null) flames.dispose();

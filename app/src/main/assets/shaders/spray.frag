@@ -2,6 +2,7 @@
 precision highp float;
 in vec2 local;
 in vec3 spray;
+flat in float illumination;
 uniform sampler2D u_detail;
 uniform float u_light;
 out vec4 result;
@@ -25,5 +26,6 @@ void main() {
         alpha=core*(.83+.24*local.y);
         light=.81+.37*core;
     }
-    result=vec4(vec3(.84,.96,1.)*light*u_light,alpha*spray.x);
+    vec3 tint=vec3(.84,.96,1.)*u_light+vec3(.93,.84,.68)*illumination;
+    result=vec4(tint*light,alpha*spray.x*(1.+.6*illumination));
 }

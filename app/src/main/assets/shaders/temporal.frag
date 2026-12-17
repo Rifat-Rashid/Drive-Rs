@@ -13,14 +13,15 @@ float eyeDepth(float depth) {
 }
 
 // REFLECTIONS
+// GTAO
 
 // Bound the incoming history by the five-sample cross around this pixel.
 // Clipping along the vector from the box center keeps hues on the same line.
-vec3 clipHistory(vec3 history,vec3 current) {
-    vec3 a = textureLodOffset(u_scene,uv,0.,ivec2(-1,0)).rgb;
-    vec3 b = textureLodOffset(u_scene,uv,0.,ivec2( 1,0)).rgb;
-    vec3 c = textureLodOffset(u_scene,uv,0.,ivec2(0,-1)).rgb;
-    vec3 d = textureLodOffset(u_scene,uv,0.,ivec2(0, 1)).rgb;
+vec3 clipHistory(vec3 history,vec3 current,float shade) {
+    vec3 a = textureLodOffset(u_scene,uv,0.,ivec2(-1,0)).rgb*shade;
+    vec3 b = textureLodOffset(u_scene,uv,0.,ivec2( 1,0)).rgb*shade;
+    vec3 c = textureLodOffset(u_scene,uv,0.,ivec2(0,-1)).rgb*shade;
+    vec3 d = textureLodOffset(u_scene,uv,0.,ivec2(0, 1)).rgb*shade;
     vec3 low = min(current,min(min(a,b),min(c,d)));
     vec3 high = max(current,max(max(a,b),max(c,d)));
     vec3 mid = .5*(low+high);
@@ -39,11 +40,19 @@ void main() {
     vec4 scene = texelFetch(u_scene,pixel,0);
     bool player = scene.a>.65;
     result = vec4(scene.rgb,1.);
-    if (!player && scene.a>.35) return;
     float depth = texelFetch(u_depth,pixel,0).r;
     if (depth>=1.) return;
 
     float z = eyeDepth(depth);
+    // The scene is already tone-mapped. Limit attenuation, especially on
+    // highlights. Apply it to the receiver before adding screen reflections.
+    float shade = 1.;
+    if (z<48.) {
+        float peak = max(scene.r,max(scene.g,scene.b));
+        shade -= occlusion(gl_FragCoord.xy,z)*(.29-.19*smoothstep(.60,.98,peak));
+        result.rgb *= shade;
+    }
+    if (!player && scene.a>.35) return;
     vec2 focal = vec2(u_projection[0].x,u_projection[1].y);
     vec3 position = vec3((2.*uv-1.)/focal,-1.)*z;
     float strength = 4.*(scene.a-(player ? .75 : 0.));
@@ -53,7 +62,7 @@ void main() {
         samplePosition.xy += z*u_projection[2].xy/focal;
         vec4 hit = traceReflection(uv,samplePosition,player,depth);
         float weight = (player ? .30 : .42)*hit.a*strength;
-        result.rgb = mix(scene.rgb,hit.rgb,weight);
+        result.rgb = mix(result.rgb,hit.rgb,weight);
     }
     result.a = depthKey(z);
     if (!u_valid) return;
@@ -72,7 +81,7 @@ void main() {
     // Samples inside that margin cannot clip. Avoid four reads in stable areas.
     vec3 clipped = history.rgb;
     if (any(greaterThan(abs(history.rgb-result.rgb),vec3(.002))))
-        clipped = clipHistory(history.rgb,result.rgb);
+        clipped = clipHistory(history.rgb,result.rgb,shade);
     float motion = length((oldUV-uv)/u_texel);
     float weight = mix(player ? .78 : .87,.29,smoothstep(.45,15.,motion));
     weight *= 1.-smoothstep(.0025,.006,mismatch);

@@ -4,6 +4,7 @@ in vec2 tex;
 in vec3 normal;
 in vec3 ray;
 in vec3 panel;
+in vec4 indirectLight;
 in vec4 tint;
 uniform sampler2D u_tex, u_floor;
 uniform highp samplerCube u_environment, u_local;
@@ -16,6 +17,9 @@ uniform vec4 u_poolPlane;
 uniform mat4 u_puddleVP;
 uniform sampler2D u_pavement;
 uniform vec2 u_roadParams;
+uniform float u_looseRoad;
+uniform vec4 u_trail; // centre in simulation XZ, seconds modulo 64, 0 off / 1 detail / 2 live
+uniform int u_groundSet;
 uniform float u_capture;
 in vec3 fixedShadow, farShadow, movingShadow;
 uniform int u_resolve;
@@ -93,19 +97,19 @@ float vehicleSun(vec3 p) {
         // penumbra along long sunset shadows, retaining fine wheel detail.
         float travel=max(0.,p.z*287.-151.);
         float radius=clamp(.66+.45*travel,.66,3.3);
-        vec2 stepUV=vec2(.5,1.)*(pixel*radius);
+        vec2 stepUV=vec2(.5,.75)*(pixel*radius);
         vec3 a=vec3(stepUV*vec2(.97,.24),0.);
         vec3 b=vec3(stepUV*vec2(-.69,.72),0.);
         vec3 c=vec3(stepUV*vec2(.28,.96),0.);
-        vec3 q=vec3(.5*uv.x,uv.y,p.z-.000012);
+        vec3 q=vec3(.5*uv.x,.75*uv.y,p.z-.000012);
         light=.25*texture(u_moving,q)+.125*(texture(u_moving,q-a)+texture(u_moving,q+a)
                  +texture(u_moving,q-b)+texture(u_moving,q+b)
                  +texture(u_moving,q-c)+texture(u_moving,q+c));
     }
     if (u_shadowCrop.w>0.) {
-        vec3 q=vec3(.5+.5*p.x,p.y,p.z-.00005);
-        vec3 a=vec3(.24,.28,0.)*pixel;
-        vec3 b=vec3(-.14,.48,0.)*pixel;
+        vec3 q=vec3(.5+.5*p.x,.75*p.y,p.z-.00005);
+        vec3 a=vec3(.24,.21,0.)*pixel;
+        vec3 b=vec3(-.14,.36,0.)*pixel;
         float traffic=.25*(texture(u_moving,q-a)+texture(u_moving,q+a)
                           +texture(u_moving,q-b)+texture(u_moving,q+b));
         light=min(light,mix(traffic,1.,smoothstep(.35,.49,border)));
@@ -154,6 +158,59 @@ float roadRelief(vec4 detail) {
     return mix(-.012*wear-.006*groove,.002,detail.a);
 }
 
+// The HUD and both sides of the shoulder share one signed distance field.
+// Its 2.375 m samples locate the verge. The original meshes keep the exact edge.
+vec2 shoulderUV(vec2 p) { return (p+vec2(4736.,4160.))/vec2(9728.,7296.); }
+float shoulder(float sampleByte,float grit) {
+    float metres=(sampleByte*255.-128.)*.25;
+    return 1.-smoothstep(.14,2.52,abs(metres)+1.47*(grit-.5));
+}
+
+// Bend the scatter coordinates over broad irregular patches, identically on
+// both sides of a mesh boundary. Keep the small silhouettes in world metres.
+vec2 scatterBend(vec2 p) {
+    vec2 wave=abs(2.*fract(mat2(.104,.053,-.037,.081)*p)-1.);
+    return wave*wave*(3.-2.*wave);
+}
+
+// Read the surface tag and birth tick without interpolation, then filter
+// the rut walls in world space. The field rolls by whole pages, never subpixels.
+void tireRelief(vec2 p,bool road,float soft,inout vec3 c,inout vec3 n) {
+    vec2 sim=p*vec2(1.,-1.);
+    vec2 delta=abs(sim-u_trail.xy);
+    float edge=max(delta.x,delta.y);
+    if (u_trail.w<1.5 || edge>=13.9 || soft<.02) return;
+    vec2 uv=fract(sim/32.);
+    ivec2 at=ivec2(uv*768.);
+    vec2 tag=road ? texelFetch(u_ground1,at,0).ba : texelFetch(u_waterBreakup,at,0).ba;
+    if (tag.x==0. || (tag.x>.5)!=road) return;
+    float age=mod(u_trail.z-63.75*tag.y+.125,64.);
+    if (age>=16.) return;
+    vec3 wall=road ? textureLod(u_ground1,uv,0.).rgb : textureLod(u_waterBreakup,uv,0.).rgb;
+    float depth=clamp((255.*wall.b-(road ? 128. : 0.))/127.,0.,1.);
+    float press=soft*depth*(1.-smoothstep(5.,16.,age))*(1.-smoothstep(11.,13.9,edge));
+    vec2 lip=(wall.rg-.502)*vec2(1.,-1.);
+    n=normalize(n+vec3(lip.x,0.,lip.y)*(.98*press));
+    c*=1.-press*(road ? .35 : .56);
+}
+
+void roadside(vec2 p,vec2 dx,vec2 dy,float d2,inout vec3 c,inout vec3 n,inout vec4 detail) {
+    float fade=1.-smoothstep(225.,1225.,d2);
+    vec2 bend=scatterBend(p);
+    vec4 grit=textureGrad(u_weights,p*.215+bend*.145,dx*.167,dy*.167);
+    float edge=shoulder(textureLod(u_ground0,shoulderUV(p),0.).a,mix(grit.b,bend.x,.43));
+    float weight=fade*(1.-detail.a)*smoothstep(.57,.85,n.y);
+    float loose=max(u_looseRoad,edge)*weight;
+    // Work in the road albedo's display encoding. Keep the lane paint intact.
+    c=mix(c,vec3(.39,.333,.267),.67*edge*weight);
+    c*=1.+(grit.b-.5)*(.18*weight+1.39*loose);
+    vec3 dryLeaf=mix(vec3(.41,.23,.1),vec3(.78,.52,.17),bend.y);
+    c=mix(c,dryLeaf*(.64+.72*grit.b),grit.a*loose);
+    detail.b=mix(detail.b,.91,.59*loose);
+    n=normalize(n+vec3(grit.r-.502,0.,grit.g-.502)*(.17*weight+.94*loose));
+    if (u_looseRoad>0.) tireRelief(p,true,fade,c,n);
+}
+
 // Use the mesh derivatives to convert a metric offset to UV on banked roads,
 // including mirrored islands. Keep both textures on the original mip footprint.
 vec3 roadSurface(vec3 n,out vec4 detail,out vec4 sampleColor) {
@@ -176,6 +233,8 @@ vec3 roadSurface(vec3 n,out vec4 detail,out vec4 sampleColor) {
         }
     }
     sampleColor=textureGrad(u_tex,uv,a,b);
+    if (u_trail.w>.5 && d2<1225.)
+        roadside(u_eye.xz-ray.xz,x.xz,y.xz,d2,sampleColor.rgb,n,detail);
     if (abs(det)<1e-12) return n;
     vec3 t=x*b.y-y*a.y, v=y*a.x-x*b.x;
     vec2 xy=detail.rg*2.-1.;
@@ -192,6 +251,11 @@ vec3 outdoorLight(vec3 n, float sunlight, bool cutout, float visibility) {
     vec3 sky = mix(bounce,vec3(.423,.507,.630),max(n.y,0.));
     float evening = 1.-smoothstep(.095,.219,u_sunDirection.y);
     sky *= 1.-vec3(.33,.48,.31)*evening-vec3(.38,.31,.22)*u_weather.y;
+    // Relight the diffuse transport using the current sky and solar spectrum.
+    // Keep the directional shadow and local light terms separate from the sky.
+    vec3 fill=vec3(.17,.20,.25)+sunlightColor()*(.31*max(u_sunDirection.y,.08));
+    float wrap=.18+.82*clamp(.68-.63*n.y,0.,1.);
+    sky=sky*indirectLight.a+indirectLight.rgb*fill*wrap;
     float key = max(0.,.91*sunlight+.09);
     // Thin cutouts transmit part of the backlight.
     if (cutout) key += .36*max(0.,-sunlight);
@@ -297,6 +361,7 @@ vec3 clearcoat(vec3 base, vec3 probe, vec3 r, float edge, float gloss, bool glas
         float disk = 1./(1.+3300.*spread);
         // The local probe already contains the lit sky, horizon and nearby geometry.
         source = mix(source,probe,u_capture);
+        source*=mix(.37+.63*indirectLight.a,1.,.64*u_capture);
         source += sunlightColor()*(2.46*bloom*bloom + 29.*disk*disk*finish)*visibility;
     }
     return mix(base,source,fresnel*finish);
@@ -427,9 +492,9 @@ uniform vec4 u_neonShape, u_neonColor;
 uniform vec3 u_body;
 uniform vec3 u_front;
 uniform vec2 u_halfSize;
-uniform mat3 u_carAxes;
-uniform vec3 u_leftLamp,u_rightLamp;
-uniform float u_headlights;
+// HEADLAMPS
+uniform int u_lensMode;
+uniform vec4 u_lens;
 
 // The street and traffic light lists contain only nearby sources in this lens.
 vec3 roadLights(vec3 n,vec3 base,vec3 v,float gloss) {
@@ -479,30 +544,26 @@ float streetEmission() {
     return float(normal.y<-.32 && tex.y<.48);
 }
 
-// Dipped beams, evaluated on actual receivers in the player's local frame.
-// A broad shoulder surrounds each hot spot, with a much sharper upper cutoff.
-float dippedBeam(vec3 delta, vec3 n, float side) {
-    float d = -delta.z;
-    vec2 slope = delta.xy/max(.10,d);
-    vec2 angle = slope-vec2(side*.085,-.087);
-    vec2 cone = angle*vec2(2.46,4.45);
-    float radius2 = dot(cone,cone);
-    float intensity = (1.-smoothstep(.035,2.1,radius2))*(.12+1.53/(1.+6.3*radius2));
-    intensity *= 1.-smoothstep(.002,.085,slope.y);
-    float falloff = smoothstep(.1,1.1,d)*(1.-smoothstep(22.,42.,d))/(1.+.0021*d*d);
-    float facing = max(0.,-dot(n,delta))*inversesqrt(max(.01,dot(delta,delta)));
-    return intensity*falloff*facing/(.16+facing);
-}
-
-vec3 headlamps(vec3 n,vec3 albedo) {
+vec3 headlamps(vec3 n,vec3 albedo,vec3 view) {
     // Row-vector multiplication applies the inverse of the car's rotation.
     vec3 p = (u_body-ray)*u_carAxes;
+    if (u_resolve==3) {
+        // Some cars have the lenses built into existing mesh parts. Keep
+        // their own depth test, including any hardware in front of the lamp.
+        // A chrome projector can protrude through its glass cover.
+        if (u_mode!=u_lensMode && !(u_lensMode==2 && u_mode==4096)) return vec3(0.);
+        vec3 delta=vec3(abs(p.x),p.yz)-u_lens.xyz;
+        float radial=dot(delta,delta)/(u_lens.w*u_lens.w);
+        float core=1.-smoothstep(.13,1.,radial);
+        float facing=smoothstep(.24,.89,-dot(view,u_carAxes[2]));
+        return vec3(4.7,4.32,3.78)*(core*facing*u_headlights);
+    }
     float depth = min(u_leftLamp.z,u_rightLamp.z)-p.z;
-    if (depth<0. || depth>42. || abs(p.x)>1.6+.69*depth) return vec3(0.);
+    if (depth<.32 || depth>48. || abs(p.x)>1.+.70*depth) return vec3(0.);
     vec3 localNormal = n*u_carAxes;
-    float energy = dippedBeam(p-u_leftLamp,localNormal,-1.)
-                 + dippedBeam(p-u_rightLamp,localNormal,1.);
-    return (albedo+.008)*vec3(4.75,4.38,3.68)*(u_headlights*energy);
+    float energy = dippedBeam(p-u_leftLamp,localNormal,-1.,false)
+                 + dippedBeam(p-u_rightLamp,localNormal,1.,false);
+    return (albedo+.008)*vec3(4.85,4.48,3.89)*(u_headlights*energy);
 }
 
 // The upward-facing depth texture stores the lowest surface over each point.
@@ -543,8 +604,57 @@ float footprint(vec2 point) {
     return length(outside)-.36;
 }
 out vec4 result;
-// Both terrain passes use the same two strongest filtered mask channels.
-vec3 terrain(vec2 p,out float sand) {
+// Reorient each projected slope into the receiver plane. A neutral sample
+// leaves even a diagonal cliff normal unchanged across projection seams.
+void rockRelief(sampler2D grain,vec3 p,vec3 x,vec3 y,float amount,inout vec3 c,inout vec3 n) {
+    vec3 w=n*n;
+    w*=w;
+    w/=dot(w,vec3(1.));
+    p*=.03125;
+    x*=.03125;
+    y*=.03125;
+    vec3 a=textureGrad(grain,p.zy,x.zy,y.zy).rgb-.502;
+    vec3 b=textureGrad(grain,p.xz,x.xz,y.xz).rgb-.502;
+    vec3 d=textureGrad(grain,p.xy,x.xy,y.xy).rgb-.502;
+    vec3 slope=w.x*vec3(0.,a.g,a.r)+w.y*vec3(b.r,0.,b.g)+w.z*vec3(d.r,d.g,0.);
+    n=normalize(n+1.62*amount*(slope-n*dot(slope,n)));
+    c*=1.+1.21*amount*dot(w,vec3(a.b,b.b,d.b));
+}
+
+void looseGround(vec3 p,vec3 x,vec3 y,float d2,vec4 layers,inout vec3 c,inout vec3 n) {
+    float beachWeight=u_groundSet==1 ? layers.r : 0.;
+    float grass=layers.a+(u_groundSet==0 ? layers.r : 0.);
+    float stone=u_groundSet==1 ? layers.g : u_groundSet==2 ? layers.g+layers.b : .61*layers.b;
+    float rock=max(stone,1.-smoothstep(.38,.84,n.y))*(1.-smoothstep(6400.,32400.,d2));
+    if (rock>.03) rockRelief(u_pavement,p,x,y,rock,c,n);
+    if (d2>=2304.) return;
+    float near=1.-smoothstep(324.,2304.,d2);
+    vec2 bend=scatterBend(p.xz);
+    vec4 grit=textureGrad(u_pavement,p.xz*.215+bend*.145,x.xz*.167,y.xz*.167);
+    vec4 bank=textureGrad(u_pavement,p.zx*.058,x.zx*.058,y.zx*.058);
+    float edge=shoulder(textureLod(u_probe,shoulderUV(p.xz),0.).a,mix(grit.b,bend.x,.43))
+               *smoothstep(.48,.88,n.y);
+    float loose=near*(1.-.78*beachWeight)*(1.-.72*grass);
+    float fragments=max(loose,near*edge);
+    float leaf=grit.a*near*max(edge,grass)*(.67+.33*bank.b);
+    float dirt=clamp(1.-stone-beachWeight-.85*grass,0.,1.);
+    float mud=u_weather.w*near*max(dirt+grass*(.39-.3*bend.y),.59*edge);
+    // Both road and verge converge towards the same eroded shoulder colour.
+    c*=1.+grass*near*vec3(.52,.29,.13)*(bend.x+.47*bend.y-.735);
+    c=mix(c,vec3(.126,.091,.058),.79*edge*near);
+    c*=mix(vec3(1.),vec3(.62,.49,.41),mud);
+    c*=1.+(grit.b-.502)*(.29*near+1.47*fragments)+(bank.b-.502)*.48*near;
+    float pebble=smoothstep(.63,.8,grit.b)*max(near*edge,.36*fragments);
+    c=mix(c,vec3(.34,.294,.239)*(.48+.67*bank.b),pebble);
+    vec3 dryLeaf=mix(vec3(.14,.043,.01),vec3(.57,.236,.024),bend.y);
+    c=mix(c,dryLeaf*(.55+.92*grit.b),leaf);
+    vec2 tilt=(grit.rg-.502)*(.32*near+fragments)+(bank.gr-.502)*(.31*fragments);
+    n=normalize(n+vec3(tilt.x,0.,tilt.y));
+    tireRelief(p.xz,false,clamp(beachWeight+mud+.31*grass*u_weather.w,0.,1.),c,n);
+}
+
+// Preserve the two strongest layers in Legacy and on distant batches.
+vec3 terrain(vec2 p,out float sand,inout vec3 n) {
     vec2 st=p*.001+vec2(0.,1.);
     vec4 w=texture(u_weights,(st*511.+.5)/512.);
     sand=w.r;
@@ -556,6 +666,17 @@ vec3 terrain(vec2 p,out float sand) {
                    2.-beatR.y-beatG.x+beatB, 3.-beatR.z-beatG.y-beatB);
     vec4 pair=w*step(rank,vec4(1.));
     pair/=max(dot(pair,vec4(1.)),.001);
+    vec3 x=-dFdx(ray),y=-dFdy(ray);
+    vec3 point=u_eye-ray;
+    float d2=dot(ray,ray);
+    if (u_trail.w>.5 && d2<6400.) {
+        // Keep transitional paint channels at their authored positions, then
+        // break up the margins with stationary, filtered gravel and soil.
+        vec3 fleck=textureGrad(u_pavement,point.xz*.096,x.xz*.096,y.xz*.096).rgb-.502;
+        vec4 allLayers=w*max(1.+1.54*vec4(fleck,-fleck.b),.15);
+        allLayers/=max(.001,dot(allLayers,vec4(1.)));
+        pair=mix(allLayers,pair,smoothstep(1600.,6400.,d2));
+    }
     // Use the weighted footprint for both layers. Differentiating the
     // selected UVs would pick a coarser mip wherever the ranking changes.
     float density=dot(pair,u_scale);
@@ -565,6 +686,7 @@ vec3 terrain(vec2 p,out float sand) {
     if (pair.y>0.) c+=textureGrad(u_ground1,p*u_scale.y,dx,dy).rgb*pair.y;
     if (pair.z>0.) c+=textureGrad(u_ground2,p*u_scale.z,dx,dy).rgb*pair.z;
     if (pair.w>0.) c+=textureGrad(u_ground3,p*u_scale.w,dx,dy).rgb*pair.w;
+    if (u_trail.w>.5 && d2<32400.) looseGround(point,x,y,d2,pair,c,n);
     return c;
 }
 
@@ -812,7 +934,7 @@ void main() {
     float sand=0.;
     vec3 n=normalize(normal);
     if (pavement) n=roadSurface(n,detail,sampleColor);
-    else if (ground) sampleColor=vec4(terrain((u_eye.xz-u_origin)-ray.xz,sand),1.);
+    else if (ground) sampleColor=vec4(terrain((u_eye.xz-u_origin)-ray.xz,sand,n),1.);
     else sampleColor=texture(u_tex,tex);
     vec4 albedo = ground ? sampleColor : sampleColor * tint;
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
@@ -839,6 +961,11 @@ void main() {
     }
     vec3 v = normalize(ray);
     vec3 diffuse = ground ? albedo.rgb : linearRGB(albedo.rgb);
+    if ((u_mode & 262144)!=0 && u_trail.w>.5) {
+        float rock=1.-smoothstep(8100.,40000.,dot(ray,ray));
+        vec3 x=-dFdx(ray),y=-dFdy(ray);
+        if (rock>0.) rockRelief(u_weights,u_eye-ray,x,y,rock,diffuse,n);
+    }
     float film=0., glint=0.;
     if (u_enhanced && ground && (u_mode & 268435456)!=0) film=beach(sand,diffuse,n,glint);
     bool painted = (u_mode & 4)!=0 && u_paint!=0;
@@ -955,7 +1082,7 @@ void main() {
             if (ground && u_terrainRange>0. && u_night>0.)
                 color+=diffuse*ridgeLight(n,u_eye.y-ray.y)*smoothstep(160.,420.,length(ray));
             vec3 receiver = pavement ? mix(normal,n,.32) : n;
-            if (u_headlights>0.) color += headlamps(receiver,diffuse);
+            if (u_headlights>0.) color += headlamps(receiver,diffuse,v);
             if (u_night>0.) color+=vec3(3.5,1.76,.65)*streetEmission()*u_night;
             if ((u_poolCount+u_trafficCount)>0 && dot(ray,ray)<16900.) {
                 float highlightStrength=pavement ? .06+.5*u_weather.w : painted ? gloss : water.x;

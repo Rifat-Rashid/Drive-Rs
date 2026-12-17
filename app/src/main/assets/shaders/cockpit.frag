@@ -1,12 +1,16 @@
 #version 300 es
 precision highp float;
+precision highp int;
 uniform sampler2D u_face;
 uniform vec2 u_engine;
 uniform float u_light;
+uniform vec2 u_sceneScale;
 in vec3 tint,position,normal;
 in vec2 uv;
 flat in highp int kind;
 out vec4 result;
+
+// GTAO
 
 float grain(vec2 p) {
     vec3 q=fract(p.xyx*vec3(.1031,.103,.0973));
@@ -128,6 +132,9 @@ void main() {
         lit*=mix(1.,shade,smoothstep(754.,823.,-position.z));
     }
     if (kind==10) lit*=mix(.25,1.,smoothstep(-193.,82.,position.y));
+    // The cabin mesh uses millimetres. Gauge faces, text and LEDs have
+    // already returned and are never shaded by surrounding geometry.
+    lit*=1.-.23*occlusion(gl_FragCoord.xy*u_sceneScale,-.001*position.z);
     float daylight=.18+.82*sqrt(u_light);
     lit*=mix(vec3(.68,.79,1.),vec3(1.),daylight)*daylight;
     // Dials cast a faint blue pool over the rim at night.

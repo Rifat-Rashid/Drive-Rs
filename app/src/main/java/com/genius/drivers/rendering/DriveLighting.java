@@ -22,9 +22,15 @@ final class DriveLighting implements Disposable {
     private static final int PROBE_UNIT=9, STATIC_UNIT=10, CUBE_UNIT=12, CONTACT_UNIT=15;
     static final int MOVING_UNIT=11;
     private static final float CONTACT_WIDTH=18, CONTACT_HEIGHT=12;
-    private final ShaderProgram sun=program("sun"), probe=program("probe"), rain=program("rain");
+    private final ShaderProgram sun=program("sun"), probe=program("probe"), rain=Headlamps.program("rain");
     private final ShaderProgram depth=ShadowBatch.program();
     private final ShadowBatch shadows=new ShadowBatch(), player=new ShadowBatch(), undersides=new ShadowBatch();
+    private final ShadowBatch oncoming=new ShadowBatch();
+    final Headlamps headlights=new Headlamps();
+    private ShaderProgram railLight;
+    private boolean actorsChanged, lampDirty=true;
+    private CourseProps previousBarriers;
+    private RoadObjects previousRails;
     private final Matrix4 actorProjection=new Matrix4(), focused=new Matrix4();
     private final BoundingBox contactBounds=new BoundingBox();
     private final WeatherCycle weather;
@@ -40,7 +46,8 @@ final class DriveLighting implements Disposable {
     static final int VEHICLE_TILE=768;
     static final float TRAFFIC_WIDTH=62, TRAFFIC_HEIGHT=28, PLAYER_SPAN=8;
     static final float FOCUS_X=TRAFFIC_WIDTH/PLAYER_SPAN, FOCUS_Y=TRAFFIC_HEIGHT/PLAYER_SPAN;
-    private final Depth landscape=new Depth(2*CASCADE_SIZE,CASCADE_SIZE), cars=new Depth(2*VEHICLE_TILE,VEHICLE_TILE);
+    private final Depth landscape=new Depth(2*CASCADE_SIZE,CASCADE_SIZE),
+            cars=new Depth(2*VEHICLE_TILE,VEHICLE_TILE+Headlamps.HEIGHT);
     private final Clearance contacts=new Clearance();
     private final OrthographicCamera underneath=new OrthographicCamera();
     private final LocalCube reflections=new LocalCube();
@@ -116,7 +123,7 @@ final class DriveLighting implements Disposable {
     }
 
     DriveLighting(WeatherCycle weather) {
-        ocean=new CoastalWater(weather);
+        ocean=new CoastalWater(weather,headlights);
         this.weather=weather;
         lens.near=.22f;
         lens.far=CUBE_FAR;
@@ -208,6 +215,7 @@ final class DriveLighting implements Disposable {
         gl.glEnable(GL20.GL_POLYGON_OFFSET_FILL);
         gl.glPolygonOffset(1.3f,2);
         int changes=tiles.sync(scene,fixed,distant,reflected,center,lastCenter);
+        lampDirty|=cars.dirty || changes!=0;
         if ((changes&LightingScene.ROAD)!=0) puddleImage=null;
         if (resetProbe(center.dst2(position),(changes&LightingScene.CUBE)!=0 || reflections.dirty)) {
             face=filled=0;
@@ -259,19 +267,86 @@ final class DriveLighting implements Disposable {
     void endShadows() {
         boolean trafficChanged=shadows.update(moving);
         boolean playerChanged=player.update(moving);
+        actorsChanged=trafficChanged || playerChanged;
+    }
+
+    /** Collect an independent list, including traffic outside the directional
+     * shadow frustum. The emitting car must never occlude its own lamps. */
+    boolean beginHeadlights(Showcase model,Matrix4 pose,float power) {
+        if (!model.project(headlights,pose,power)) {
+            lampDirty=true;
+            finishAtlas(null,null,null,null,false);
+            return false;
+        }
+        pass=headlights.left;
+        oncoming.begin(pass,lampDirty);
+        return true;
+    }
+
+    void endHeadlights(List<Geometry> scene,CloseFoliage foliage,RoadObjects rails,CourseProps barriers) {
+        boolean changed=oncoming.update(headlights.left);
+        if (rails!=null) changed|=rails.update();
+        changed|=rails!=previousRails || barriers!=previousBarriers;
+        previousRails=rails;
+        previousBarriers=barriers;
+        finishAtlas(scene,foliage,rails,barriers,changed);
+        lampDirty=false;
+    }
+
+    private void lampTile(int x,Camera view,List<Geometry> scene,CloseFoliage foliage,
+                          RoadObjects rails,CourseProps barriers) {
         GL20 gl=Gdx.gl;
-        if (trafficChanged || playerChanged) {
-            // Clear the entire atlas, including a vacated traffic tile, in one pass.
-            // Each actor is rasterized once. Keep its contact projection separate.
+        gl.glViewport(x,VEHICLE_TILE,VEHICLE_TILE,Headlamps.HEIGHT);
+        start(view,sun);
+        boolean trees=foliage!=null && foliage.hasTrees();
+        Vector3 eye=headlights.origin;
+        if (trees) sun.setUniformf("u_treeZone",eye.x,eye.z,CloseFoliage.FADE_START);
+        scenery(scene,trees);
+        if (trees) foliage.castTrees(view,sun,eye);
+        oncoming.draw(depth,view.combined);
+        if (rails!=null) rails.cast(view);
+        if (barriers!=null) barriers.cast(view);
+        gl.glDisable(GL20.GL_CULL_FACE);
+    }
+
+    ShaderProgram railLight() {
+        if (railLight==null) railLight=Headlamps.program("guard");
+        railLight.bind();
+        headlights.bind(railLight);
+        return railLight;
+    }
+
+    private void finishAtlas(List<Geometry> scene,CloseFoliage foliage,RoadObjects rails,
+                             CourseProps barriers,boolean lampsChanged) {
+        GL20 gl=Gdx.gl;
+        if (actorsChanged || lampsChanged) {
+            // A single render pass on tile-based GPUs. When parked, preserve
+            // the row whose casters and projection have not changed.
+            cars.begin();
+            boolean partial=scene!=null && actorsChanged!=lampsChanged;
+            if (partial) {
+                gl.glEnable(GL20.GL_SCISSOR_TEST);
+                gl.glScissor(0,actorsChanged ? 0 : VEHICLE_TILE,2*VEHICLE_TILE,
+                        actorsChanged ? VEHICLE_TILE : Headlamps.HEIGHT);
+            }
+            gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
+            if (partial) gl.glDisable(GL20.GL_SCISSOR_TEST);
+        }
+        if (actorsChanged) {
             actorProjection.set(moving.combined);
             focus(focused,actorProjection);
-            cars.begin();
-            gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
             gl.glViewport(VEHICLE_TILE,0,VEHICLE_TILE,VEHICLE_TILE);
             shadows.draw(depth,actorProjection);
             gl.glViewport(0,0,VEHICLE_TILE,VEHICLE_TILE);
             gl.glPolygonOffset(1f,2);
             player.draw(depth,focused);
+        }
+        if (lampsChanged) {
+            gl.glPolygonOffset(1.15f,2);
+            lampTile(0,headlights.left,scene,foliage,rails,barriers);
+            lampTile(VEHICLE_TILE,headlights.right,scene,foliage,rails,barriers);
+        }
+        if (actorsChanged || lampsChanged) {
             cars.end();
             cars.dirty=false;
         }
@@ -438,13 +513,15 @@ final class DriveLighting implements Disposable {
     }
 
     boolean inView(float x,float y,float z) {
-        return pass.frustum.sphereInFrustum(x,y,z,5);
+        return pass.frustum.sphereInFrustum(x,y,z,5)
+                || (pass==headlights.left && headlights.right.frustum.sphereInFrustum(x,y,z,5));
     }
 
     ShaderProgram casterShader() { return program; }
     ShadowBatch shadowBatch(boolean ownCar) {
         if (program!=depth) return null;
         if (pass==underneath) return undersides;
+        if (pass==headlights.left) return oncoming;
         return ownCar ? player : shadows;
     }
 
@@ -516,13 +593,14 @@ final class DriveLighting implements Disposable {
         gl.glEnable(GL20.GL_BLEND);
         gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
         rain.bind();
+        headlights.bind(rain);
         rain.setUniformMatrix("u_viewProjection",camera.combined);
         rain.setUniformf("u_eye",camera.position);
         rain.setUniformf("u_viewport",camera.viewportWidth,camera.viewportHeight);
         rain.setUniformf("u_velocity",vx,vy,vz);
         rain.setUniformf("u_time",weather.phase*WeatherCycle.PERIOD);
         rain.setUniformf("u_rain",weather.rain);
-        gl.glDrawArrays(GL20.GL_TRIANGLES,0,3*2600);
+        gl.glDrawArrays(GL20.GL_TRIANGLES,0,3*(headlights.active()?3900:2600));
         gl.glDisable(GL20.GL_BLEND);
         gl.glDepthMask(true);
     }
@@ -546,6 +624,7 @@ final class DriveLighting implements Disposable {
         sun.dispose();
         probe.dispose();
         rain.dispose();
+        if (railLight!=null) railLight.dispose();
         shafts.dispose();
         ocean.dispose();
         tiles.clear();

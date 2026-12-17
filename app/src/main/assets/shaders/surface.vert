@@ -20,6 +20,9 @@ out vec4 tint;
 uniform highp int u_mode;
 uniform vec2 u_origin;
 uniform highp sampler2D u_ground0;
+uniform highp sampler2D u_irradiance;
+uniform bool u_hasIrradiance;
+out vec4 indirectLight;
 uniform vec2 u_wind; // one turn per weather cycle, strength
 uniform int u_bendCount;
 uniform vec4 u_bendBounds;
@@ -87,7 +90,36 @@ vec3 inWind(vec3 p) {
     if (type==6 || type==1 || type==2) return brushed(p,wind,type,weight);
     return wind;
 }
+// Sample the same stationary probes for the body, traffic and world. The guide
+// texels are twice as wide as the transport texels. Deck height is stored as
+// a coverage-weighted moment so a bridge does not develop sloping edges.
+vec4 transport(vec3 p,vec3 n) {
+    const vec4 neutral=vec4(0.,0.,0.,1.);
+    float d2=dot(ray,ray);
+    if (!u_hasIrradiance || d2>=90000.) return neutral;
+    vec2 uv=p.xz*vec2(1./10000.,-1./7000.)+vec2(.5,3./7.);
+    uv=clamp(uv,vec2(.5/960.,.5/672.),1.-vec2(.5/960.,.5/672.));
+    vec4 field=textureLod(u_irradiance,uv*vec2(1.,2./3.),0.);
+    vec2 page=uv*vec2(.5,1./3.)+vec2(0.,2./3.);
+    vec4 guide=textureLod(u_irradiance,page,0.);
+    vec4 deck=textureLod(u_irradiance,page+vec2(.5,0.),0.);
+    const vec2 scale=vec2(510.,255./128.);
+    float floorY=dot(guide.rg,scale)-16.;
+    float overhead=dot(deck.rg,scale)/max(deck.b,.001)-16.;
+    float bridge=smoothstep(.15,.85,deck.b)*smoothstep(1.4,4.,overhead-p.y);
+    float shelter=max(bridge,smoothstep(2.7,8.,floorY-p.y));
+    float altitude=p.y-max(floorY,mix(floorY,overhead,smoothstep(.25,.8,deck.b)));
+    float weight=(1.-smoothstep(14400.,90000.,d2))*(1.-smoothstep(4.,28.,altitude));
+    float sky=field.a*(1.-.78*shelter);
+    // Directional first moment of blocked sky. A door facing a wall receives
+    // more of that wall's return than the far door or an upward-facing roof.
+    float facing=clamp(dot(n.xz,guide.ba*2.-1.),-.68,.68);
+    vec3 bounce=field.rgb*((1.+facing)*(.46+.54*deck.a)*(1.-.93*shelter)/1.7);
+    return mix(neutral,vec4(bounce,sky),weight);
+}
+
 void main() {
+    indirectLight=vec4(0.,0.,0.,1.);
     if ((u_mode & 536870912)!=0) {
         // Shared 500 m tile. Consecutive texels are 7.8125 m apart in the
         // original height field. Reverse simulation Z into the camera frame.
@@ -134,6 +166,7 @@ void main() {
     normal = mat3(model) * a_normal;
     tint = a_color;
     if (u_enhanced && !u_garage) {
+        indirectLight=transport(world.xyz,normal);
         fixedShadow=(u_fixedVP*world).xyz*.5+.5;
         farShadow=(u_farVP*world).xyz*.5+.5;
         movingShadow=(u_movingVP*world).xyz*.5+.5;

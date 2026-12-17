@@ -9,6 +9,7 @@ import com.badlogic.gdx.graphics.glutils.PixmapTextureData;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.VehicleState;
+import com.genius.drivers.rendering.RoadDistance;
 import com.genius.drivers.progression.DriftEvent;
 import com.genius.drivers.progression.PickupEvent;
 import com.genius.drivers.progression.WorldProgress;
@@ -29,9 +30,7 @@ final class Minimap implements Disposable {
         shader=new ShaderProgram(Gdx.files.internal("shaders/type.vert"),
                 Gdx.files.internal("shaders/minimap.frag"));
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
-        // Single-channel PNG. libGDX maps grayscale bytes to GL_ALPHA.
-        roads=new Texture(Gdx.files.internal("local/map/roads.png"),false);
-        roads.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
+        roads=RoadDistance.acquire();
     }
 
     private void setCourse(DriftEvent next) {
@@ -157,7 +156,10 @@ final class Minimap implements Disposable {
 
     @Override public void dispose() {
         setCourse(null);
-        if (roads!=null) roads.dispose();
+        if (roads!=null) {
+            RoadDistance.release(roads);
+            roads=null;
+        }
         if (shader!=null) shader.dispose();
     }
 }

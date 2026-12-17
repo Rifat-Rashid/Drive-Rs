@@ -129,8 +129,9 @@ final class RoadObjects implements Disposable {
         basis[base+6]=axis.x; basis[base+7]=axis.y; basis[base+8]=axis.z;
     }
 
-    void draw(Camera camera,float brightness) {
-        if (scene==null) return;
+    boolean update() {
+        if (scene==null) return false;
+        boolean changed=reset;
         if (meshes==null) {
             meshes=new CourseProps[models.size];
             int i=0;
@@ -145,7 +146,18 @@ final class RoadObjects implements Disposable {
         }
         int count=scene.readFences(changes);
         for (int i=0;i<count*9;i+=9) place((int)changes[i],changes,i+1,changes[i+8]!=0);
-        for (CourseProps mesh:meshes) mesh.draw(camera,brightness);
+        return changed || count!=0;
+    }
+
+    void cast(Camera camera) {
+        if (scene!=null) for (CourseProps mesh:meshes) mesh.cast(camera);
+    }
+
+    void draw(Camera camera,float brightness,DriveLighting lighting) {
+        if (scene==null) return;
+        // Active lamps already synchronized the rail poses before casting.
+        if (lighting==null || !lighting.headlights.active()) update();
+        for (CourseProps mesh:meshes) mesh.draw(camera,brightness,lighting);
     }
 
     @Override public void dispose() {

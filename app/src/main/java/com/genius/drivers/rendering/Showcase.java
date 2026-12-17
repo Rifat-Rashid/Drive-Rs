@@ -31,7 +31,36 @@ public final class Showcase implements Disposable {
     private ShaderProgram light, glow, drivingGlow;
     private Texture noise, background;
     private float[] emission;
+    private Lens lens;
     private float elapsed;
+
+    // Six models have projector transforms but no separate emission mesh.
+    // Centres are the measured intersections with the actual lens faces in
+    // render metres. Use the material as a second mask, never light bodywork.
+    static final class Lens {
+        final int material;
+        final float x,y,z,radius;
+
+        private Lens(int material,float x,float y,float z,float radius) {
+            this.material=material;
+            this.x=x;
+            this.y=y;
+            this.z=z;
+            this.radius=radius;
+        }
+
+        static Lens forCar(String id) {
+            switch (id) {
+                case "Tractor": return new Lens(0,.139f,-.112f,-1.618f,.045f);
+                case "Audi_TT_Quattro_RS": return new Lens(2,.573f,.009f,-1.819f,.041f);
+                case "NISSAN180sx": return new Lens(0,.519f,-.043f,-2.024f,.059f);
+                case "VeyronSS": return new Lens(2,.582f,-.073f,-2.058f,.032f);
+                case "PaganiHuayra": return new Lens(2,.668f,.055f,-1.952f,.032f);
+                case "LaFerrari": return new Lens(4096,.753f,-.049f,-1.884f,.032f);
+                default: return null;
+            }
+        }
+    }
 
     private static final class Beam {
         final Matrix4 pose;
@@ -60,6 +89,7 @@ public final class Showcase implements Disposable {
             if (driver==null) driver = new Geometry(BASE,"driver.drz");
         }
         if (car.has("emission")) emission = car.get("emission").asFloatArray();
+        else lens=Lens.forCar(carId);
         JsonValue list = car.get("beams");
         beams = new Beam[list.size];
         int i = 0;
@@ -74,10 +104,21 @@ public final class Showcase implements Disposable {
         }
     }
 
+    private float intensity(float power) {
+        return beams==null || beams.length==0 ? 0 : power;
+    }
+
+    boolean project(Headlamps lights,Matrix4 carPose,float power) {
+        return lights.aim(carPose,leftLamp,rightLamp,intensity(power));
+    }
+
     void bindHeadlights(ShaderProgram shader,Matrix4 carPose,float power) {
-        if (beams==null || beams.length==0) power=0;
+        power=intensity(power);
         shader.setUniformf("u_headlights",power);
         if (power<=0) return;
+        Headlamps.projection(shader);
+        shader.setUniformi("u_lensMode",lens==null ? -1 : lens.material);
+        if (lens!=null) shader.setUniformf("u_lens",lens.x,lens.y,lens.z,lens.radius);
         shader.setUniformMatrix("u_carAxes",carAxes.set(carPose));
         shader.setUniformf("u_leftLamp",leftLamp);
         shader.setUniformf("u_rightLamp",rightLamp);
@@ -233,6 +274,7 @@ public final class Showcase implements Disposable {
         occupied = false;
         bulbs = null;
         emission = null;
+        lens = null;
         cone = null;
         beams = null;
     }

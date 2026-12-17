@@ -7,6 +7,8 @@ uniform highp sampler2DShadow u_moving;
 uniform vec4 u_shadowCrop;
 uniform highp sampler2D u_depth;
 uniform highp sampler2D u_wash;
+uniform highp sampler2D u_surf;
+uniform vec4 u_surfMap;
 uniform vec4 u_washMap;
 uniform vec3 u_center, u_drain;
 uniform int u_wheelCount;
@@ -28,14 +30,14 @@ float waveShadow() {
     vec2 uv=(p.xy-.5)*u_shadowCrop.xy+.5;
     float light=1.;
     if (max(abs(uv.x-.5),abs(uv.y-.5))<.49) {
-        vec3 q=vec3(.5*uv.x,uv.y,p.z-.000012);
-        vec3 stepUV=vec3(.42,.65,0.)*u_shadowCrop.z;
+        vec3 q=vec3(.5*uv.x,.75*uv.y,p.z-.000012);
+        vec3 stepUV=vec3(.42,.4875,0.)*u_shadowCrop.z;
         light=.25*(texture(u_moving,q+stepUV)+texture(u_moving,q-stepUV)
                   +texture(u_moving,q+stepUV*vec3(1.,-1.,1.))
                   +texture(u_moving,q-stepUV*vec3(1.,-1.,1.)));
     }
     if (u_shadowCrop.w>0.) {
-        float other=texture(u_moving,vec3(.5+.5*p.x,p.y,p.z-.00005));
+        float other=texture(u_moving,vec3(.5+.5*p.x,.75*p.y,p.z-.00005));
         light=min(light,mix(other,1.,smoothstep(.35,.49,border)));
     }
     return light;
@@ -103,6 +105,22 @@ void main() {
     // Break reflections along the sides of the contact wake. The wash buffer
     // has two texels per metre and stores the actual wet parts of the hull.
     float wake=distanceToEye<85. ? wash(p).a : 0.;
+    vec2 current=vec2(0.);
+    float lip=0.;
+    vec2 offset=(p-u_surfMap.xy)*u_surfMap.z;
+    if (u_surfMap.z>0. && all(lessThan(abs(offset),vec2(.5)))) {
+        vec4 field=textureLod(u_surf,offset+.5,0.);
+        float height=(field.r*255.-128.)*(u_surfMap.w/127.);
+        float influence=1.-smoothstep(.24,.47,length(offset));
+        // Keep the fast tire streaks but let the crest break on the incoming
+        // side. In the lee the quiet, lower surface refills before it foams.
+        float exposed=smoothstep(-.10,.14,height);
+        wake*=mix(1.,.09+.78*exposed,influence);
+        lip=smoothstep(.015,.83,field.a);
+        current=(field.gb-.5)*(8.*influence)*max(lip,wake);
+        slope+=current*.035+lip*(textureLod(u_detail,p*.31-motion,1.).rg-.485);
+        wake=max(wake,lip);
+    }
     if (wake>.005) {
         vec2 spread=vec2(wash(p-vec2(.35,0.)).a-wash(p+vec2(.35,0.)).a,
                          wash(p-vec2(0.,.35)).a-wash(p+vec2(0.,.35)).a);
@@ -139,9 +157,19 @@ void main() {
         vec2 q=p*.19+vec2(.04,-.021)*u_clock;
         vec2 froth=textureLod(u_detail,q,1.).rg-.485;
         vec2 bubbles=textureLod(u_detail,q*2.7+vec2(0.,.08*u_clock),1.).gr-.485;
+        if (lip>.005) {
+            // Cross-fade two staggered advection intervals. The filaments
+            // slide with the deflected current without stretching indefinitely.
+            float t=fract(u_clock*1.7);
+            vec2 flow=.31*current;
+            vec2 drift=mix(textureLod(u_detail,p*.53-flow*(t-.5),1.).gr,
+                           textureLod(u_detail,p*.53-flow*(fract(t+.5)-.5),1.).gr,
+                           abs(2.*t-1.))-.485;
+            bubbles=mix(bubbles,drift,smoothstep(0.,.42,lip));
+        }
         float lace=clamp(.44+dot(froth,vec2(9.,-8.))+dot(bubbles,vec2(11.,-7.)),0.,1.);
         float edge=1.-smoothstep(.018,.14+.14*lace,depth);
-        float foam=max(.72*edge,wake)*(.21+.77*lace)*(1.-smoothstep(48.,185.,distanceToEye));
+        float foam=max(.72*edge,wake)*(.21+.77*lace+.28*lip*(1.-lace))*(1.-smoothstep(48.,185.,distanceToEye));
         vec3 white=vec3(.83,.94,.96)*(1.-.33*u_sky.y)*(1.-.76*u_sky.z);
         color=mix(color,white*shade,foam);
         through*=1.-foam;

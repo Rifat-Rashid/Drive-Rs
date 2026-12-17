@@ -5,9 +5,11 @@ import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Camera;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.Mesh;
+import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.VertexAttribute;
 import com.badlogic.gdx.graphics.VertexAttributes;
+import com.badlogic.gdx.graphics.glutils.PixmapTextureData;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.math.collision.BoundingBox;
@@ -16,11 +18,12 @@ import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.physics.VehicleConfig;
 import com.genius.drivers.physics.VehicleState;
+import com.genius.drivers.simulation.RaceField;
+import com.genius.drivers.traffic.TrafficSystem;
 
 /** A single continuous wave grid replaces the static sea faces in Enhanced views. */
 final class CoastalWater implements Disposable {
     private static final String BASE="local/coast/";
-    private static final int RADIUS=100, SIDE=2*RADIUS+1;
     private static final String[] FIELDS={"amplitude","directionAB","directionCD","frequency",
             "speed","steepness","bumpTiling","bumpSpeed01","bumpSpeed23"};
     private final BoundingBox bounds=new BoundingBox();
@@ -31,15 +34,21 @@ final class CoastalWater implements Disposable {
     private Mesh grid;
     private Texture detail,bathymetry;
     private final WeatherCycle weather;
+    private final Headlamps lights;
     private Shoreline shore;
-    private WaterSpray spray;
+    private WaterSpray spray,road;
+    private SurfField surf;
+    private Texture current;
+    private Pixmap pixels;
+    private boolean changed;
     private static final int SPAN=160, SIZE=2*SPAN;
     private RenderTarget film, next;
     private Texture image;
     private float previousX, previousZ, previousTime;
 
-    CoastalWater(WeatherCycle weather) {
+    CoastalWater(WeatherCycle weather,Headlamps lights) {
         this.weather=weather;
+        this.lights=lights;
         FileHandle file=Gdx.files.internal(BASE+"ocean.json");
         if (!file.exists()) return;
         JsonValue data=new JsonReader().parse(file);
@@ -67,14 +76,25 @@ final class CoastalWater implements Disposable {
 
     boolean available() { return center!=null; }
 
-    Shoreline step(WorldStream world,VehicleState s,VehicleConfig car,float dt) {
+    Shoreline step(WorldStream world,VehicleState s,VehicleConfig car,float dt,TrafficSystem traffic,
+                   RaceField field,boolean covered) {
         if (shore==null) return null;
+        if (weather.wet>.15f || (road!=null && road.live>0)) {
+            if (road==null) road=new WaterSpray();
+            road.stepRoad(world,s,traffic,field,weather.wet,dt,covered);
+        }
         shore.advance(world,dt);
         shore.inRange=shore.nearby(s.x,s.z,6);
         if (shore.inRange && Math.abs(s.y-shore.level)<6) {
-            if (spray==null) spray=new WaterSpray();
+            if (surf==null) surf=new SurfField();
+            if (spray==null) spray=new WaterSpray(surf);
+            surf.step(shore,s,car,dt);
             spray.step(shore,s,car,dt);
-        } else if (spray!=null) spray.reset();
+            changed=surf.active;
+        } else if (spray!=null) {
+            spray.reset();
+            surf.reset();
+        }
         return (shore.inRange && s.y<shore.level+6) || world.hasSandNear(s.x,s.z) ? shore : null;
     }
 
@@ -82,11 +102,14 @@ final class CoastalWater implements Disposable {
 
     void reset() {
         if (spray!=null) spray.reset();
+        if (surf!=null) surf.reset();
+        if (road!=null) road.reset();
         image=null;
     }
 
     void drawSpray(Camera view) {
-        if (spray!=null) spray.draw(view,detail,weather);
+        if (spray!=null && spray.live>0) spray.draw(view,noise(),weather,lights);
+        if (road!=null && road.live>0) road.draw(view,noise(),weather,lights);
     }
 
     void keepAboveWater(Camera camera,VehicleState s) {
@@ -127,32 +150,52 @@ final class CoastalWater implements Disposable {
         return 2*offset+Math.copySign(.25f*extra*extra,offset);
     }
 
-    private void prepare() {
-        shader=new ShaderProgram(Gdx.files.internal("shaders/ocean.vert"),Gdx.files.internal("shaders/ocean.frag"));
-        if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
+    private Texture noise() {
+        if (detail!=null) return detail;
         detail=new Texture(Gdx.files.internal(BASE+"normal.png"),true);
         detail.setWrap(Texture.TextureWrap.Repeat,Texture.TextureWrap.Repeat);
         detail.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
+        return detail;
+    }
+
+    private void prepare() {
+        shader=new ShaderProgram(Gdx.files.internal("shaders/ocean.vert"),Gdx.files.internal("shaders/ocean.frag"));
+        if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
+        noise();
         bathymetry=new Texture(Gdx.files.internal(BASE+"depth.png"));
         bathymetry.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
-        float[] xy=new float[SIDE*SIDE*2];
-        short[] triangles=new short[(SIDE-1)*(SIDE-1)*6];
-        int k=0;
-        for (int y=0;y<SIDE;y++) for (int x=0;x<SIDE;x++) {
-            int a=y*SIDE+x;
-            xy[2*a]=coordinate(x-RADIUS);
-            xy[2*a+1]=coordinate(y-RADIUS);
-            if (x+1==SIDE || y+1==SIDE) continue;
-            triangles[k++]=(short)a;
-            triangles[k++]=(short)(a+1);
-            triangles[k++]=(short)(a+SIDE);
-            triangles[k++]=(short)(a+1);
-            triangles[k++]=(short)(a+SIDE+1);
-            triangles[k++]=(short)(a+SIDE);
+        SurfGrid sea=new SurfGrid();
+        grid=new Mesh(true,sea.xy.length/2,sea.triangles.length,new VertexAttribute(VertexAttributes.Usage.Position,2,"a_position"));
+        grid.setVertices(sea.xy);
+        grid.setIndices(sea.triangles);
+    }
+
+    private boolean disturbed() { return surf!=null && surf.active; }
+
+    private void bindSurf() {
+        if (!disturbed()) {
+            shader.setUniformf("u_surfMap",0,0,0,0);
+            shader.setUniformi("u_surf",3);
+            return;
         }
-        grid=new Mesh(true,SIDE*SIDE,triangles.length,new VertexAttribute(VertexAttributes.Usage.Position,2,"a_position"));
-        grid.setVertices(xy);
-        grid.setIndices(triangles);
+        // Upload once before the wash. The mirror and main view use the
+        // same texture. Retain the pixels for GL context restoration.
+        int size=SurfField.SIZE;
+        if (pixels==null) pixels=new Pixmap(size,size,Pixmap.Format.RGBA8888);
+        if (changed) surf.pack(pixels.getPixels());
+        if (current==null) {
+            current=new Texture(new PixmapTextureData(pixels,null,false,false,true));
+            current.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
+            changed=false;
+        }
+        current.bind(4);
+        if (changed) {
+            Gdx.gl.glTexSubImage2D(GL20.GL_TEXTURE_2D,0,0,0,size,size,GL20.GL_RGBA,
+                    GL20.GL_UNSIGNED_BYTE,pixels.getPixels());
+            changed=false;
+        }
+        shader.setUniformi("u_surf",4);
+        shader.setUniformf("u_surfMap",surf.x,surf.z,1f/(size*SurfField.CELL),SurfField.RANGE);
     }
 
     private void waves(boolean write) {
@@ -165,6 +208,7 @@ final class CoastalWater implements Disposable {
         shader.setUniform3fv("u_intensity",intensity,0,3);
         for (int i=0;i<FIELDS.length;i++) shader.setUniform4fv("u_"+FIELDS[i],vectors[i],0,4);
         shader.setUniformf("u_washMap",previousX,previousZ,image==null ? 0f : 1f/SPAN,write ? 2f/SPAN : 0f);
+        bindSurf();
         shader.setUniformi("u_wash",3);
         (image==null ? detail : image).bind(3);
     }
@@ -220,7 +264,10 @@ final class CoastalWater implements Disposable {
         if (spray==null) shader.setUniformi("u_wheelCount",0);
         else spray.stamp(shader);
         // The middle 92 rows include the maximum horizontal displacement.
-        grid.render(shader,GL20.GL_TRIANGLES,(RADIUS-46)*(SIDE-1)*6,92*(SIDE-1)*6);
+        if (disturbed()) {
+            grid.render(shader,GL20.GL_TRIANGLES,SurfGrid.INNER,SurfGrid.WASH-SurfGrid.INNER);
+            grid.render(shader,GL20.GL_TRIANGLES,SurfGrid.COARSE,SurfGrid.FINE);
+        } else grid.render(shader,GL20.GL_TRIANGLES,0,SurfGrid.WASH);
         next.end();
         RenderTarget old=film;
         film=next;
@@ -258,18 +305,23 @@ final class CoastalWater implements Disposable {
         // Transmit a little of the actual seabed near shore. Zero alpha is
         // static scenery in the temporal buffer, never player or vehicle glass.
         gl.glBlendFuncSeparate(GL20.GL_ONE,GL20.GL_ONE_MINUS_SRC_ALPHA,GL20.GL_ZERO,GL20.GL_ZERO);
-        grid.render(shader,GL20.GL_TRIANGLES);
+        int start=disturbed() ? SurfGrid.INNER : 0;
+        int end=SurfGrid.COARSE+(disturbed() ? SurfGrid.FINE : 0);
+        grid.render(shader,GL20.GL_TRIANGLES,start,end-start);
         gl.glDisable(GL20.GL_BLEND);
         gl.glEnable(GL20.GL_CULL_FACE);
     }
 
     @Override public void dispose() {
         if (spray!=null) spray.dispose();
+        if (road!=null) road.dispose();
         if (film!=null) film.dispose();
         if (next!=null) next.dispose();
         if (shader!=null) shader.dispose();
         if (grid!=null) grid.dispose();
         if (bathymetry!=null) bathymetry.dispose();
         if (detail!=null) detail.dispose();
+        if (current!=null) current.dispose();
+        if (pixels!=null) pixels.dispose();
     }
 }

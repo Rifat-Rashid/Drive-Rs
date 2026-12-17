@@ -6,6 +6,10 @@ uniform vec3 u_eye, u_velocity;
 uniform vec2 u_viewport;
 uniform float u_time, u_rain;
 out float opacity;
+flat out float illumination;
+
+uniform highp sampler2DShadow u_moving;
+// HEADLAMPS
 
 // One tapered triangle per drop. Hash the triangle number to avoid a dynamic
 // vertex buffer or a stream of random numbers on the CPU.
@@ -23,10 +27,26 @@ void main() {
     // the rain to the camera. Opacity fades at all six faces of the cell.
     vec3 cell = vec3(24.,16.,24.);
     vec3 p = mod(drop*cell+wind*u_time-u_eye,cell)-.5*cell;
-    vec4 head = u_viewProjection*vec4(u_eye+p,1.);
+    // The chase camera's short rain cell can end just past the bumper.
+    // A second sparse cell follows the light, retaining world-space paths.
+    bool ahead=gl_VertexID>=3*2600;
+    vec3 point=u_eye+p;
+    if (ahead) {
+        vec3 center=.5*(u_leftLamp+u_rightLamp)-10.*u_carAxes[2];
+        cell=vec3(22.,5.,22.);
+        p=mod(drop*cell+wind*u_time-center,cell)-.5*cell;
+        point=center+p;
+    }
+    vec4 head = u_viewProjection*vec4(point,1.);
     float fade = (1.-smoothstep(75.,144.,dot(p.xz,p.xz))) *
                  (1.-smoothstep(5.,8.,abs(p.y))) * smoothstep(.45,2.,head.w);
     opacity = u_rain*fade*(.17+.27*drop.x);
+    illumination=0.;
+    if (ahead) opacity*=1.-smoothstep(1.8,2.5,abs(p.y));
+    if (opacity>=.003 && u_headlights>0.) {
+        illumination=scatter(point);
+        opacity*=ahead ? 1.57*illumination : 1.+1.22*illumination;
+    }
     if (opacity<.003) {
         gl_Position=vec4(2.,2.,2.,1.);
         return;

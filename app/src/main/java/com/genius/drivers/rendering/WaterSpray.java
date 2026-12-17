@@ -15,6 +15,8 @@ import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.physics.VehicleConfig;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.physics.Waterline;
+import com.genius.drivers.simulation.RaceField;
+import com.genius.drivers.traffic.TrafficSystem;
 
 /** Enhanced sea spray in simulation metres. One batch for the broken sheets and
  * individual drops, plus short tire sweeps stamped directly into the water. */
@@ -58,6 +60,8 @@ final class WaterSpray implements Disposable {
     private Waterline hull;
     private Contact[] outline;
     private final Vector3 outward=new Vector3();
+    private final Vector3 jet=new Vector3();
+    private final SurfField surf;
     private Wheel[] wheels;
     // Wheel sweeps take precedence, then the wet sections of the car perimeter.
     private final float[] sweeps=new float[20*4], strengths=new float[20];
@@ -73,6 +77,11 @@ final class WaterSpray implements Disposable {
     private float[] vertices;
 
     WaterSpray() {
+        this(null);
+    }
+
+    WaterSpray(SurfField surf) {
+        this.surf=surf;
         for (int i=0;i<drops.length;i++) drops[i]=new Drop();
     }
 
@@ -88,6 +97,61 @@ final class WaterSpray implements Disposable {
     }
 
     private static float unit(float f) { return Math.max(0,Math.min(1,f)); }
+
+    // A separate pool keeps damp asphalt mist independent of wave splashes,
+    // including the impulses that drive splash audio and the foam history.
+    void stepRoad(WorldStream world,VehicleState player,TrafficSystem traffic,RaceField field,float wet,float dt,
+                  boolean covered) {
+        if (!(dt>0) || !Float.isFinite(dt)) return;
+        if (valid && previous.dst2(player.x,player.y,player.z)>16) reset();
+        valid=true;
+        previous.set(player.x,player.y,player.z);
+        advance(dt);
+        if (wet<=.15f) return;
+        // The player already queried overhead cover for the automatic lights.
+        if (!covered) pavement(null,player,wet,dt);
+        if (traffic!=null) for (TrafficSystem.Car car:traffic.cars)
+            if (car.active) pavement(world,car.state,wet,dt);
+        if (field!=null) for (int i=0;i<field.actors.size();i++)
+            pavement(world,field.actors.get(i).state,wet,dt);
+    }
+
+    private void pavement(WorldStream world,VehicleState car,float wet,float dt) {
+        float speed2=car.vx*car.vx+car.vz*car.vz;
+        float distance2=previous.dst2(car.x,car.y,car.z);
+        if (speed2<=9 || distance2>=48*48 || live==CAPACITY) return;
+        float speed=(float)Math.sqrt(speed2);
+        float drive=unit((wet-.15f)/.85f)*unit((speed-3)/18f);
+        float rate=dt*drive*76*unit((48*48-distance2)/(48*48-24*24));
+        boolean checked=false;
+        for (int i=0;i<car.grounded.length;i++) {
+            if (!car.grounded[i] || car.hitLayer[i]!=15 || car.normalY[i]<.45f) continue;
+            int count=(int)(rate+random.nextFloat());
+            if (count==0) continue;
+            if (!checked && world!=null && world.sheltered(car.x,car.y+.45f,car.z)) return;
+            checked=true;
+            float side=Math.signum((car.hitX[i]-car.x)*car.vz-(car.hitZ[i]-car.z)*car.vx);
+            for (int k=0;k<count && live<CAPACITY;k++) {
+                Drop d=drops[live++];
+                float offset=dt*random.nextFloat();
+                float lateral=side*(.35f+random.nextFloat()*2.25f)/speed;
+                float carry=.07f+random.nextFloat()*.27f;
+                boolean mist=random.nextFloat()<.72f;
+                d.x=car.hitX[i]-car.vx*offset;
+                d.y=car.hitY[i]+.055f;
+                d.z=car.hitZ[i]-car.vz*offset;
+                d.surface=car.hitY[i];
+                d.vx=car.vx*carry+car.vz*lateral;
+                d.vz=car.vz*carry-car.vx*lateral;
+                d.vy=.85f+drive*(1.2f+2.25f*random.nextFloat());
+                d.size=mist ? .095f+random.nextFloat()*.13f : .006f+.008f*random.nextFloat();
+                d.opacity=(mist ? .135f : .47f)*(.5f+.5f*drive);
+                d.seed=(mist ? 1 : -1)*(.01f+.98f*random.nextFloat());
+                d.age=0;
+                d.life=.18f+drive*(.15f+.21f*random.nextFloat());
+            }
+        }
+    }
 
     void step(Shoreline sea,VehicleState s,VehicleConfig car,float dt) {
         impact=0;
@@ -178,23 +242,28 @@ final class WaterSpray implements Disposable {
         if (depth<=.012f || depth>=height) return;
         float exposure=unit((height-depth)/.23f);
         float x=point.x+.12f*outward.x,z=point.z+.12f*outward.z;
+        // Keep the splash impulse but throw most of the visible water along
+        // the obstructed face. The sheltered side gets only scattered drops.
+        boolean driven=surf!=null && surf.active;
+        float face=driven ? surf.deflect(x,z,outward,jet) : 1;
+        if (!driven) jet.setZero();
         // A receding wave leaves turbulent foam against the panels without
         // throwing a second burst. Do not build a ring in motionless water.
         float wash=unit(Math.abs(c.rate)*2.5f)*weight*exposure;
-        if (wash>.06f) c.foam(x,z,.74f*wash);
+        if (wash>.06f) c.foam(x,z,.74f*wash*face);
         if (c.rate<.065f || c.rise<.022f) return;
         float power=weight*exposure*(float)Math.sqrt(unit((c.rate-.045f)/1.05f));
         if (power<.045f) return;
         int count=0;
         if (!c.struck) {
             c.struck=true;
-            count=(int)(4+9*power);
+            count=(int)((4+9*power)*face);
             impact=Math.max(impact,.74f*power);
         }
-        c.foamCarry+=dt*power*52f;
+        c.foamCarry+=dt*power*52f*face;
         count+=(int)c.foamCarry;
         c.foamCarry-=(int)c.foamCarry;
-        c.foam(x,z,unit(1.6f*power));
+        c.foam(x,z,unit(1.6f*power)*face);
         for (int i=0;i<count && live<CAPACITY;i++) {
             Drop d=drops[live++];
             boolean mist=random.nextFloat()<.38f;
@@ -202,13 +271,14 @@ final class WaterSpray implements Disposable {
             float kick=.25f+power*(.75f+1.65f*random.nextFloat());
             d.x=x-outward.z*along;
             d.z=z+outward.x*along;
-            d.surface=surface;
-            d.y=surface+.045f;
-            d.vx=kick*outward.x-1.65f*along*outward.z;
-            d.vz=kick*outward.z+1.65f*along*outward.x;
-            d.vy=1.05f+power*(2.3f+random.nextFloat()*3.05f);
+            d.surface=surface+jet.y;
+            d.y=d.surface+.045f;
+            d.vx=kick*outward.x-1.65f*along*outward.z+jet.x;
+            d.vz=kick*outward.z+1.65f*along*outward.x+jet.z;
+            d.vy=(1.05f+power*(2.3f+random.nextFloat()*3.05f))*(.55f+.45f*face);
             d.size=mist ? (.085f+.105f*random.nextFloat())*(.9f+.67f*power) : .008f+.015f*random.nextFloat();
             d.opacity=mist ? .29f+.125f*power : .76f;
+            if (driven) d.opacity*=mist ? .48f*face : .5f+.36f*face;
             d.seed=(mist ? 1 : -1)*(.01f+.98f*random.nextFloat());
             d.age=0;
             d.life=(mist ? .27f : .37f)+power*(.12f+.30f*random.nextFloat());
@@ -319,8 +389,7 @@ final class WaterSpray implements Disposable {
     }
 
     private void prepare() {
-        program=new ShaderProgram(Gdx.files.internal("shaders/spray.vert"),Gdx.files.internal("shaders/spray.frag"));
-        if (!program.isCompiled()) throw new IllegalStateException(program.getLog());
+        program=Headlamps.program("spray");
         vertices=new float[CAPACITY*4*STRIDE];
         mesh=new Mesh(false,CAPACITY*4,CAPACITY*6,VertexAttribute.Position(),
                 new VertexAttribute(VertexAttributes.Usage.Generic,3,"a_velocity"),
@@ -339,7 +408,7 @@ final class WaterSpray implements Disposable {
         mesh.setIndices(indices);
     }
 
-    void draw(Camera camera,Texture noise,WeatherCycle weather) {
+    void draw(Camera camera,Texture noise,WeatherCycle weather,Headlamps lights) {
         if (live==0 || noise==null) return;
         if (mesh==null) prepare();
         int count=0;
@@ -365,6 +434,7 @@ final class WaterSpray implements Disposable {
         if (count==0) return;
         mesh.setVertices(vertices,0,count);
         program.bind();
+        lights.bind(program);
         program.setUniformMatrix("u_viewProjection",camera.combined);
         program.setUniformf("u_right",right.set(camera.direction).crs(camera.up).nor());
         program.setUniformf("u_up",camera.up);

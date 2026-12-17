@@ -942,8 +942,9 @@ final class DriveGame extends ApplicationAdapter {
         driver.setInput(steer,gas,brake,hand);
         if (view.usingTilt() && !flat && !"road".equals(run) && (circuit==null || circuit.racing()) && (city==null || city.driving())) driver.setTilt(steer);
         VehicleState state = scene.state();
-        SurfaceSystem.Coast coast=renderer.stepCoast(state,VehiclePhysics.STEP);
+        SurfaceSystem.Coast coast=renderer.stepCoast(state,VehiclePhysics.STEP,trafficEnabled);
         effects.sampleCoast(state,driver,coast);
+        effects.useTerrainRelief(coast!=null,renderer.drawsMudTracks());
         driver.step(state,command);
         effects.applyResistance(command);
         if (aero!=null) {

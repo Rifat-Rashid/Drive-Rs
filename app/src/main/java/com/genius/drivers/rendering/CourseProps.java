@@ -162,16 +162,24 @@ final class CourseProps implements Disposable {
 
     void moved(int slot) { visible.moved(slot); }
 
-    void draw(Camera camera,float brightness) {
+    // The original program has no shadow sampler. It can also render to a
+    // depth-only target without sampling the atlas currently being written.
+    void cast(Camera camera) { draw(camera,1,null); }
+
+    void draw(Camera camera,float brightness) { draw(camera,brightness,null); }
+
+    void draw(Camera camera,float brightness,DriveLighting lighting) {
         int size=visible.select(camera,items);
         if (size==0) return;
-        shader.bind();
+        ShaderProgram view=shader;
+        if (lighting!=null && lighting.headlights.active()) view=lighting.railLight();
+        else shader.bind();
         texture.bind(0);
-        shader.setUniformi("u_tex",0);
-        shader.setUniformMatrix("u_vp",camera.combined);
-        shader.setUniformf("u_color",brightness*tint[0],brightness*tint[1],brightness*tint[2]);
+        view.setUniformi("u_tex",0);
+        view.setUniformMatrix("u_vp",camera.combined);
+        view.setUniformf("u_color",brightness*tint[0],brightness*tint[1],brightness*tint[2]);
         Gdx.gl.glDisable(GL20.GL_CULL_FACE);
-        mesh.draw(shader,visible,size);
+        mesh.draw(view,visible,size);
         Gdx.gl.glEnable(GL20.GL_CULL_FACE);
     }
 

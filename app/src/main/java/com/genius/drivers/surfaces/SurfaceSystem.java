@@ -24,6 +24,8 @@ public final class SurfaceSystem implements Disposable {
     public interface Coast {
         default boolean nearWater(float y) { return true; }
         float sand(float x,float z);
+        default float sandWeight(float x,float z) { return BeachContact.sandWeight(sand(x,z)); }
+        static boolean isSand(float weight) { return weight>.15f; }
         float height(float x,float z);
         float wetness(float x,float y,float z);
     }
@@ -88,6 +90,7 @@ public final class SurfaceSystem implements Disposable {
     private float time, skidLevel, sunlight = 1, particleAlpha = 1;
     private float submergedSeconds;
     private boolean atCoast;
+    private boolean sandRelief,mudRelief;
     private SurfaceRenderer renderer;
 
     public SurfaceSystem(VehicleConfig config) {
@@ -151,6 +154,7 @@ public final class SurfaceSystem implements Disposable {
         for (TireParticles e : particles) e.live = 0;
         time = skidLevel = submergedSeconds = 0;
         atCoast=false;
+        sandRelief=mudRelief=false;
     }
 
     public Surface contact(int wheel) { return wheels[wheel].surface; }
@@ -211,7 +215,7 @@ public final class SurfaceSystem implements Disposable {
                 BeachContact b=w.beach;
                 b.sample(coast,w.point,config.radius[i]);
                 if (b.depth>.025f) row=rows[4];
-                else if (b.sand>.15f) row=rows[2];
+                else if (Coast.isSand(b.sand)) row=rows[2];
                 driver.setSurface(i,b.grip(rows[1].grip,rows[2].grip,rows[4].grip),true,false,b.flooded>=1);
                 underwater|=b.depth>1;
             } else driver.setSurface(i,row.grip,row.offRoad,road,row.water);
@@ -257,8 +261,20 @@ public final class SurfaceSystem implements Disposable {
         }
     }
 
+    /** The Enhanced ground shader stamps these contacts with its own ageing.
+     * Keep the normal skid strips on asphalt and on dry off-road surfaces. */
+    public void useTerrainRelief(boolean sand,boolean mud) {
+        sandRelief=sand;
+        mudRelief=mud;
+    }
+
     void mark(Wheel w, float dt) {
         boolean sand=w.surface==rows[2] && w.beach.sand>0;
+        if ((sand && sandRelief) || (mudRelief && w.surface==rows[1])) {
+            w.markDelta=0;
+            w.last=-1;
+            return;
+        }
         if (!sand && w.last >= 0 && w.surface != null && w.markDelta < interval) {
             w.markDelta += dt;
             return;

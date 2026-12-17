@@ -25,24 +25,27 @@ public final class Cockpit implements Disposable {
 
     private final Vector3 seat=new Vector3();
     private final Quaternion rotation=new Quaternion();
-    private final Matrix4 model=new Matrix4();
+    private final Matrix4 model=new Matrix4(),wheelPose=new Matrix4();
     private String vehicle;
     private float width,height,length,origin;
     private int left,right;
     private boolean seated,metric;
     private ShaderProgram shader;
+    private CabinGtao gtao;
     private Texture type;
     private Mesh cabin,wheel,needle;
     private CockpitDesign design;
     private Windshield windshield;
+    private EnhancedPost post;
     private Texture outdoor;
     private float glassTime,rain;
 
     void advanceGlass(float delta) { glassTime+=delta; }
 
-    void glass(Texture scene,float amount,VehicleState state) {
+    void glass(EnhancedPost post,float amount,VehicleState state) {
+        this.post=post;
         rain=amount;
-        outdoor=amount>0 ? scene : null;
+        outdoor=amount>0 ? post.resolved() : null;
         if (amount>0 && windshield==null) windshield=new Windshield();
         if (windshield!=null) windshield.rain.advance(glassTime,amount,state,seat.x>.12f?-1:1);
         glassTime=0;
@@ -123,9 +126,10 @@ public final class Cockpit implements Disposable {
 
     private void prepare(boolean metric) {
         if (shader==null) {
-            shader=new ShaderProgram(Gdx.files.internal("shaders/cockpit.vert"),
-                    Gdx.files.internal("shaders/cockpit.frag"));
-            if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
+            String vertex=EnhancedPost.source("cockpit.vert");
+            shader=EnhancedPost.program(vertex,EnhancedPost.source("cockpit.frag")
+                    .replace("// GTAO",EnhancedPost.source("gtao.glsl")));
+            gtao=new CabinGtao(vertex);
             type=new Texture(Gdx.files.internal("local/type/label.png"));
             type.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
         }
@@ -151,6 +155,11 @@ public final class Cockpit implements Disposable {
         gl.glEnable(GL20.GL_DEPTH_TEST);
         gl.glDepthFunc(GL20.GL_LESS);
         gl.glDepthMask(true);
+        gl.glDisable(GL20.GL_BLEND);
+        float aspect=camera.viewportWidth/camera.viewportHeight;
+        wheelPose.setToTranslation(0,-259,-493).rotate(Vector3.X,-9)
+                .rotate(Vector3.Z,steering(input.steerDegrees[left],input.steerDegrees[right]));
+        Texture occlusion=gtao.render(post,aspect,cabin,wheel,wheelPose).getColorBufferTexture();
         gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
         gl.glEnable(GL20.GL_BLEND);
         gl.glBlendFuncSeparate(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA,GL20.GL_ONE,GL20.GL_ONE_MINUS_SRC_ALPHA);
@@ -161,9 +170,13 @@ public final class Cockpit implements Disposable {
             outdoor=null;
         }
         shader.bind();
+        occlusion.bind(3);
         type.bind(0);
         shader.setUniformi("u_face",0);
-        shader.setUniformf("u_aspect",camera.viewportWidth/camera.viewportHeight);
+        shader.setUniformi("u_gtao",3);
+        shader.setUniformf("u_sceneScale",(float)post.width()/Gdx.graphics.getBackBufferWidth(),
+                (float)post.height()/Gdx.graphics.getBackBufferHeight());
+        shader.setUniformf("u_aspect",aspect);
         shader.setUniformf("u_light",MathUtils.clamp(light,.1f,1));
         shader.setUniformf("u_engine",rpm/10000f,maxRpm/10000f);
         int reading=Math.min(999,(int)speed(mph,metric));
@@ -173,9 +186,11 @@ public final class Cockpit implements Disposable {
         render(cabin);
         hand(-1,angle(rpm,10000));
         hand(1,angle(speed(mph,metric),design.limit));
-        model.setToTranslation(0,-259,-493).rotate(Vector3.X,-9)
-                .rotate(Vector3.Z,steering(input.steerDegrees[left],input.steerDegrees[right]));
+        model.set(wheelPose);
         render(wheel);
+        gl.glActiveTexture(GL20.GL_TEXTURE3);
+        gl.glBindTexture(GL20.GL_TEXTURE_2D,0);
+        gl.glActiveTexture(GL20.GL_TEXTURE0);
         gl.glDisable(GL20.GL_BLEND);
         gl.glDisable(GL20.GL_DEPTH_TEST);
         gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
@@ -203,11 +218,14 @@ public final class Cockpit implements Disposable {
         releaseMeshes();
         if (windshield!=null) windshield.dispose();
         windshield=null;
+        post=null;
         outdoor=null;
         glassTime=0;
         if (type!=null) type.dispose();
         if (shader!=null) shader.dispose();
+        if (gtao!=null) gtao.dispose();
         type=null;
         shader=null;
+        gtao=null;
     }
 }

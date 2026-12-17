@@ -26,12 +26,14 @@ final class RoadDetail implements Disposable {
     private static final class Material {
         final String path;
         final float gloss, normal;
+        final boolean loose;
 
         Material(JsonValue row) {
             String image = row.getString("image");
             if (!image.matches("[a-zA-Z0-9_-]+[.]webp"))
                 throw new IllegalArgumentException("Invalid road detail filename: " + image);
             path = ROOT + image;
+            loose = image.equals("ruts.webp") || image.equals("dirt.webp");
             gloss = row.getFloat("glossScale");
             normal = row.getFloat("normalScale");
             if (!Float.isFinite(gloss) || !Float.isFinite(normal))
@@ -100,6 +102,8 @@ final class RoadDetail implements Disposable {
         if (previous == null || program != shader ||
                 previous.gloss != next.gloss || previous.normal != next.normal)
             output.parameters(shader, next.gloss, next.normal);
+        if (shader!=null && (previous==null || program!=shader || previous.loose!=next.loose))
+            shader.setUniformf("u_looseRoad",next.loose ? 1f : 0f);
         current = next;
         program = shader;
         return true;
