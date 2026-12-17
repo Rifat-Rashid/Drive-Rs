@@ -10,7 +10,6 @@ public final class DriveCommand {
     public float torqueX, torqueY, torqueZ;
     public boolean replaceVelocity;
     public float vx, vy, vz, wx, wy, wz;
-    private final float[] packet;
 
     public DriveCommand(int count) {
         steerDegrees = new float[count];
@@ -19,7 +18,6 @@ public final class DriveCommand {
         forwardStiffness = new float[count];
         sidewaysStiffness = new float[count];
         wheelDamping = new float[count];
-        packet = new float[13 + 6 * count];
     }
 
     public DriveCommand(VehicleConfig config) {
@@ -40,21 +38,22 @@ public final class DriveCommand {
         replaceVelocity = false;
     }
 
-    float[] encode() {
-        packet[0] = forceX;
-        packet[1] = forceY;
-        packet[2] = forceZ;
-        packet[3] = torqueX;
-        packet[4] = torqueY;
-        packet[5] = torqueZ;
-        packet[6] = replaceVelocity ? 1 : 0;
-        packet[7] = vx;
-        packet[8] = vy;
-        packet[9] = vz;
-        packet[10] = wx;
-        packet[11] = wy;
-        packet[12] = wz;
-        for (int i = 0, p = 13; i < steerDegrees.length; i++) {
+    /** Append this chassis in native command order and return the next free float. */
+    int encode(float[] packet, int p) {
+        packet[p++] = forceX;
+        packet[p++] = forceY;
+        packet[p++] = forceZ;
+        packet[p++] = torqueX;
+        packet[p++] = torqueY;
+        packet[p++] = torqueZ;
+        packet[p++] = replaceVelocity ? 1 : 0;
+        packet[p++] = vx;
+        packet[p++] = vy;
+        packet[p++] = vz;
+        packet[p++] = wx;
+        packet[p++] = wy;
+        packet[p++] = wz;
+        for (int i = 0; i < steerDegrees.length; i++) {
             packet[p++] = steerDegrees[i];
             packet[p++] = motorTorque[i];
             packet[p++] = brakeTorque[i];
@@ -62,6 +61,6 @@ public final class DriveCommand {
             packet[p++] = sidewaysStiffness[i];
             packet[p++] = wheelDamping[i];
         }
-        return packet;
+        return p;
     }
 }

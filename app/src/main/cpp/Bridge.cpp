@@ -33,26 +33,36 @@ std::vector<float> floats(JNIEnv* env, jfloatArray data) {
 
 void writeState(JNIEnv* env, Vehicle& vehicle, jfloatArray out) {
     const jsize capacity = stateCapacity(vehicle.wheels());
-    if (!out || env->GetArrayLength(out) != capacity) throw std::invalid_argument("State size");
+    if (!out || env->GetArrayLength(out) < capacity) throw std::invalid_argument("State size");
     std::array<float, stateCapacity(MaxWheels)> snapshot;
     const jsize length = vehicle.snapshot(snapshot.data());
     env->SetFloatArrayRegion(out, 0, length, snapshot.data());
 }
 
-jsize packetCount(JNIEnv* env, Vehicle& owner, jobjectArray packets) {
-    const auto count = static_cast<jsize>(owner.memberCount());
-    if (!packets || env->GetArrayLength(packets) != count)
-        throw std::invalid_argument("Vehicle count mismatch");
-    return count;
+// Storage is private to the calling simulation thread. No Java array is pinned
+// across the blocking PhysX solve, and no pointer is retained by a vehicle.
+float* fleetBuffer(JNIEnv* env, Vehicle& owner, jfloatArray packet, jsize used = 0) {
+    size_t commands = 0, capacity = 0;
+    const size_t count = owner.memberCount();
+    for (size_t i = 0; i < count; ++i) {
+        const unsigned wheels = owner.member(i).wheels();
+        commands += CommandBase + WheelCommand * wheels;
+        capacity += stateCapacity(wheels);
+    }
+    if (!packet || capacity > static_cast<size_t>(env->GetArrayLength(packet)) ||
+        (used != 0 && commands != static_cast<size_t>(used)))
+        throw std::invalid_argument("Fleet packet size");
+    static thread_local std::vector<float> buffer;
+    if (buffer.size() < capacity) buffer.resize(capacity);
+    return buffer.data();
 }
 
-void writeFleet(JNIEnv* env, Vehicle& owner, jobjectArray states) {
-    const jsize count = packetCount(env, owner, states);
-    for (jsize i = 0; i < count; ++i) {
-        auto out = static_cast<jfloatArray>(env->GetObjectArrayElement(states, i));
-        writeState(env, owner.member(i), out);
-        env->DeleteLocalRef(out);
-    }
+void writeFleet(JNIEnv* env, Vehicle& owner, jfloatArray packet, float* buffer) {
+    const size_t count = owner.memberCount();
+    size_t used = 0;
+    for (size_t i = 0; i < count; ++i)
+        used += owner.member(i).snapshot(buffer + used);
+    env->SetFloatArrayRegion(packet, 0, static_cast<jsize>(used), buffer);
 }
 } // namespace
 
@@ -134,12 +144,12 @@ Java_com_genius_drivers_physics_VehiclePhysics_attachBarriers(JNIEnv* env, jclas
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_detachMesh(JNIEnv* env, jclass, jlong scene,
-                                                         jint handle, jobjectArray states) {
+                                                         jint handle, jfloatArray states) {
     bool removed = false;
     checked(env, [&] {
         auto& vehicle = get(scene);
         removed = vehicle.removeRoad(handle);
-        if (removed) writeFleet(env, vehicle, states);
+        if (removed) writeFleet(env, vehicle, states, fleetBuffer(env, vehicle, states));
     });
     return removed;
 }
@@ -252,23 +262,23 @@ Java_com_genius_drivers_physics_VehiclePhysics_querySegment(JNIEnv* env, jclass,
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_simulate(JNIEnv* env, jclass, jlong scene,
-                                                        jobjectArray inputs, jobjectArray states,
+                                                        jfloatArray packet, jint used,
                                                         jfloat playerMph, jfloat roadGrip) {
     checked(env, [&] {
         auto& owner = get(scene);
-        const jsize count = packetCount(env, owner, inputs);
-        std::array<float, CommandBase + WheelCommand * MaxWheels> command;
-        for (jsize i = 0; i < count; ++i) {
+        if (used <= 0) throw std::invalid_argument("Empty fleet commands");
+        float* buffer = fleetBuffer(env, owner, packet, used);
+        env->GetFloatArrayRegion(packet, 0, used, buffer);
+        if (env->ExceptionCheck()) return;
+        const size_t count = owner.memberCount();
+        size_t offset = 0;
+        for (size_t i = 0; i < count; ++i) {
             auto& car = owner.member(i);
-            const jsize length = CommandBase + WheelCommand * car.wheels();
-            auto input = static_cast<jfloatArray>(env->GetObjectArrayElement(inputs, i));
-            if (!input || env->GetArrayLength(input) != length) throw std::invalid_argument("Command size");
-            env->GetFloatArrayRegion(input, 0, length, command.data());
-            env->DeleteLocalRef(input);
-            car.setCommand(command.data());
+            car.setCommand(buffer + offset);
+            offset += CommandBase + WheelCommand * car.wheels();
         }
         owner.advance(playerMph, roadGrip);
-        writeFleet(env, owner, states);
+        writeFleet(env, owner, packet, buffer);
     });
 }
 

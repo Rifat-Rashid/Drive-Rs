@@ -16,7 +16,10 @@ public final class VehicleState {
     public final int[] impactLayer = new int[MAX_IMPACTS];
     /** Magnitudes of the summed contact impulses (N s) and relative linear velocities (m/s). */
     public final float[] impactImpulse = new float[MAX_IMPACTS], impactSpeed = new float[MAX_IMPACTS];
-    final float[] packet;
+
+    static int capacity(int wheels) {
+        return 13 + 20 * wheels + 2 + 3 * MAX_IMPACTS;
+    }
 
     public VehicleState(int count) {
         grounded = new boolean[count];
@@ -40,24 +43,23 @@ public final class VehicleState {
         sidewaysX = new float[count];
         sidewaysY = new float[count];
         sidewaysZ = new float[count];
-        packet = new float[13 + 20 * count + 2 + 3 * MAX_IMPACTS];
     }
 
-    void decode() {
-        x = packet[0];
-        y = packet[1];
-        z = packet[2];
-        qx = packet[3];
-        qy = packet[4];
-        qz = packet[5];
-        qw = packet[6];
-        vx = packet[7];
-        vy = packet[8];
-        vz = packet[9];
-        wx = packet[10];
-        wy = packet[11];
-        wz = packet[12];
-        int p = 13;
+    /** Native snapshots are packed consecutively with just the live impact records. */
+    int decode(float[] packet, int p) {
+        x = packet[p++];
+        y = packet[p++];
+        z = packet[p++];
+        qx = packet[p++];
+        qy = packet[p++];
+        qz = packet[p++];
+        qw = packet[p++];
+        vx = packet[p++];
+        vy = packet[p++];
+        vz = packet[p++];
+        wx = packet[p++];
+        wy = packet[p++];
+        wz = packet[p++];
         for (int i = 0; i < rpm.length; i++) {
             rpm[i] = packet[p++];
             forwardSlip[i] = packet[p++];
@@ -88,5 +90,6 @@ public final class VehicleState {
             impactImpulse[i] = packet[p++];
             impactSpeed[i] = packet[p++];
         }
+        return p;
     }
 }

@@ -17,7 +17,8 @@ public final class VehiclePhysics implements AutoCloseable {
     private final VehiclePhysics owner;
     private final DriveCommand attachedCommand;
     private final ArrayList<VehiclePhysics> members;
-    private float[][] inputs, outputs;
+    // Owner only. Commands are consumed before snapshots replace them in the same buffer.
+    private float[] packet;
     private long handle;
     private final ArrayList<Cones> cones = new ArrayList<>();
     private int nextGroup;
@@ -39,7 +40,7 @@ public final class VehiclePhysics implements AutoCloseable {
         handle = create(parent == null ? 0 : parent.ownerHandle(), config.parameters, config.shapes);
         if (handle == 0) throw new IllegalStateException("Could not initialize PhysX");
         members.add(this);
-        owner.resizePackets();
+        owner.reservePacket();
     }
 
     /**
@@ -51,15 +52,18 @@ public final class VehiclePhysics implements AutoCloseable {
         return new VehiclePhysics(this, config, command);
     }
 
-    private void resizePackets() {
-        // Native and Java both append vehicles and preserve order on removal.
-        inputs = new float[members.size()][];
-        outputs = new float[members.size()][];
-        for (int i = 0; i < members.size(); ++i) outputs[i] = members.get(i).state.packet;
+    private void reservePacket() {
+        // The maximum state is always larger than a command. Keep spare capacity on despawn.
+        int needed = 0;
+        for (int i = 0; i < members.size(); ++i)
+            needed = Math.addExact(needed, VehicleState.capacity(members.get(i).state.rpm.length));
+        if (packet == null) packet = new float[needed];
+        else if (packet.length < needed) packet = new float[Math.max(needed, packet.length + packet.length / 2)];
     }
 
     private void decodeStates() {
-        for (int i = 0; i < members.size(); ++i) members.get(i).state.decode();
+        int offset = 0;
+        for (int i = 0; i < members.size(); ++i) offset = members.get(i).state.decode(packet, offset);
     }
 
     public synchronized void addPlane(float y) {
@@ -316,7 +320,7 @@ public final class VehiclePhysics implements AutoCloseable {
 
     /** Unload a chunk and clear its wheel contacts. Stale handles are harmless. */
     public synchronized boolean removeRoad(int roadHandle) {
-        if (!detachMesh(ownerHandle(), roadHandle, outputs)) return false;
+        if (!detachMesh(ownerHandle(), roadHandle, packet)) return false;
         decodeStates();
         return true;
     }
@@ -339,8 +343,8 @@ public final class VehiclePhysics implements AutoCloseable {
 
     public void reset(float x, float y, float z, float headingDegrees) {
         synchronized (owner) {
-            resetBody(bodyHandle(), x, y, z, headingDegrees, state.packet);
-            state.decode();
+            resetBody(bodyHandle(), x, y, z, headingDegrees, owner.packet);
+            state.decode(owner.packet, 0);
         }
     }
 
@@ -353,9 +357,10 @@ public final class VehiclePhysics implements AutoCloseable {
     public synchronized void step(DriveCommand command, float roadWetness) {
         long scene = ownerHandle();
         if (command.motorTorque.length != state.rpm.length) throw new IllegalArgumentException("Wheel count");
-        inputs[0] = command.encode();
-        for (int i = 1; i < members.size(); ++i) inputs[i] = members.get(i).attachedCommand.encode();
-        simulate(scene, inputs, outputs, playerMph, RoadGrip.scale(roadWetness));
+        int used = command.encode(packet, 0);
+        for (int i = 1; i < members.size(); ++i)
+            used = members.get(i).attachedCommand.encode(packet, used);
+        simulate(scene, packet, used, playerMph, RoadGrip.scale(roadWetness));
         for (int i=0; i<cones.size(); ++i) cones.get(i).capture();
         if (flags != null) flags.capture();
         decodeStates();
@@ -393,11 +398,10 @@ public final class VehiclePhysics implements AutoCloseable {
                 flags = null;
                 fences = false;
                 flagTrigger = null;
-                inputs = outputs = null;
+                packet = null;
             } else {
                 release();
                 members.remove(this);
-                owner.resizePackets();
             }
         }
     }
@@ -421,11 +425,11 @@ public final class VehiclePhysics implements AutoCloseable {
     }
     private static native int attachBarriers(long handle, float[] spec, float[] poses, int layer);
     private static native int attachMesh(long handle, long mesh, int layer);
-    private static native boolean detachMesh(long handle, int roadHandle, float[][] states);
+    private static native boolean detachMesh(long handle, int roadHandle, float[] states);
     private static native float queryRoadHeight(long handle, float x, float y, float z);
     private static native float querySegment(long handle, float x, float y, float z,
                                              float endX, float endY, float endZ, int layerMask);
     private static native void resetBody(long handle, float x, float y, float z, float heading, float[] state);
-    private static native void simulate(long handle, float[][] commands, float[][] states, float playerMph, float roadGrip);
+    private static native void simulate(long handle, float[] packet, int used, float playerMph, float roadGrip);
     private static native void destroy(long handle);
 }

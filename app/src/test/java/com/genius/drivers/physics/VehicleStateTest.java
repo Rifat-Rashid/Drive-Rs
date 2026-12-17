@@ -8,12 +8,13 @@ public final class VehicleStateTest {
     @Test public void reportsEveryEntryAfterTheLastWheelAndClearsOnNextTick() {
         for (int wheels : new int[]{4, 6}) {
             VehicleState state = new VehicleState(wheels);
+            float[] packet = new float[VehicleState.capacity(wheels)];
             int offset = 13 + 20 * wheels;
-            state.packet[9] = 15;
-            state.packet[offset - 1] = -0.5f;
+            packet[9] = 15;
+            packet[offset - 1] = -0.5f;
             float[] events = {2, 0, 0, 812.5f, 13.25f, 12, 210, 7};
-            System.arraycopy(events, 0, state.packet, offset, events.length);
-            state.decode();
+            System.arraycopy(events, 0, packet, offset, events.length);
+            assertEquals(offset + events.length, state.decode(packet, 0));
             assertEquals(15, state.vz, 0);
             assertEquals(-0.5f, state.sidewaysZ[wheels - 1], 0);
             assertEquals(2, state.impactCount);
@@ -26,19 +27,20 @@ public final class VehicleStateTest {
             assertEquals(7, state.impactSpeed[1], 0);
 
             // A short native packet leaves the unused tail unchanged.
-            state.packet[offset] = 0;
-            state.decode();
+            packet[offset] = 0;
+            assertEquals(offset + 2, state.decode(packet, 0));
             assertEquals(0, state.impactCount);
         }
     }
 
     @Test public void decodesTheLastAvailableEntryAndOverflowFlag() {
         VehicleState state = new VehicleState(4);
+        float[] packet = new float[VehicleState.capacity(4)];
         int offset = 13 + 20 * 4;
-        state.packet[offset] = state.impactLayer.length;
-        state.packet[offset + 1] = 1;
-        state.packet[state.packet.length - 1] = 22;
-        state.decode();
+        packet[offset] = state.impactLayer.length;
+        packet[offset + 1] = 1;
+        packet[packet.length - 1] = 22;
+        assertEquals(packet.length, state.decode(packet, 0));
         assertTrue(state.impactOverflow);
         assertEquals(22, state.impactSpeed[state.impactCount - 1], 0);
     }
