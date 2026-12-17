@@ -10,6 +10,7 @@ import com.genius.drivers.traffic.TrafficNetwork.Point;
 import org.junit.Test;
 
 import java.io.File;
+import java.nio.ByteBuffer;
 import java.util.HashSet;
 import java.util.Random;
 import java.util.Set;
@@ -22,9 +23,74 @@ public final class RivieraTrafficTest {
     }
 
     private static TrafficNetwork graph() {
-        return new TrafficNetwork(asset("lanes.bin").readBytes(),new JsonReader().parse(
+        return graph(asset("lanes.bin").readBytes());
+    }
+
+    private static TrafficNetwork graph(byte[] data) {
+        return new TrafficNetwork(data,new JsonReader().parse(
                 "{minSpawnZone:150,actizeZone:200,spawnZone:300,waypointRadius:7,maxChecksPerFrame:30}"),
                 new Random(945),true);
+    }
+
+    private static Point straightLane() {
+        int count=201;
+        ByteBuffer data=ByteBuffer.allocate(20+13*count);
+        data.putInt(0x44525441).putInt(1).putInt(count).putInt(4).putInt(count);
+        for (int i=0;i<count;i++)
+            data.putFloat(0).putFloat(20).putFloat(-4000+2.5f*i).put((byte)(i==count-1 ? 0 : 55));
+        return graph(data.array()).points[16];
+    }
+
+    @Test public void followerStopsForClosePlayerAndLimitsApproachSpeed() {
+        Point p=straightLane();
+        VehicleState player=new VehicleState(4);
+        player.y=p.y;
+        for (float gap:new float[]{5,7.5f,10}) {
+            player.z=p.z+gap;
+            assertEquals(0,TrafficSystem.playerSpeedLimit(p,player),0);
+        }
+        player.z=p.z+30;
+        float stopped=TrafficSystem.playerSpeedLimit(p,player);
+        assertTrue(stopped>=0 && stopped<30);
+        player.vz=10;
+        float moving=TrafficSystem.playerSpeedLimit(p,player);
+        assertTrue(Float.isFinite(moving) && moving>stopped);
+    }
+
+    @Test public void followerIgnoresOtherLanesLevelsAndPositionsOutsideLookahead() {
+        Point p=straightLane();
+        VehicleState player=new VehicleState(4);
+        player.y=p.y;
+        player.z=p.z-1;
+        assertEquals(Float.POSITIVE_INFINITY,TrafficSystem.playerSpeedLimit(p,player),0);
+        player.z=p.z+400;
+        assertEquals(Float.POSITIVE_INFINITY,TrafficSystem.playerSpeedLimit(p,player),0);
+        player.z=p.z+10;
+        player.x=p.x-3.5f;
+        assertEquals(Float.POSITIVE_INFINITY,TrafficSystem.playerSpeedLimit(p,player),0);
+        player.x=p.x;
+        player.y=p.y+8;
+        assertEquals(Float.POSITIVE_INFINITY,TrafficSystem.playerSpeedLimit(p,player),0);
+    }
+
+    @Test public void followerStopsBehindActualViaCostieraSpawn() {
+        VehicleState player=new VehicleState(4);
+        JsonValue site=null;
+        for (JsonValue row:new JsonReader().parse(asset("sites.json")))
+            if ("cliffs".equals(row.getString("id"))) site=row;
+        assertNotNull(site);
+        float[] pose=site.require("spawn").asFloatArray();
+        player.x=pose[0];
+        player.y=pose[1];
+        player.z=pose[2];
+        TrafficNetwork road=graph();
+        Point nearest=road.points[0];
+        for (Point p:road.points) if (p.distance2(player)<nearest.distance2(player)) nearest=p;
+        assertTrue(nearest.distance2(player)<1);
+        assertEquals(pose[3],nearest.heading(),1);
+        // Three 2.5 m waypoint intervals behind the parked player on the viaduct.
+        Point follower=nearest.lane.points[nearest.index-3];
+        assertEquals(0,TrafficSystem.playerSpeedLimit(follower,player),0);
     }
 
     @Test public void pairedRightHandLanesBrakeBeforeEndingWithoutWrapping() {

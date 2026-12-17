@@ -293,9 +293,9 @@ public final class TrafficSystem implements AutoCloseable {
 
     // Only vehicles ahead on this same directed path can form a queue.
     // This avoids braking for opposing traffic and nearby parallel bends.
-    private float followingLimit(Point p) {
+    private float followingLimit(Point p,VehicleState player) {
         if (p==null || p.profileMph<0) return Float.POSITIVE_INFINITY;
-        float mph=p.profileMph;
+        float mph=Math.min(p.profileMph,playerSpeedLimit(p,player));
         for (Car car:cars) {
             if (!car.active) continue;
             Point next=car.pilot.current;
@@ -303,6 +303,34 @@ public final class TrafficSystem implements AutoCloseable {
                 mph=Math.min(mph,Math.max(0,(next.index-p.index-4)*2.5f));
         }
         return mph;
+    }
+
+    // Riviera has directed, non-wrapping samples every 2.5 m. Test the
+    // player's position on the actual path ahead, including curves. At
+    // 60 mph a 3 m/s² stop takes 120 m plus the vehicle and camera gap.
+    static float playerSpeedLimit(Point p,VehicleState player) {
+        if (p==null || p.profileMph<0 || p.distance2(player)>155*155)
+            return Float.POSITIVE_INFINITY;
+        for (int i=0;i<60 && p.next!=null;i++,p=p.next) {
+            Point q=p.next;
+            float dx=q.x-p.x,dz=q.z-p.z;
+            float x=player.x-p.x,z=player.z-p.z;
+            if (Math.abs(x)>5 || Math.abs(z)>5) continue;
+            float length2=dx*dx+dz*dz, dot=x*dx+z*dz;
+            if (i==0 && dot<0) return Float.POSITIVE_INFINITY;
+            float t=Math.min(1,Math.max(0,dot/length2));
+            x-=t*dx;
+            z-=t*dz;
+            if (x*x+z*z>2.1f*2.1f || Math.abs(player.y-p.y-t*(q.y-p.y))>2.5f) continue;
+            // Limit closing speed near a queue, with extra braking distance
+            // at speed. Use only the component along the lane at the leader.
+            float leader=Math.max(0,(player.vx*dx+player.vz*dz)/(float)Math.sqrt(length2));
+            float free=(i+t)*2.5f-12;
+            float approach=Math.max(0,leader+free*.75f);
+            float braking=(float)Math.sqrt(Math.max(0,leader*leader+6*free));
+            return Math.min(approach,braking)*2.2369363f;
+        }
+        return Float.POSITIVE_INFINITY;
     }
 
     /** Borrow until removeRoad or close. The stream owns the cooked mesh. */
@@ -363,7 +391,7 @@ public final class TrafficSystem implements AutoCloseable {
                 pool.addLast(i);
                 continue;
             }
-            car.step(terrainGrip,followingLimit(car.pilot.current));
+            car.step(terrainGrip,followingLimit(car.pilot.current,player));
             if (car.pilot.current != null) occupy(car.pilot.current);
         }
         int slots = limit() - activeCount();
