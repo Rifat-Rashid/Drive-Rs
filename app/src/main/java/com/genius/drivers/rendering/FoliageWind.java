@@ -48,7 +48,10 @@ final class FoliageWind {
     }
 
     static void bind(ShaderProgram shader,WeatherCycle weather) {
-        LandscapeSettings options=weather.landscape;
+        bind(shader,weather,weather.landscape);
+    }
+
+    static void bind(ShaderProgram shader,WeatherCycle weather,LandscapeSettings options) {
         float wind=options.enabled && !options.wind?0:strength(weather.storm,weather.rain);
         shader.setUniformf("u_wind",weather.phase*6.2831853f,wind);
         shader.setUniformf("u_grove",options.enabled?1f:0f,

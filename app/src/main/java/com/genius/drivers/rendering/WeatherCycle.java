@@ -46,6 +46,7 @@ final class WeatherCycle {
     };
 
     private double seconds;
+    private boolean rainOnly;
     final LandscapeSettings landscape=new LandscapeSettings();
     final Vector3 sun = new Vector3(), zenith = new Vector3(), haze = new Vector3(), scatter = new Vector3();
     float phase, clouds, storm, rain, wet, headlights, night;
@@ -59,13 +60,29 @@ final class WeatherCycle {
     /** Keep flow animated during a fixed-weather driving preview. */
     void animateRain(float dt) {
         if (dt>0 && Float.isFinite(dt)) {
+            rainOnly=true;
             seconds=(seconds+dt)%PERIOD;
             phase=(float)(seconds/PERIOD);
         }
     }
 
+    double time() { return seconds; }
+
+    // Evaluate the next caster pose without advancing gameplay or the sky.
+    // A held rainy preview still animates wind, but its sun and storm stay put.
+    void shadowSample(WeatherCycle sample,double time) {
+        if (!rainOnly) sample.seek(time);
+        else {
+            sample.phase=(float)(time/PERIOD);
+            sample.sun.set(sun);
+            sample.storm=storm;
+            sample.rain=rain;
+        }
+    }
+
     void seek(double time) {
         if (!Double.isFinite(time)) return;
+        rainOnly=false;
         seconds=time%PERIOD;
         if (seconds<0) seconds+=PERIOD;
         phase=(float)(seconds/PERIOD);

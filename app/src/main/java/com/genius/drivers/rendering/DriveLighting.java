@@ -34,6 +34,8 @@ final class DriveLighting implements Disposable {
     private final Matrix4 actorProjection=new Matrix4(), focused=new Matrix4();
     private final BoundingBox contactBounds=new BoundingBox();
     private final WeatherCycle weather;
+    private final WeatherCycle sample=new WeatherCycle();
+    private final ShadowTimeline nearTrees=new ShadowTimeline(12), farTrees=new ShadowTimeline(4);
     final SunShafts shafts=new SunShafts();
     final StreetLights streets=new StreetLights();
     final CoastalWater ocean;
@@ -46,7 +48,8 @@ final class DriveLighting implements Disposable {
     static final int VEHICLE_TILE=768;
     static final float TRAFFIC_WIDTH=62, TRAFFIC_HEIGHT=28, PLAYER_SPAN=8;
     static final float FOCUS_X=TRAFFIC_WIDTH/PLAYER_SPAN, FOCUS_Y=TRAFFIC_HEIGHT/PLAYER_SPAN;
-    private final Depth landscape=new Depth(2*CASCADE_SIZE,CASCADE_SIZE),
+    // Columns are near/far. Rows alternate independently as wind and sunlight advance.
+    private final Depth landscape=new Depth(2*CASCADE_SIZE,2*CASCADE_SIZE),
             cars=new Depth(2*VEHICLE_TILE,VEHICLE_TILE+Headlamps.HEIGHT);
     private final Clearance contacts=new Clearance();
     private final OrthographicCamera underneath=new OrthographicCamera();
@@ -59,7 +62,8 @@ final class DriveLighting implements Disposable {
     private PuddlePlane plane=new PuddlePlane(), candidate=new PuddlePlane();
     private FrameBuffer puddles;
     private Texture puddleImage;
-    private boolean contactChange,treeMeshes;
+    private boolean contactChange;
+    private int treeProfile;
     private final Vector3 lastCenter=new Vector3(), movingAnchor=new Vector3(), movingSun=new Vector3();
     private final Vector3 anchor=new Vector3(), center=new Vector3(), cachedSun=new Vector3();
     private final Matrix4 identity=new Matrix4();
@@ -162,11 +166,11 @@ final class DriveLighting implements Disposable {
         return Math.round(projected/texel)*texel-projected;
     }
 
-    private void sunCamera(OrthographicCamera view,Vector3 origin,float w,float h,boolean stabilize) {
+    private void sunCamera(OrthographicCamera view,Vector3 origin,float w,float h,boolean stabilize,Vector3 light) {
         view.viewportWidth=w;
         view.viewportHeight=h;
-        view.position.set(origin).mulAdd(weather.sun,152);
-        view.direction.set(weather.sun).scl(-1);
+        view.position.set(origin).mulAdd(light,152);
+        view.direction.set(light).scl(-1);
         view.up.set(Vector3.Y);
         view.normalizeUp();
         if (stabilize) {
@@ -181,19 +185,27 @@ final class DriveLighting implements Disposable {
     }
 
     private void cascade(List<Geometry> scene,OrthographicCamera view,Vector3 origin,float span,
-                         int x,CloseFoliage foliage) {
-        sunCamera(view,origin,span,span,true);
-        Gdx.gl.glScissor(x,0,CASCADE_SIZE,CASCADE_SIZE);
-        Gdx.gl.glViewport(x,0,CASCADE_SIZE,CASCADE_SIZE);
+                         int x,CloseFoliage foliage,ShadowTimeline frames,Vector3 direction) {
+        frames.previous.set(view.combined);
+        weather.shadowSample(sample,frames.time);
+        direction.set(sample.sun);
+        sunCamera(view,origin,span,span,true,direction);
+        int y=frames.row*CASCADE_SIZE;
+        Gdx.gl.glScissor(x,y,CASCADE_SIZE,CASCADE_SIZE);
+        Gdx.gl.glViewport(x,y,CASCADE_SIZE,CASCADE_SIZE);
         Gdx.gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
-        start(view,sun);
+        start(view,sun,sample);
         boolean trees=foliage!=null && foliage.hasTrees();
         if (trees) sun.setUniformf("u_treeZone",origin.x,origin.z,CloseFoliage.FADE_START);
-        scenery(scene,trees);
-        if (trees) foliage.castTrees(view,sun,origin);
+        frames.trees=scenery(scene,trees);
+        if (trees) frames.trees|=foliage.castTrees(view,sun,origin);
     }
 
     private void start(Camera view,ShaderProgram shader) {
+        start(view,shader,weather);
+    }
+
+    private void start(Camera view,ShaderProgram shader,WeatherCycle pose) {
         pass=view;
         program=shader;
         shader.bind();
@@ -202,7 +214,7 @@ final class DriveLighting implements Disposable {
         shader.setUniformi("u_tex",0);
         shader.setUniformi("u_cutout",0);
         shader.setUniformi("u_mode",0);
-        FoliageWind.bind(shader,weather);
+        FoliageWind.bind(shader,pose,weather.landscape);
     }
 
     /** Keep stationary shadows stable while the player moves within the cached region. */
@@ -226,23 +238,22 @@ final class DriveLighting implements Disposable {
             lastCenter.set(position).add(0,.48f,0);
         }
         if (filled==6) blend=Math.min(.94f,blend+Gdx.graphics.getDeltaTime()*6);
-        boolean trees=foliage!=null && foliage.hasTrees();
-        boolean close=refreshShadow(anchor.dst2(position),landscape.dirty || trees!=treeMeshes
-                || (changes&LightingScene.NEAR)!=0) || sunMoved(cachedSun,weather.sun);
-        boolean far=refreshFar(farAnchor.dst2(position),farSun.dst2(weather.sun),
-                landscape.dirty || (changes&LightingScene.FAR)!=0);
+        LandscapeSettings options=weather.landscape;
+        int profile=(foliage!=null && foliage.hasTrees()?1:0)
+                | (options.enabled ? 2 | (options.wind?4:0) | (options.trees?8:0)
+                | (options.grass==LandscapeSettings.HIGH?16:0) : 0);
+        boolean reset=landscape.dirty || profile!=treeProfile;
+        lampDirty|=profile!=treeProfile;
+        treeProfile=profile;
+        boolean close=nearTrees.update(weather.time(),refreshShadow(anchor.dst2(position),
+                reset || (changes&LightingScene.NEAR)!=0),sunMoved(cachedSun,weather.sun));
+        boolean far=farTrees.update(weather.time(),refreshFar(farAnchor.dst2(position),0,
+                reset || (changes&LightingScene.FAR)!=0),refreshFar(0,farSun.dst2(weather.sun),false));
         if (close || far) {
             landscape.begin();
             gl.glEnable(GL20.GL_SCISSOR_TEST);
-            if (close) {
-                treeMeshes=trees;
-                cachedSun.set(weather.sun);
-                cascade(scene,fixed,anchor.set(position),NEAR_SPAN,0,foliage);
-            }
-            if (far) {
-                farSun.set(weather.sun);
-                cascade(scene,distant,farAnchor.set(position),FAR_SPAN,CASCADE_SIZE,null);
-            }
+            if (close) cascade(scene,fixed,anchor.set(position),NEAR_SPAN,0,foliage,nearTrees,cachedSun);
+            if (far) cascade(scene,distant,farAnchor.set(position),FAR_SPAN,CASCADE_SIZE,null,farTrees,farSun);
             gl.glDisable(GL20.GL_SCISSOR_TEST);
             landscape.end();
             landscape.dirty=false;
@@ -253,7 +264,7 @@ final class DriveLighting implements Disposable {
                 || movingSun.dst2(weather.sun)>.00015f*.00015f) {
             movingAnchor.set(position);
             movingSun.set(weather.sun);
-            sunCamera(moving,position,TRAFFIC_WIDTH,TRAFFIC_HEIGHT,false);
+            sunCamera(moving,position,TRAFFIC_WIDTH,TRAFFIC_HEIGHT,false,weather.sun);
         }
         pass=moving;
         program=depth;
@@ -480,8 +491,9 @@ final class DriveLighting implements Disposable {
         return range.count>0;
     }
 
-    private void scenery(List<Geometry> scene,boolean treeMeshes) {
+    private boolean scenery(List<Geometry> scene,boolean treeMeshes) {
         range.set(pass.combined);
+        boolean trees=false;
         // start() clears both flags for every shadow or reflection view.
         int lastMode=0, lastCutout=0, lastGround=-1;
         TerrainMaterial bound=null;
@@ -496,6 +508,7 @@ final class DriveLighting implements Disposable {
                 if (lastCutout!=cutout) program.setUniformi("u_cutout",cutout);
                 lastCutout=cutout;
                 int mode=cutout!=0?FoliageWind.mode(part.name):0;
+                if (mode!=0) trees=true;
                 if (treeMeshes && FoliageWind.isCard(mode)) mode|=FoliageWind.FAR;
                 if (lastMode!=mode) program.setUniformi("u_mode",mode);
                 lastMode=mode;
@@ -514,6 +527,7 @@ final class DriveLighting implements Disposable {
         }
         if (lastCutout!=0) program.setUniformi("u_cutout",0);
         if (lastMode!=0) program.setUniformi("u_mode",0);
+        return trees;
     }
 
     boolean inView(float x,float y,float z) {
@@ -553,6 +567,10 @@ final class DriveLighting implements Disposable {
         shader.setUniformi("u_landscape",STATIC_UNIT);
         shader.setUniformMatrix("u_fixedVP",fixed.combined);
         shader.setUniformMatrix("u_farVP",distant.combined);
+        shader.setUniformMatrix("u_previousFixedVP",nearTrees.previous);
+        shader.setUniformMatrix("u_previousFarVP",farTrees.previous);
+        shader.setUniformf("u_shadowFrames",nearTrees.row*.5f,farTrees.row*.5f,
+                nearTrees.previousWeight,farTrees.previousWeight);
         landscape.getColorBufferTexture().bind(STATIC_UNIT);
     }
 

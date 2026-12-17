@@ -24,6 +24,8 @@ uniform vec4 u_trail; // centre in simulation XZ, seconds modulo 64, 0 off / 1 d
 uniform int u_groundSet;
 uniform float u_capture;
 in vec3 fixedShadow, farShadow, movingShadow;
+in vec3 previousFixedShadow, previousFarShadow;
+uniform vec4 u_shadowFrames; // near/far atlas rows, then previous weights
 uniform int u_resolve;
 uniform vec3 u_eye;
 uniform vec4 u_flash;
@@ -128,29 +130,38 @@ float vehicleSun(vec3 p) {
     return light;
 }
 
-// Each half of the atlas is a complete sun view with a distinct texel footprint.
-// Stop sampling before the filter kernel reaches the shared tile boundary.
-float staticSun(vec3 local,vec3 distant) {
+// Keep each depth comparison in the projection that wrote it. Blend filtered
+// light, never depths or screen pixels. Coverage travels with each near tile
+// so the near/far transition also follows the car as the cache recentres.
+vec2 nearSun(vec3 local,float row) {
     float border=shadowBorder(local);
-    const vec2 pixel=vec2(1./2048.,1./1024.);
-    float close=1.;
-    if (border<.47) {
-        vec3 p=vec3(local.x*.5,local.y,local.z-.000066);
-        vec3 a=vec3(pixel*vec2(.66,.28),0.);
-        vec3 b=vec3(pixel*vec2(-.28,.66),0.);
-        close=.25*(texture(u_landscape,p+a)+texture(u_landscape,p-a)
-                +texture(u_landscape,p+b)+texture(u_landscape,p-b));
-        if (border<=.34) return close;
-    }
+    if (border>=.47) return vec2(0.);
+    vec3 p=vec3(local.xy*.5+vec2(0.,row),local.z-.000066);
+    const vec3 a=vec3(.66,.28,0.)/2048.;
+    const vec3 b=vec3(-.28,.66,0.)/2048.;
+    float shade=.25*(texture(u_landscape,p+a)+texture(u_landscape,p-a)
+                    +texture(u_landscape,p+b)+texture(u_landscape,p-b));
+    return vec2(shade,1.)*(1.-smoothstep(.34,.47,border));
+}
+
+float farSun(vec3 distant,float row) {
     float outer=shadowBorder(distant);
-    float broad=1.;
-    if (outer<.49) {
-        vec3 q=vec3(.5+distant.x*.5,distant.y,distant.z-.00024);
-        vec3 tap=vec3(pixel*vec2(.43,.38),0.);
-        float shade=.5*(texture(u_landscape,q-tap)+texture(u_landscape,q+tap));
-        broad=mix(shade,1.,smoothstep(.39,.49,outer));
-    }
-    return mix(close,broad,smoothstep(.34,.47,border));
+    if (outer>=.49) return 1.;
+    vec3 q=vec3(distant.xy*.5+vec2(.5,row),distant.z-.00024);
+    const vec3 tap=vec3(.43,.38,0.)/2048.;
+    float shade=.5*(texture(u_landscape,q-tap)+texture(u_landscape,q+tap));
+    return mix(shade,1.,smoothstep(.39,.49,outer));
+}
+
+float staticSun(vec3 local,vec3 distant) {
+    vec2 close=nearSun(local,u_shadowFrames.x);
+    if (u_shadowFrames.z>0.)
+        close=mix(close,nearSun(previousFixedShadow,.5-u_shadowFrames.x),u_shadowFrames.z);
+    if (close.y>=1.) return close.x;
+    float broad=farSun(distant,u_shadowFrames.y);
+    if (u_shadowFrames.w>0.)
+        broad=mix(broad,farSun(previousFarShadow,.5-u_shadowFrames.y),u_shadowFrames.w);
+    return close.x+(1.-close.y)*broad;
 }
 
 float daylight() {

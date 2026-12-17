@@ -58,6 +58,8 @@ public final class RoadRenderingTest {
                         if (probe==null) probe=new Probe();
                         out.println(probe.capture(app,jobs.get(index)));
                         assertFalse(out.checkError());
+                        if ("1".equals(InstrumentationRegistry.getArguments().getString("shadowMotion")))
+                            probe.shadowMotion(app,jobs.get(index)[0]);
                         if (++index<jobs.size()) Gdx.app.postRunnable(this);
                         else {
                             probe.close();
@@ -172,6 +174,42 @@ public final class RoadRenderingTest {
         void draw() {
             // This probe ends at the scene, with no subsequent depth-tested overlays.
             renderer.drawDriving(scene.state(),controls,0,false,false,true);
+        }
+
+        // Fixed camera and raster sample. Advancing only the weather clock within one GL frame
+        // keeps the eight-sample camera jitter from disguising steps in the tree shadows.
+        void shadowMotion(Context app, String id) throws IOException {
+            GL20 gl = Gdx.gl;
+            int w = Math.min(960, width), h = Math.min(420, height);
+            byte[] rgba = new byte[w * h * 4], light = new byte[(w / 2) * (h / 2)];
+            renderer.holdWeather = false;
+            try (DataOutputStream file = new DataOutputStream(new BufferedOutputStream(
+                    app.openFileOutput("shadow-" + id + ".bin", 0)))) {
+                file.writeInt(w / 2);
+                file.writeInt(h / 2);
+                for (int i = 0; i < 204; ++i) {
+                    renderer.advanceWeather(1f / 60f);
+                    long start = System.nanoTime();
+                    draw();
+                    gl.glFinish();
+                    long duration = System.nanoTime() - start;
+                    if (i < 24) continue;
+                    pixels.clear();
+                    gl.glReadPixels((width-w)/2, (height-h)/4, w, h,
+                            GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, pixels);
+                    pixels.get(rgba);
+                    int cursor = 0;
+                    for (int y = h/2-1; y >= 0; --y) for (int x = 0; x < w/2; ++x) {
+                        int p = 8 * (y * w + x);
+                        light[cursor++] = (byte)(((rgba[p]&255) + 2*(rgba[p+1]&255) + (rgba[p+2]&255))/4);
+                    }
+                    file.writeLong(duration);
+                    file.write(light);
+                }
+                assertEquals(GL20.GL_NO_ERROR, gl.glGetError());
+            } finally {
+                renderer.holdWeather = true;
+            }
         }
 
         // Inspect only after the independent timing and call-count passes. The old

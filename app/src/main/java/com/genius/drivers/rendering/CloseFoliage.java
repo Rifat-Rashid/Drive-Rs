@@ -269,13 +269,15 @@ final class CloseFoliage implements Disposable {
         }
     }
 
-    void castTrees(Camera light,ShaderProgram shader,Vector3 anchor) {
-        drawTrees(light,shader,anchor,true);
+    boolean castTrees(Camera light,ShaderProgram shader,Vector3 anchor) {
+        boolean visible=drawTrees(light,shader,anchor,true);
         shader.setUniformi("u_cutout",0);
         shader.setUniformi("u_mode",0);
+        return visible;
     }
 
-    private void drawTrees(Camera camera,ShaderProgram shader,Vector3 eye,boolean shadow) {
+    private boolean drawTrees(Camera camera,ShaderProgram shader,Vector3 eye,boolean shadow) {
+        boolean visible=false;
         float distance=shadow?FADE_START:fadeEnd;
         for (int i=grove.start(eye.x-reach-distance);i<grove.entries.length;i++) {
             Tree t=grove.entries[i];
@@ -285,6 +287,7 @@ final class CloseFoliage implements Disposable {
             if (dx*dx+dz*dz>limit*limit || !camera.frustum.boundsInFrustum(
                     t.x,t.y+(t.high+t.low)*.5f,t.z,t.radius,(t.high-t.low)*.5f,t.radius)) continue;
             Batch batch=batches[t.species];
+            visible=true;
             boolean skip=!shadow && coverage && t.repeated;
             if (!shadow && !skip) {
                 treeInstances++;
@@ -295,6 +298,7 @@ final class CloseFoliage implements Disposable {
         }
         for (int i=0;i<batches.length;i++) batches[i].flush(trees[i],shader,shadow,coverage);
         shader.setUniformMatrix("u_model",model.idt());
+        return visible;
     }
 
     @Override public void dispose() {

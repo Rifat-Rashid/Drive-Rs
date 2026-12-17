@@ -13,6 +13,8 @@ uniform mat4 u_cones[32];
 uniform bool u_enhanced, u_garage;
 uniform mat4 u_fixedVP, u_farVP, u_movingVP;
 out vec3 fixedShadow, farShadow, movingShadow;
+uniform mat4 u_previousFixedVP, u_previousFarVP;
+out vec3 previousFixedShadow, previousFarShadow;
 uniform vec3 u_eye;
 uniform vec4 u_foliageRange; // grass start/end, tree start/end
 out vec2 tex;
@@ -219,6 +221,8 @@ void main() {
         indirectLight=transport(world.xyz,normal);
         fixedShadow=(u_fixedVP*world).xyz*.5+.5;
         farShadow=(u_farVP*world).xyz*.5+.5;
+        previousFixedShadow=(u_previousFixedVP*world).xyz*.5+.5;
+        previousFarShadow=(u_previousFarVP*world).xyz*.5+.5;
         movingShadow=(u_movingVP*world).xyz*.5+.5;
     }
     gl_Position = u_viewProjection * world;
