@@ -49,6 +49,7 @@ final class CloseFoliage implements Disposable {
         final int species;
         final float x,y,z,yaw,width,height;
         float radius,low,high;
+        boolean repeated;
 
         Tree(ByteBuffer data,int count) {
             species=data.getInt();
@@ -64,6 +65,12 @@ final class CloseFoliage implements Disposable {
 
         Matrix4 transform(Matrix4 m) {
             return m.setToTranslation(x,y,z).rotateRad(Vector3.Y,yaw).scale(width,height,width);
+        }
+
+        boolean samePlacement(Tree t) {
+            return species==t.species && Float.compare(x,t.x)==0 && Float.compare(y,t.y)==0
+                    && Float.compare(z,t.z)==0 && Float.compare(yaw,t.yaw)==0
+                    && Float.compare(width,t.width)==0 && Float.compare(height,t.height)==0;
         }
 
         void bounds(Geometry mesh) {
@@ -99,6 +106,17 @@ final class CloseFoliage implements Disposable {
             entries=new Tree[total];
             for (int i=0;i<total;i++) entries[i]=new Tree(data,n);
             Arrays.sort(entries,Comparator.comparingDouble(t->t.x));
+            // Some source records repeat the exact same mesh and transform.
+            // Retain the first occurrence and the complete placement list.
+            for (int i=1;i<total;i++) {
+                Tree t=entries[i];
+                for (int j=i-1;j>=0 && entries[j].x==t.x;j--) {
+                    if (t.samePlacement(entries[j])) {
+                        t.repeated=true;
+                        break;
+                    }
+                }
+            }
         }
 
         int start(float x) {
@@ -117,7 +135,7 @@ final class CloseFoliage implements Disposable {
     static final class Batch {
         static final int INSTANCED=1<<30;
         final float[] transforms=new float[16*ConeBatch.CAPACITY];
-        int count, triangles;
+        int count, slots, triangles;
         Texture leaves;
 
         boolean append(Tree tree,Matrix4 model) {
@@ -125,7 +143,15 @@ final class CloseFoliage implements Disposable {
             return count==ConeBatch.CAPACITY;
         }
 
+        // Keep batch boundaries fixed even when a repeated depth-writing
+        // instance is omitted. This preserves bark, leaf and species ordering.
+        boolean submit(Tree tree,Matrix4 model,boolean skip) {
+            if (!skip) append(tree,model);
+            return ++slots==ConeBatch.CAPACITY;
+        }
+
         void flush(Geometry tree,ShaderProgram shader,boolean shadow,boolean coverage) {
+            slots=0;
             if (count==0) return;
             shader.setUniformMatrix4fv("u_cones[0]",transforms,0,16*count);
             for (int j=0;j<tree.parts.size();j++) {
@@ -259,12 +285,13 @@ final class CloseFoliage implements Disposable {
             if (dx*dx+dz*dz>limit*limit || !camera.frustum.boundsInFrustum(
                     t.x,t.y+(t.high+t.low)*.5f,t.z,t.radius,(t.high-t.low)*.5f,t.radius)) continue;
             Batch batch=batches[t.species];
-            if (!shadow) {
+            boolean skip=!shadow && coverage && t.repeated;
+            if (!shadow && !skip) {
                 treeInstances++;
                 treeTriangles+=batch.triangles;
                 if (batch.count==0) treeDraws+=trees[t.species].parts.size();
             }
-            if (batch.append(t,model)) batch.flush(trees[t.species],shader,shadow,coverage);
+            if (batch.submit(t,model,skip)) batch.flush(trees[t.species],shader,shadow,coverage);
         }
         for (int i=0;i<batches.length;i++) batches[i].flush(trees[i],shader,shadow,coverage);
         shader.setUniformMatrix("u_model",model.idt());

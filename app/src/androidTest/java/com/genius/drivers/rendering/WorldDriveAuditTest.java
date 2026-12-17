@@ -225,6 +225,10 @@ public final class WorldDriveAuditTest {
                 keys.keyUp(Input.Keys.RIGHT);
                 captured=true;
             } else if (captured && ticks>=215 && !renderer.cockpit.active) {
+                Object ao=get(renderer.cockpit,"gtao");
+                boolean warm=get(renderer.cockpit,"cabin")!=null && ao!=null && get(ao,"field")!=null;
+                Log.i("WorldDrive","Prepared "+id+" cockpit="+warm
+                        +" courseParts="+renderer.preparedCourseParts+" city="+renderer.preparedCityView);
                 Object options=get(game,"options");
                 field(options,"cockpit").setBoolean(options,true);
             }
@@ -232,6 +236,16 @@ public final class WorldDriveAuditTest {
             keys.releaseKeys();
             capture(id+"_finish");
             trace.flush();
+            if (world!=null && !city) {
+                assertTrue(world.maxPending<=WorldStream.AHEAD_LIMIT);
+                assertTrue(world.predictionReady<=world.predictionHits);
+                Log.i("WorldDrive","Stream "+id+" predicted="+world.predictionDecodes
+                        +" hits="+world.predictionHits+" ready="+world.predictionReady
+                        +" roads="+world.roadForecasts+" synchronous="+world.synchronousDecodes
+                        +" preloaded="+world.predictedUploads+" slices="+world.stagedSlices
+                        +" uploadNs="+world.stagedNs+" longestNs="+world.maxStagedNs
+                        +" pendingPeak="+world.maxPending+" colorOnly="+renderer.colorOnlyFrames());
+            }
             Log.i("WorldDrive","Finish "+id+" step="+ticks+" distance="+distance);
             id=null;
             return ++index<plan.size();

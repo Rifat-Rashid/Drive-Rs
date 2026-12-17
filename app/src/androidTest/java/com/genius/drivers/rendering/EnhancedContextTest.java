@@ -44,9 +44,12 @@ public final class EnhancedContextTest {
     private static Map<GLFrameBuffer<?>,Object> targets(ActivityScenario<MainActivity> activity) throws Exception {
         for (int tries=0;tries<60;tries++) {
             FutureTask<Map<GLFrameBuffer<?>,Object>> read=new FutureTask<>(Registry::snapshot);
-            activity.onActivity(host->host.postRunnable(read));
+            // Cockpit preloading now creates the scene targets before the first
+            // outdoor draw. Wait across a render so the snapshot includes the
+            // actual driving targets, including the mirror and sun shafts.
+            activity.onActivity(host->host.postRunnable(()->host.postRunnable(read)));
             Map<GLFrameBuffer<?>,Object> targets=read.get(30,TimeUnit.SECONDS);
-            if (targets.size()>=8) {
+            if (targets.size()>=11) {
                 int scene=0;
                 for (GLFrameBuffer<?> target:targets.keySet())
                     if (target.getTextureAttachments().size==2) scene++;

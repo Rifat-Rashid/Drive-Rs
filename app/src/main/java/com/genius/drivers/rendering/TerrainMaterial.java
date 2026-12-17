@@ -78,24 +78,28 @@ final class TerrainMaterial {
         return enhanced && sandLayer && mask!=null ? weights(mask) : null;
     }
 
-    void load(Map<String,Texture> cache, Geometry.Upload upload, BeachMask prepared,boolean enhanced) {
-        if (enhanced && prepared!=null) sand=prepared;
-        if (enhanced && sandLayer && sand==null) {
-            // The initial synchronous spawn has no worker decode. Reuse these pixels for upload.
-            sand=weights(upload.pixels.computeIfAbsent(files[0], key -> rgba(new Pixmap(Gdx.files.internal(BASE+key)))));
-        }
-        layers[0] = cache.computeIfAbsent(files[0], key ->
-                Geometry.texture(BASE,key,upload.pixels.remove(key)));
-        layers[0].setWrap(Texture.TextureWrap.ClampToEdge,Texture.TextureWrap.ClampToEdge);
-        layers[0].setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
-        for (int i=1; i<files.length; i++) {
-            layers[i] = cache.computeIfAbsent(files[i], key -> {
-                Texture t = new Texture(new Albedo(Gdx.files.internal(BASE+key),upload.pixels.remove(key)));
+    /** Advance one GPU texture at a time. The cell owns the cursor, so a
+     * cancelled transfer never changes which layers a later cell will visit. */
+    boolean loadLayer(int i,Map<String,Texture> cache,Geometry.Upload upload,BeachMask prepared,boolean enhanced) {
+        if (i==0) {
+            if (enhanced && prepared!=null) sand=prepared;
+            if (enhanced && sandLayer && sand==null) {
+                // The initial synchronous spawn has no worker decode. Reuse these pixels for upload.
+                sand=weights(upload.pixels.computeIfAbsent(files[0], key -> rgba(new Pixmap(Gdx.files.internal(BASE+key)))));
+            }
+            layers[0]=cache.computeIfAbsent(files[0],key ->
+                    Geometry.texture(BASE,key,upload.pixels.remove(key)));
+            layers[0].setWrap(Texture.TextureWrap.ClampToEdge,Texture.TextureWrap.ClampToEdge);
+            layers[0].setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
+        } else {
+            layers[i]=cache.computeIfAbsent(files[i],key -> {
+                Texture t=new Texture(new Albedo(Gdx.files.internal(BASE+key),upload.pixels.remove(key)));
                 t.setWrap(Texture.TextureWrap.Repeat,Texture.TextureWrap.Repeat);
                 t.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
                 return t;
             });
         }
+        return i+1==files.length;
     }
 
     private static Pixmap rgba(Pixmap pixels) {

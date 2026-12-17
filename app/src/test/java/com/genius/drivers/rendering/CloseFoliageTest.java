@@ -65,6 +65,25 @@ public final class CloseFoliageTest {
         assertEquals(1,(mode>>>21)&7);
     }
 
+    @Test public void onlyExactCopiesAreSkippedWithoutMovingDrawBoundaries() {
+        CloseFoliage.Grove g=new CloseFoliage.Grove(grove("oak.drz",0));
+        assertFalse(g.entries[0].repeated);
+        assertTrue(g.entries[1].repeated);
+        assertFalse(g.entries[2].repeated);
+        ByteBuffer data=grove("oak.drz",0);
+        data.putFloat(data.limit()-4,Math.nextUp(3f));
+        assertFalse(new CloseFoliage.Grove(data).entries[1].repeated);
+        CloseFoliage.Batch batch=new CloseFoliage.Batch();
+        Matrix4 model=new Matrix4();
+        for (int i=0;i<ConeBatch.CAPACITY;i++) {
+            CloseFoliage.Tree t=g.entries[i==0?0:i==ConeBatch.CAPACITY-1?2:1];
+            assertEquals(i==ConeBatch.CAPACITY-1,batch.submit(t,model,t.repeated));
+        }
+        assertEquals(2,batch.count);
+        assertEquals(-10,batch.transforms[Matrix4.M03],0);
+        assertEquals(25,batch.transforms[16+Matrix4.M03],0);
+    }
+
     @Test public void agreesWithBakedJitterOnBothSidesOfTheOrigin() {
         assertEquals(0xc585b297,VergeGrass.seed(-3796,1904));
         assertEquals(0x1397d8ff,VergeGrass.seed(-6000,-3600));

@@ -158,6 +158,23 @@ public final class TrafficSystem implements AutoCloseable {
     public int activeCount() { return cars.length - pool.size(); }
     public int limit() { return enhanced ? denseLimit : normalLimit; }
 
+    /** Independent XYZ polylines in simulation space for the streaming predictor.
+     * Never follow random exits, inspect occupants or advance the spawn cursor. */
+    public float[][] roadLanes() {
+        float[][] result=new float[network.lanes.length][];
+        for (int i=0;i<result.length;i++) {
+            Point[] points=network.lanes[i].points;
+            float[] lane=result[i]=new float[points.length*3];
+            int n=0;
+            for (Point p:points) {
+                lane[n++]=p.x;
+                lane[n++]=p.y;
+                lane[n++]=p.z;
+            }
+        }
+        return result;
+    }
+
     /** Switch between simulation ticks. Preserve nearby traffic when reducing the limits. */
     public void setEnhanced(boolean enabled, VehicleState player) {
         if (enabled==enhanced) return;

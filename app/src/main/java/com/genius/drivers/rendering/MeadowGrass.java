@@ -26,6 +26,7 @@ final class MeadowGrass implements Disposable {
     private final Pixmap white=new Pixmap(1,1,Pixmap.Format.RGBA8888);
     private final Texture neutral,tufts;
     private final Vector3 eye=new Vector3(),forward=new Vector3(),up=new Vector3();
+    private final GrassVisibility visibility=new GrassVisibility();
     private int quality=-1, prepared;
     private float projection;
     int visible, pending;
@@ -179,6 +180,7 @@ final class MeadowGrass implements Disposable {
         blades.clear();
         cards.clear();
         visible=0;
+        visibility.begin(camera);
         float end=radius(level);
         for (int i=0;i<prepared;i++) {
             Patch p=ready[i];
@@ -187,6 +189,7 @@ final class MeadowGrass implements Disposable {
             if (dx*dx+dz*dz>end*end || !camera.frustum.boundsInFrustum(x,(p.low+p.high)*.5f,z,
                     11.25f,(p.high-p.low)*.5f+1,11.25f)) continue;
             visible++;
+            visibility.patch(camera,x,(p.low+p.high)*.5f,z,(p.high-p.low)*.5f);
             float[] data=p.roots;
             for (int k=0;k<p.words;k+=STRIDE) {
                 int rank=Float.floatToRawIntBits(data[k+8])>>>24;
@@ -194,8 +197,9 @@ final class MeadowGrass implements Disposable {
                 float distance2=eye.dst2(data[k],data[k+1],data[k+2]);
                 float projected=data[k+3]*focal;
                 float cover=fade(distance2,cardEnd(level,rank,projected));
-                if (cover<=0 || !camera.frustum.sphereInFrustum(data[k],data[k+1],data[k+2],1.3f)) continue;
+                if (cover<=0) continue;
                 float tips=fade(distance2,bladeEnd(level,projected));
+                if (!visibility.visible(data[k],data[k+1],data[k+2],data[k+3]*cover,tips>0)) continue;
                 cards.add(data,k,cover*(1-.09f*tips));
                 if (tips>0) blades.add(data,k,tips*cover);
             }

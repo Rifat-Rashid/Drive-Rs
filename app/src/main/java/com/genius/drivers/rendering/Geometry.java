@@ -196,16 +196,24 @@ final class Geometry implements Disposable {
     }
 
     Geometry(String base,Upload upload, Map<String,Texture> shared) {
+        this(shared);
+        while (parts.size()<upload.parts.size()) append(base,upload);
+        upload.close();
+    }
+
+    Geometry(Map<String,Texture> shared) {
         ownImages = shared==null;
         images = ownImages ? new HashMap<>() : shared;
-        for (Part part:upload.parts) {
-            part.texture=images.computeIfAbsent(part.name,key -> texture(base,key,upload.pixels.remove(key)));
-            part.mesh = new SceneMesh(part.vertices,part.indices);
-            part.vertices=null;
-            part.indices=null;
-            parts.add(part);
-        }
-        upload.close();
+    }
+
+    /** Consume one part in the same order for immediate and staged uploads. */
+    void append(String base, Upload upload) {
+        Part part=upload.parts.get(parts.size());
+        part.texture=images.computeIfAbsent(part.name,key -> texture(base,key,upload.pixels.remove(key)));
+        part.mesh = new SceneMesh(part.vertices,part.indices);
+        part.vertices=null;
+        part.indices=null;
+        parts.add(part);
     }
 
     static Texture texture(String base,String name,Pixmap pixels) {

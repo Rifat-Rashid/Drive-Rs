@@ -70,6 +70,14 @@ uniform float u_night;
 uniform int u_poolCount, u_trafficCount;
 uniform vec4 u_street[10], u_autoLamp[3], u_autoDir[3];
 
+// Pass specializations share the same material equations. The unspecialized
+// program also serves Legacy, the garage and mixed or unknown world batches.
+#ifdef OUTDOOR
+#define u_enhanced true
+#define u_room false
+#define u_garage false
+#endif
+
 vec3 sunlightColor() {
     float height = smoothstep(.075,.45,u_sunDirection.y);
     vec3 key = mix(vec3(1.97,.88,.315),vec3(1.33,1.35,1.23),height);
@@ -688,6 +696,7 @@ float streetEmission() {
 vec3 headlamps(vec3 n,vec3 albedo,vec3 view) {
     // Row-vector multiplication applies the inverse of the car's rotation.
     vec3 p = (u_body-ray)*u_carAxes;
+#if !defined(OUTDOOR) || defined(VEHICLES)
     if (u_resolve==3) {
         // Some cars have the lenses built into existing mesh parts. Keep
         // their own depth test, including any hardware in front of the lamp.
@@ -699,6 +708,7 @@ vec3 headlamps(vec3 n,vec3 albedo,vec3 view) {
         float facing=smoothstep(.24,.89,-dot(view,u_carAxes[2]));
         return vec3(4.7,4.32,3.78)*(core*facing*u_headlights);
     }
+#endif
     float depth = min(u_leftLamp.z,u_rightLamp.z)-p.z;
     if (depth<.32 || depth>48. || abs(p.x)>1.+.70*depth) return vec3(0.);
     vec3 localNormal = n*u_carAxes;
@@ -1222,7 +1232,11 @@ vec3 plantLight(vec3 n,vec3 v,vec3 base,float visibility,bool blade,bool bark,fl
 }
 
 void main() {
-    if ((u_mode & 536870912)!=0) {
+#if !defined(OUTDOOR) || defined(HIGHLANDS)
+#ifndef HIGHLANDS
+    if ((u_mode & 536870912)!=0)
+#endif
+    {
         float meters=length(ray);
         if (meters<490. || meters>=u_terrainRange) discard;
         vec3 n=normalize(normal);
@@ -1246,6 +1260,8 @@ void main() {
         result=vec4(atmosphere(lit,ray/meters,meters,1.),0.);
         return;
     }
+#endif
+#ifndef HIGHLANDS
     if (u_terrainRange>0. && (u_mode & 16)!=0 && dot(ray,ray)>490.*490.) {
         // Keep the existing reach of roads and trees. Fade them into the
         // terrain before the outer row of streamed objects can unload.
@@ -1255,6 +1271,7 @@ void main() {
             if (threshold<smoothstep(490.,652.,length(ray))) discard;
         }
     }
+#ifndef OUTDOOR
     if ((u_mode & 128)!=0) {
         result = texture(u_tex,vec2(tex.x,.5+(.5-tex.y)/.502552));
         return;
@@ -1263,9 +1280,24 @@ void main() {
         result = vec4(texture(u_tex,tex).rgb*u_roomFog.z*u_roomFog.w*2.,1.);
         return;
     }
+#endif
+#if defined(TERRAIN)
+    const bool ground=true, pavement=false;
+#elif defined(ROADS) || defined(VEGETATION)
+    // Cutout road markings share the vegetation pass.
+    const bool ground=false;
+    bool pavement=(u_mode & 2048)!=0;
+#elif defined(VEHICLES)
+    const bool ground=false, pavement=false;
+#else
     bool ground = (u_mode & 32)!=0;
     bool pavement = (u_mode & 2048)!=0;
+#endif
+#if defined(VEHICLES) || defined(TERRAIN)
+    const bool asphalt=false;
+#else
     bool asphalt = pavement && u_asphalt.x>.5 && u_roadProfile.w>=0.;
+#endif
     vec2 groundState=vec2(1.,0.);
     vec4 sampleColor, detail;
     float sand=0., bands=0.;
@@ -1274,7 +1306,10 @@ void main() {
     else if (ground) sampleColor=vec4(terrain((u_eye.xz-u_origin)-ray.xz,sand,n,groundState),1.);
     else sampleColor=texture(u_tex,tex);
     vec4 albedo = ground ? sampleColor : sampleColor * tint;
+#if !defined(ROADS) && !defined(TERRAIN)
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
+#endif
+#if !defined(OUTDOOR) || defined(VEGETATION)
     // When both tree levels are available, hand off coverage from the mesh to
     // its crossed cards with complementary, stable screen-space thresholds.
     int level=(u_mode>>24)&3;
@@ -1283,8 +1318,13 @@ void main() {
         float threshold=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
         if ((level==1)==(threshold<fade)) discard;
     }
+#endif
+#ifdef OUTDOOR
+    const bool floorSurface=false;
+#else
     bool slab = (u_mode & 256)!=0;
     bool floorSurface = (u_mode & 64)!=0 || slab;
+#endif
     vec4 wet=vec4(0.);
     if (floorSurface) {
         wet = texture(u_floor,tex);
@@ -1298,10 +1338,14 @@ void main() {
     }
     vec3 v = normalize(ray);
     vec3 diffuse = ground ? albedo.rgb : linearRGB(albedo.rgb);
+#if !defined(OUTDOOR) || defined(VEGETATION)
     int species=(u_mode>>21)&7;
     bool blade=u_landscapeDetail.x>.5 && species==6;
     bool bark=u_landscapeDetail.z>.5 && level==1 && species==0 && (u_mode&1)==0;
     bool leaf=blade || (u_landscapeDetail.z>.5 && species>=1 && species<=5);
+#else
+    const bool blade=false, bark=false, leaf=false;
+#endif
     float damp=0.;
     if (leaf || bark) {
         damp=u_weather.w*(.33+.67*indirectLight.a);
@@ -1323,14 +1367,23 @@ void main() {
     }
     vec3 pavementState=vec3(0.);
     if (asphalt) pavementState=asphaltMaterial(diffuse,n,detail,bands);
+#if !defined(OUTDOOR) || defined(ROADS) || defined(VEGETATION)
     if ((u_mode & 262144)!=0 && u_trail.w>.5) {
         float rock=1.-smoothstep(8100.,40000.,dot(ray,ray));
         vec3 x=-dFdx(ray),y=-dFdy(ray);
         if (rock>0.) rockRelief(u_weights,u_eye-ray,x,y,rock,diffuse,n);
     }
+#endif
     float film=0., glint=0.;
+#if !defined(OUTDOOR) || defined(TERRAIN)
     if (u_enhanced && ground && (u_mode & 268435456)!=0) film=beach(sand,diffuse,n,glint);
+#endif
+#if !defined(OUTDOOR) || defined(VEHICLES)
     bool painted = (u_mode & 4)!=0 && u_paint!=0;
+    bool coated = (u_mode & 4102)!=0 || floorSurface;
+#else
+    const bool painted=false, coated=false;
+#endif
     float gloss = floorSurface ? wet.a : (u_mode & 4096)!=0 ? .83 : 1.;
     if (painted) {
         vec3 base = linearRGB(sampleColor.rgb) * linearRGB(u_base);
@@ -1374,7 +1427,7 @@ void main() {
         }
         vec3 color = light*diffuse;
         vec2 water=vec2(0.);
-        if ((u_mode & 4102)!=0 || floorSurface) {
+        if (coated) {
             bool glass = (u_mode & 2)!=0;
             if (u_resolve==3 && !u_garage && (u_mode & 6)!=0 && (u_weather.z>0. || u_weather.w>.58)) {
                 water=bodyWater(n,glass);
@@ -1528,7 +1581,9 @@ void main() {
             }
         }
     }
+#if !defined(OUTDOOR) || defined(VEHICLES)
     if ((u_mode & 8) != 0) lit += vec3(.78,.06,.02)*u_brake;
+#endif
     if ((u_mode & 16) != 0) {
         vec3 offset = u_body - ray;
         if (u_enhanced) {
@@ -1583,4 +1638,5 @@ void main() {
     }
     float haze = u_garage ? clamp((length(ray)-96.)/288.,0.,1.) : smoothstep(76.,575.,length(ray));
     result = vec4(mix(lit,u_garage ? vec3(.5) : vec3(.77,.84,.89),haze),alpha);
+#endif
 }

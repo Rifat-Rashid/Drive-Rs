@@ -205,7 +205,13 @@ final class DriveGame extends ApplicationAdapter {
             for (int i=0;i<vehicles.size;i++) if (vehicles.get(i).getString("id").equals("S15")) selected=i;
         }
         loadVehicle(selected);
-        if (run!=null) log = new RunLog(config.count);
+        if (run!=null) {
+            // Unsaved driving previews start directly, without CourseLoading.
+            renderer.enhanced=options.enhancedGraphics();
+            if (!flat && renderer.enhanced)
+                while (!renderer.prepareDrive(hud.metric,trafficEnabled)) { /* one model per call */ }
+            log = new RunLog(config.count);
+        }
     }
 
     private boolean coastPreview() {
@@ -238,9 +244,10 @@ final class DriveGame extends ApplicationAdapter {
         if (destination==Destination.WORLD) {
             if (!renderer.stream(scene.state().x,scene.state().z))
                 throw new IllegalStateException("Missing spawn cell");
+            boolean ready=!options.enhancedGraphics() || renderer.prepareDrive(hud.metric,trafficEnabled);
             float loaded=renderer.worldProgress();
             loader.drawScene(destination.key,loaded);
-            if (loaded<1) return;
+            if (loaded<1 || !ready) return;
             if (!progress.lowFuel()) audio.resume();
         } else {
             boolean showroom=destination==Destination.GARAGE;
@@ -489,6 +496,7 @@ final class DriveGame extends ApplicationAdapter {
     }
 
     private void prepareHome() {
+        renderer.cockpit.dispose();
         abortActivity();
         map.arrive(-1,scene.state());
         if (circuit!=null) {
@@ -550,9 +558,18 @@ final class DriveGame extends ApplicationAdapter {
 
     private boolean cityTransition(boolean back,float delta) {
         if (city.loading) {
-            if (back) returnHome();
-            else if (city.load(renderer,scene)) {
-                positionCity(false);
+            if (back) { returnHome(); return true; }
+            if (renderer.enhanced) renderer.prepareDrive(hud.metric,false);
+            if (city.load(renderer,scene)) {
+                city.position(scene,spawn,false);
+                reset();
+                if (renderer.enhanced) {
+                    view.update(renderer.camera,scene.state(),0);
+                    renderer.prepareCityView(scene.state(),command,driver.brake());
+                    view.reset();
+                    city.hud.loading();
+                }
+                audio.resume();
                 Gdx.app.log("City","Ready "+city.course.eventName()+" at "+spawn[0]+","+spawn[1]+","+spawn[2]);
             }
             return true;
@@ -599,13 +616,14 @@ final class DriveGame extends ApplicationAdapter {
             advanceTransition();
             return;
         }
+        if (renderer.enhanced && !options.enhancedGraphics()) renderer.cockpit.dispose();
         renderer.enhanced=options.enhancedGraphics();
         if (trafficEnabled) traffic.setEnhanced(renderer.enhanced,scene.state());
         boolean interior=prompt==null && options.cockpit() && !flat && !choosing && !atHome && !resultReady()
                 && !progress.lowFuel() && !map.visible() && (city==null || city.driving())
                 && (circuit==null || circuit.racing());
         if (renderer.cockpit.active && !interior) {
-            renderer.cockpit.dispose();
+            renderer.cockpit.leave();
             if (!choosing && !atHome && !flat) {
                 view.reset();
                 view.update(renderer.camera,scene.state(),0);
@@ -680,6 +698,7 @@ final class DriveGame extends ApplicationAdapter {
                 return;
             }
             if (circuit.loading()) {
+                if (renderer.enhanced) renderer.prepareDrive(hud.metric,false);
                 if (circuit.load(renderer,scene,spawn)) {
                     reset();
                     Gdx.app.log("Race","Grid "+circuit.race.fieldSize()+" vehicles "+circuit.race.name());
@@ -856,7 +875,11 @@ final class DriveGame extends ApplicationAdapter {
         if (!flat) renderer.interpolateProps(accumulator);
         boolean rear=options.mirrorEnabled() && !flat && !paused && !progress.lowFuel() && !resultReady()
                 && (circuit==null || circuit.racing()) && (city==null || city.driving());
-        renderer.drawDriving(scene.state(),command,driver.brake(),trafficEnabled,rear);
+        // Re-evaluate after this frame's simulation and camera changes. All
+        // marker and surface draws below depth-test against the outdoor scene.
+        boolean noLaterDepth=renderer.enhanced && !paused && !interior && city==null && circuit==null
+                && activityMarkers==null && !effects.needsSceneDepth();
+        renderer.drawDriving(scene.state(),command,driver.brake(),trafficEnabled,rear,noLaterDepth);
         if (city!=null) city.markers.draw(renderer.camera,scene.state(),paused?0:delta,
                 Math.min(accumulator/VehiclePhysics.STEP,1));
         if (circuit!=null) circuit.drawMarkers(renderer.camera,paused?0:delta);

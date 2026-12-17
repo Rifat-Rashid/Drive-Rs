@@ -337,6 +337,13 @@ public final class SurfaceSystem implements Disposable {
         }
     }
 
+    /** Check the actual draw lists. Skid strips can outlive the slip that created them. */
+    public boolean needsSceneDepth() {
+        for (TireTracks t : tracks) if (t.segments > 0) return true;
+        for (TireParticles e : particles) if (e.live > 0) return true;
+        return false;
+    }
+
     public void draw(Camera camera) {
         if (renderer == null) renderer = new SurfaceRenderer(tracks, particles);
         renderer.draw(camera, tracks, particles, atCoast ? rows[2].tracks : null);

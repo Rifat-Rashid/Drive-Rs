@@ -29,7 +29,7 @@ final class EnhancedPost implements Disposable {
     }
 
     private final TemporalView view=new TemporalView();
-    private final ShaderProgram gtao, temporal, present;
+    private final ShaderProgram gtao, temporal, present, presentColor;
     private Scene scene;
     private RenderTarget history, output, occlusion;
     private Texture lastHistory;
@@ -41,7 +41,9 @@ final class EnhancedPost implements Disposable {
         gtao=program(vertex,source("gtao.frag"));
         temporal=program(vertex,source("temporal.frag").replace("// REFLECTIONS",source("reflections.glsl"))
                 .replace("// GTAO",source("gtao.glsl")));
-        present=program(vertex,source("present.frag"));
+        String display=source("present.frag");
+        present=program(vertex,display);
+        presentColor=program(vertex,display.replace("// COLOR_ONLY","#define COLOR_ONLY"));
     }
 
     static String source(String name) {
@@ -114,6 +116,10 @@ final class EnhancedPost implements Disposable {
     }
 
     void resolve(PerspectiveCamera camera) {
+        resolve(camera,false);
+    }
+
+    void resolve(PerspectiveCamera camera,boolean colorOnly) {
         drawing=false;
         view.restore(camera);
         GL20 gl=Gdx.gl;
@@ -141,17 +147,20 @@ final class EnhancedPost implements Disposable {
         output=old;
         lastHistory=history.getColorBufferTexture();
 
-        // The later rain, surface particles, tire marks and race markers still
-        // depth-test at display resolution. Restore opaque alpha for the HUD.
-        gl.glEnable(GL20.GL_DEPTH_TEST);
-        gl.glDepthMask(true);
-        gl.glDepthFunc(GL20.GL_ALWAYS);
-        present.bind();
-        present.setUniformi("u_image",0);
-        present.setUniformi("u_depth",1);
+        // Both variants restore opaque HUD alpha. The color pass keeps depth
+        // testing disabled from the temporal pass and has no D24 sampler.
+        ShaderProgram display=colorOnly ? presentColor : present;
+        display.bind();
+        display.setUniformi("u_image",0);
+        if (!colorOnly) {
+            gl.glEnable(GL20.GL_DEPTH_TEST);
+            gl.glDepthMask(true);
+            gl.glDepthFunc(GL20.GL_ALWAYS);
+            display.setUniformi("u_depth",1);
+        }
         lastHistory.bind(0);
         gl.glDrawArrays(GL20.GL_TRIANGLES,0,3);
-        gl.glDepthFunc(GL20.GL_LESS);
+        if (!colorOnly) gl.glDepthFunc(GL20.GL_LESS);
         // Units 1 and 3 are reused by terrain in the next scene pass.
         gl.glActiveTexture(GL20.GL_TEXTURE3);
         gl.glBindTexture(GL20.GL_TEXTURE_2D,0);
@@ -174,5 +183,6 @@ final class EnhancedPost implements Disposable {
         gtao.dispose();
         temporal.dispose();
         present.dispose();
+        presentColor.dispose();
     }
 }

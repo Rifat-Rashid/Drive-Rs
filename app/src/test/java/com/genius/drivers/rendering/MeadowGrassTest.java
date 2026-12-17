@@ -1,5 +1,6 @@
 package com.genius.drivers.rendering;
 
+import com.badlogic.gdx.graphics.PerspectiveCamera;
 import com.badlogic.gdx.math.Vector3;
 import org.junit.Test;
 
@@ -112,6 +113,41 @@ public final class MeadowGrassTest {
         }
         assertArrayEquals(GrassShapes.blades().vertices,GrassShapes.blades().vertices,0);
         assertArrayEquals(GrassShapes.cards().indices,GrassShapes.cards().indices);
+    }
+
+    @Test public void fadedAndFullyBentGrassStayInsideTheirRejectionSphere() {
+        for (boolean blades:new boolean[]{false,true}) {
+            float[] v=(blades?GrassShapes.blades():GrassShapes.cards()).vertices;
+            for (int i=0;i<=48;i++) {
+                float h=i*.01f;
+                double w=Math.min(1,h/.16),t=Math.min(1,h/.28);
+                w=w*w*(3-2*w);
+                t=t*t*(3-2*t);
+                for (int k=0;k<v.length;k+=GrassShapes.STRIDE) {
+                    double spread=Math.hypot(v[k],v[k+2])*1.13*w;
+                    double tip=t*(1-v[k+7])*(1-v[k+7]);
+                    double push=.23*tip*(1-.82*tip)+.44*tip;
+                    double y=.56*spread+Math.max(.31*tip,h*v[k+1]+.01*tip);
+                    assertTrue(Math.hypot(spread+push,y)<=GrassVisibility.radius(h,blades)+1e-6);
+                }
+            }
+        }
+    }
+
+    @Test public void patchEdgesRespectOriginalSphereAndTemporalJitter() {
+        PerspectiveCamera camera=new PerspectiveCamera();
+        camera.viewportWidth=camera.viewportHeight=320;
+        camera.fieldOfView=90;
+        camera.update(false);
+        float s=(float)Math.sqrt(.5);
+        camera.frustum.planes[3].set(-s,0,-s,0);
+        GrassVisibility v=new GrassVisibility();
+        v.begin(camera);
+        v.patch(camera,60,0,-60,0);
+        assertTrue(v.visible(60.16f,0,-60,.001f,false));
+        assertFalse(v.visible(61.45f,0,-60,.001f,false));
+        assertTrue(v.visible(61.45f,0,-60,.4f,true));
+        assertFalse(v.visible(61.9f,0,-60,.4f,true));
     }
 
     @Test public void coverageMipsRetainTintAndDoNotBleedAcrossAtlasEdges() {

@@ -415,6 +415,7 @@ final class DriveLighting implements Disposable {
 
     void endPuddles(Sky sky,CityLight city) {
         sky.draw(reflected,null,city,true);
+        RenderTarget.discardDepth();
         puddles.end();
         puddleImage=puddles.getColorBufferTexture();
     }
@@ -458,6 +459,7 @@ final class DriveLighting implements Disposable {
     void endReflection(Sky sky,CityLight city,boolean openWorld) {
         if (openWorld) ocean.draw(lens,sky,1,this);
         sky.draw(lens,null,city,true);
+        RenderTarget.discardDepth();
         reflections.end();
         face=(face+1)%6;
         if (face==0) lastCenter.set(center);

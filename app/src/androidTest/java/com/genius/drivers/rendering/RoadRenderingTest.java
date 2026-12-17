@@ -169,7 +169,10 @@ public final class RoadRenderingTest {
                     .put("quality",renderer.landscape.grass).put("enabled",renderer.landscape.enabled);
         }
 
-        void draw() { renderer.draw(scene.state(),controls,0,false); }
+        void draw() {
+            // This probe ends at the scene, with no subsequent depth-tested overlays.
+            renderer.drawDriving(scene.state(),controls,0,false,false,true);
+        }
 
         // Inspect only after the independent timing and call-count passes. The old
         // renderer has no RoadFinish object. Keep its original measurements valid.
@@ -263,6 +266,7 @@ public final class RoadRenderingTest {
                 assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,output));
             }
             assertEquals(GL20.GL_NO_ERROR,gl.glGetError());
+            long previousColorOnly=renderer.colorOnlyFrames();
             profiler.enable();
             try {
                 profiler.reset();
@@ -289,7 +293,13 @@ public final class RoadRenderingTest {
                 }
             }
             VehicleState s=scene.state();
+            // GLProfiler does not count the instances of a shared index buffer.
+            // Record the actual work separately from its raw index count.
+            Highlands terrain=(Highlands)field(renderer,"highlands");
             return new JSONObject().put("id",id).put("width",width).put("height",height)
+                    .put("colorOnly",renderer.colorOnlyFrames()>previousColorOnly)
+                    .put("mountainDraws",terrain==null?0:terrain.submittedDraws)
+                    .put("mountainTriangles",terrain==null?0:terrain.submittedTriangles)
                     .put("renderer",gl.glGetString(GL20.GL_RENDERER)).put("gl",gl.glGetString(GL20.GL_VERSION))
                     .put("eye",new JSONArray().put(camera.position.x).put(camera.position.y).put(-camera.position.z))
                     .put("yaw",yaw).put("pitch",pitch).put("fov",camera.fieldOfView).put("clock",clock)

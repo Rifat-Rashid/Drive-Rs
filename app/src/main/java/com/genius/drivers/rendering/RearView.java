@@ -58,7 +58,10 @@ final class RearView implements Disposable {
 
     void invalidate() { image=null; }
 
-    void end() { target.end(); }
+    void end(boolean enhanced) {
+        if (enhanced) RenderTarget.discardDepth();
+        target.end();
+    }
 
     void draw() {
         float width=Gdx.graphics.getWidth(),height=Gdx.graphics.getHeight();

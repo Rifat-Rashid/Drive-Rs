@@ -124,6 +124,20 @@ public final class Cockpit implements Disposable {
         return 218-256*MathUtils.clamp(value/end,0,1);
     }
 
+    /** The loading screen covers this single draw. This also uploads the three
+     * buffers and exercises both shader programs on deferred drivers. */
+    void preload(EnhancedPost post,boolean metric) {
+        ensureSeat();
+        if (cabin==null || this.metric!=metric) {
+            prepare(metric);
+            this.post=post;
+            float aspect=(float)Gdx.graphics.getWidth()/Gdx.graphics.getHeight();
+            drawPanel(aspect,0,0,0,0,false);
+            this.post=null;
+        }
+        else gtao.prepare(post);
+    }
+
     private void prepare(boolean metric) {
         if (shader==null) {
             String vertex=EnhancedPost.source("cockpit.vert");
@@ -150,15 +164,18 @@ public final class Cockpit implements Disposable {
                      int gear,boolean shifting,boolean metric) {
         if (!active) return;
         prepare(metric);
+        drawPanel(camera.viewportWidth/camera.viewportHeight,
+                steering(input.steerDegrees[left],input.steerDegrees[right]),mph,rpm,gear,shifting);
+    }
+
+    private void drawPanel(float aspect,float steer,float mph,float rpm,int gear,boolean shifting) {
         GL20 gl=Gdx.gl;
         gl.glDisable(GL20.GL_CULL_FACE);
         gl.glEnable(GL20.GL_DEPTH_TEST);
         gl.glDepthFunc(GL20.GL_LESS);
         gl.glDepthMask(true);
         gl.glDisable(GL20.GL_BLEND);
-        float aspect=camera.viewportWidth/camera.viewportHeight;
-        wheelPose.setToTranslation(0,-259,-493).rotate(Vector3.X,-9)
-                .rotate(Vector3.Z,steering(input.steerDegrees[left],input.steerDegrees[right]));
+        wheelPose.setToTranslation(0,-259,-493).rotate(Vector3.X,-9).rotate(Vector3.Z,steer);
         Texture occlusion=gtao.render(post,aspect,cabin,wheel,wheelPose).getColorBufferTexture();
         gl.glClear(GL20.GL_DEPTH_BUFFER_BIT);
         gl.glEnable(GL20.GL_BLEND);
@@ -214,13 +231,18 @@ public final class Cockpit implements Disposable {
         cabin=wheel=needle=null;
     }
 
-    @Override public void dispose() {
-        releaseMeshes();
+    /** Drop the transient view, including the rain sequence, on every exit. */
+    public void leave() {
         if (windshield!=null) windshield.dispose();
         windshield=null;
         post=null;
         outdoor=null;
         glassTime=0;
+    }
+
+    @Override public void dispose() {
+        leave();
+        releaseMeshes();
         if (type!=null) type.dispose();
         if (shader!=null) shader.dispose();
         if (gtao!=null) gtao.dispose();

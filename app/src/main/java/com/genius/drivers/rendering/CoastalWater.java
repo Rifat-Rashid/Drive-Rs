@@ -107,6 +107,10 @@ final class CoastalWater implements Disposable {
         image=null;
     }
 
+    boolean hasSpray() {
+        return (spray!=null && spray.live>0) || (road!=null && road.live>0);
+    }
+
     void drawSpray(Camera view) {
         if (spray!=null && spray.live>0) spray.draw(view,noise(),weather,lights);
         if (road!=null && road.live>0) road.draw(view,noise(),weather,lights);
@@ -268,6 +272,7 @@ final class CoastalWater implements Disposable {
             grid.render(shader,GL20.GL_TRIANGLES,SurfGrid.INNER,SurfGrid.WASH-SurfGrid.INNER);
             grid.render(shader,GL20.GL_TRIANGLES,SurfGrid.COARSE,SurfGrid.FINE);
         } else grid.render(shader,GL20.GL_TRIANGLES,0,SurfGrid.WASH);
+        RenderTarget.discardDepth();
         next.end();
         RenderTarget old=film;
         film=next;

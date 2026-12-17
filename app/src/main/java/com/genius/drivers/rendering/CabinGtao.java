@@ -29,13 +29,17 @@ final class CabinGtao implements Disposable {
         projection.val[Matrix4.M33]=0;
     }
 
-    RenderTarget render(EnhancedPost post,float aspect,Mesh cabin,Mesh wheel,Matrix4 wheelPose) {
+    void prepare(EnhancedPost post) {
         if (field==null || width!=post.width() || height!=post.height()) {
             if (field!=null) field.dispose();
             width=post.width();
             height=post.height();
             field=new RenderTarget((width+1)/2,(height+1)/2,false);
         }
+    }
+
+    RenderTarget render(EnhancedPost post,float aspect,Mesh cabin,Mesh wheel,Matrix4 wheelPose) {
+        prepare(post);
         // The managed FBO receives a fresh attachment after context loss.
         if (priorTexture==field.getColorBufferTexture() && priorAspect==aspect
                 && cabin==priorCabin && wheel==priorWheel && Arrays.equals(pose.val,wheelPose.val)) return field;

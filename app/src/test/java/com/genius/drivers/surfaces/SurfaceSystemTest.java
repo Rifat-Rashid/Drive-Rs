@@ -72,6 +72,23 @@ public final class SurfaceSystemTest {
         return tracks.add(new Vector3(0, 0, z), Vector3.Y, 0.5f, 0.8f, 0.4f, last);
     }
 
+    @Test public void sceneDepthFollowsLiveParticlesAndPersistentStrips() {
+        SurfaceSystem fx=system();
+        SurfaceSystem.Surface surface=fx.resolve(null,0,false);
+        assertFalse(fx.needsSceneDepth());
+        surface.particles.emit(10,9.75f,false,CONTACT,VELOCITY,TIRE,.8f,.5f,1,1);
+        assertTrue(fx.needsSceneDepth());
+        surface.particles.advance(2);
+        assertFalse(fx.needsSceneDepth());
+        int first=add(surface.tracks,0,-1);
+        assertFalse(fx.needsSceneDepth());
+        add(surface.tracks,1,first);
+        assertEquals(0,fx.skidLevel(),0);
+        assertTrue(fx.needsSceneDepth());
+        fx.reset();
+        assertFalse(fx.needsSceneDepth());
+    }
+
     @Test public void distanceLimitsKeepPreviousAndFirstQuadIsDegenerate() {
         TireTracks t = new TireTracks(new JsonReader().parse(MARKS));
         assertEquals(0, add(t, 0, -1));

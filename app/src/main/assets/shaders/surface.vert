@@ -21,7 +21,7 @@ out vec3 ray;
 out vec3 panel;
 out vec4 tint;
 uniform highp int u_mode;
-uniform vec2 u_origin;
+uniform vec4 u_highlands[32]; // two patch centers per vector
 uniform highp sampler2D u_ground0;
 uniform highp sampler2D u_irradiance;
 uniform bool u_hasIrradiance;
@@ -144,9 +144,9 @@ vec4 transport(vec3 p,vec3 n) {
 void main() {
     indirectLight=vec4(0.,0.,0.,1.);
     if ((u_mode & 536870912)!=0) {
-        // Shared 500 m tile. Consecutive texels are 7.8125 m apart in the
-        // original height field. Reverse simulation Z into the camera frame.
-        vec2 xz=u_origin+a_position.xy;
+        // Each 125 m patch stays on the original 7.8125 m relief lattice.
+        vec4 centers=u_highlands[gl_InstanceID/2];
+        vec2 xz=((gl_InstanceID & 1)==0 ? centers.xy : centers.zw)+a_position.xy;
         vec2 grid=(xz*vec2(1.,-1.)+vec2(5000.,3000.))*.128;
         vec4 field=texelFetch(u_ground0,ivec2(round(grid)),0);
         float y=dot(field.rg,vec2(510.,255./128.))-16.;

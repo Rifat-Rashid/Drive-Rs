@@ -11,22 +11,21 @@ import com.genius.drivers.world.SpeedCameras;
 import com.genius.drivers.simulation.RaceField;
 import com.genius.drivers.simulation.ActiveWing;
 import com.genius.drivers.simulation.ActiveAero;
-import com.genius.drivers.simulation.HuayraAero;
-import com.genius.drivers.simulation.LaFerrariAero;
 import com.genius.drivers.vehicles.PaintShop.Material;
 import com.genius.drivers.vehicles.UpgradeShop;
 
 public final class DriveRenderer implements Disposable {
     public final PerspectiveCamera camera = new PerspectiveCamera(60,1,1);
     private final Quaternion rotation = new Quaternion();
-    private final Matrix4 carPose = new Matrix4(), transform = new Matrix4(), identity = new Matrix4();
-    private final Matrix4 lastTransform=new Matrix4();
+    private final Matrix4 transform = new Matrix4(), identity = new Matrix4();
+    private long poseFrame;
+    private VehiclePose playerPose;
+    private final VehiclePose[] trafficPoses;
+    private VehiclePose[] racerPoses;
     private final ConeBatch coneBatch=new ConeBatch();
     private final WorldDrawList draws=new WorldDrawList();
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
-    private static final int FIXED_HUB=8192, WING=16384, LIP=32768, STRUT=65536;
-    private static final int MATERIAL_BITS=FIXED_HUB-1;
-    private static final int FLAP_MASK=15<<17;
+    private static final int MATERIAL_BITS=VehiclePose.FIXED_HUB-1;
     private static final int SAND=1<<28;
     private ActiveAero aero;
     private VehicleConfig vehicle;
@@ -49,36 +48,6 @@ public final class DriveRenderer implements Disposable {
         if (aero instanceof ActiveWing) flames.pulse.step(dt,speed,rpm,throttle,gear,shifting);
     }
 
-    // Pivots in the reflected frame relative to the vehicle origin. Positive Z points aft.
-    private void articulate(int flags) {
-        if (aero instanceof LaFerrariAero) {
-            if ((flags & WING)!=0) {
-                float lift=((LaFerrariAero)aero).extension();
-                transform.translate(0,.080f*lift,.025f*lift);
-            }
-            return;
-        }
-        if (aero instanceof HuayraAero) {
-            int mask=flags & FLAP_MASK;
-            if (mask==0) return;
-            int panel=Integer.numberOfTrailingZeros(mask)-17;
-            float y=panel<2 ? -.130f : .215f;
-            float z=panel<2 ? -2.245f : 1.845f;
-            transform.translate(0,y,z).rotate(Vector3.X,-((HuayraAero)aero).degrees(panel))
-                    .translate(0,-y,-z);
-            return;
-        }
-        ActiveWing wing=(ActiveWing)aero;
-        if ((flags & (WING|STRUT))!=0) {
-            float height=wing.rise();
-            transform.translate(0,height,height*(.07f/.27f));
-            if ((flags & WING)!=0)
-                transform.translate(0,.30f,1.94f).rotate(Vector3.X,-wing.wingDegrees()).translate(0,-.30f,-1.94f);
-        } else if ((flags & LIP)!=0) {
-            transform.translate(0,.2f+.035f*wing.rise()/.27f,2.136f)
-                    .rotate(Vector3.X,-wing.spoilerDegrees()).translate(0,-.2f,-2.136f);
-        }
-    }
     public final Cockpit cockpit=new Cockpit();
     private final FoliageBend bend=new FoliageBend();
     private final Vector2 halfSize=new Vector2();
@@ -140,17 +109,64 @@ public final class DriveRenderer implements Disposable {
     private RearView mirror;
     private float bodyHeight;
     private final Vector3 lightOrigin=new Vector3();
-    private final ShaderProgram shader;
+    private final SurfacePrograms surfaces;
+    private ShaderProgram shader;
     private final Cubemap outdoors = ReflectionMap.open("local/reflections/world.cube");
     private final Cubemap indoors = ReflectionMap.open("local/reflections/garage.cube");
     private int[] mounts;
     private final TrafficSystem traffic;
     private final Geometry[] models = new Geometry[5];
     private final int[][] trafficMount = new int[5][];
+    int preparedTrafficModels,preparedCourseParts;
+    boolean preparedCityView;
+
+    private Geometry loadTrafficModel(TrafficSystem.Car actor) {
+        int i=actor.model;
+        Geometry model=new Geometry("local/traffic_models/","car"+i+".bin");
+        trafficMount[i]=bindWheels(actor.config,model);
+        models[i]=model;
+        return model;
+    }
+
+    // SceneMesh shares a VAO across the surface and shadow passes. Binding
+    // uploads immutable vertices and indices without issuing any draw calls.
+    private void upload(Geometry geometry) {
+        for (Geometry.Part part:geometry.parts) {
+            part.mesh.bind(surfaces);
+            part.mesh.unbind(surfaces);
+        }
+    }
+
+    /** Enhanced loading screen only. At most one distinct traffic vehicle per
+     * call, in the same order as the pool after reset. Never advance the AI. */
+    public boolean prepareDrive(boolean metric,boolean showTraffic) {
+        prepareLighting();
+        post.prepare();
+        cockpit.preload(post,metric);
+        if (showTraffic) for (TrafficSystem.Car actor:traffic.cars) {
+            if (models[actor.model]!=null) continue;
+            upload(loadTrafficModel(actor));
+            preparedTrafficModels++;
+            return false;
+        }
+        return true;
+    }
+
+    /** Some drivers defer shader translation until the first actual draw.
+     * Exercise the loaded scene once under the opaque course logo. The first
+     * driving frame still starts with fresh lighting and temporal history. */
+    public void prepareCityView(VehicleState state,DriveCommand input,float braking) {
+        draw(state,input,braking,false);
+        lighting.invalidate();
+        post.invalidate();
+        preparedCityView=true;
+    }
 
     public DriveRenderer(TrafficSystem traffic) {
         this.traffic=traffic;
-        shader=Headlamps.program("surface");
+        trafficPoses=new VehiclePose[traffic.cars.length];
+        for (int i=0;i<trafficPoses.length;i++) trafficPoses[i]=new VehiclePose(traffic.cars[i].config);
+        shader=surfaces=new SurfacePrograms();
         world = new WorldStream(traffic);
         camera.near = .16f;
         camera.far = WORLD_FAR;
@@ -166,6 +182,7 @@ public final class DriveRenderer implements Disposable {
         showcase.select(id);
         if (car!=null) car.dispose();
         vehicle = config;
+        playerPose=new VehiclePose(config);
         car = new Geometry(base,file);
         mounts = bindWheels(vehicle,car);
         wheelImages.clear();
@@ -255,6 +272,7 @@ public final class DriveRenderer implements Disposable {
         if (scene==null) {
             clearBarriers();
             field=null;
+            racerPoses=null;
             competitors.clear();
         }
         if (scene==null && circuit!=null) {
@@ -267,6 +285,8 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void circuit(String root,String eventName,VehiclePhysics scene) {
+        preparedCityView=false;
+        preparedCourseParts=0;
         resetCoast();
         if (post!=null) post.invalidate();
         if (world!=null) world.dispose();
@@ -316,10 +336,26 @@ public final class DriveRenderer implements Disposable {
         barriers(scene,course.getInt("sourceId"));
     }
     public float trackProgress() { return circuit==null ? world.raceProgress() : circuit.progress(); }
-    public boolean loadTrack() { return circuit==null ? world.loadRaceTile() : circuit.load(); }
+    public boolean loadTrack() {
+        if (circuit==null) return world.loadRaceTile();
+        int first=circuit.visible.size();
+        boolean ready=circuit.load();
+        // City and circuit loading already decode one cell per loading frame.
+        // Submit that cell's buffers here instead of all at first visibility.
+        if (enhanced && first<circuit.visible.size()) {
+            Geometry cell=circuit.visible.get(first);
+            upload(cell);
+            preparedCourseParts+=cell.parts.size();
+        }
+        return ready;
+    }
     public boolean loadCompetitors(RaceField racers) {
+        // The course logo can keep the loading screen active after the cars are ready.
+        if (field==racers) return true;
         if (!competitors.preload(racers)) return false;
         field=racers;
+        racerPoses=new VehiclePose[racers.actors.size()];
+        for (int i=0;i<racerPoses.length;i++) racerPoses[i]=new VehiclePose(racers.actors.get(i).config);
         return true;
     }
 
@@ -360,7 +396,7 @@ public final class DriveRenderer implements Disposable {
             light.setTime(now.get(java.util.Calendar.HOUR_OF_DAY),now.get(java.util.Calendar.MINUTE));
         }
         home=true;
-        draw(s,input,0,false,true,false);
+        draw(s,input,0,false,true,false,false);
         home=false;
     }
 
@@ -373,7 +409,7 @@ public final class DriveRenderer implements Disposable {
     public void drawShowroom(VehicleState s,DriveCommand input,float yaw,float pitch) {
         prepareShowroom();
         showroom.position(camera,yaw,pitch,halfSize.len(),bodyHeight);
-        draw(s,input,0,false,true,false);
+        draw(s,input,0,false,true,false,false);
         showroom.capture();
     }
 
@@ -392,6 +428,15 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void drawDriving(VehicleState s,DriveCommand input,float braking,boolean showTraffic,boolean showMirror) {
+        drawDriving(s,input,braking,showTraffic,showMirror,false);
+    }
+
+    private long colorOnlyFrames;
+    public long colorOnlyFrames() { return colorOnlyFrames; }
+
+    /** Opt in only when no external draw after this call needs the scene depth. */
+    public void drawDriving(VehicleState s,DriveCommand input,float braking,boolean showTraffic,boolean showMirror,
+                            boolean noLaterDepth) {
         if (hangar!=null) { hangar.dispose(); hangar=null; }
         if (floor!=null) { floor.dispose(); floor=null; }
         if (enhanced && world!=null && reliefAvailable==null) reliefAvailable=Highlands.available();
@@ -408,7 +453,7 @@ public final class DriveRenderer implements Disposable {
                 camera.update();
             }
         }
-        draw(s,input,braking,showTraffic,false,showMirror);
+        draw(s,input,braking,showTraffic,false,showMirror,noLaterDepth);
     }
 
     public void drawMirror() { mirror.draw(); }
@@ -420,7 +465,8 @@ public final class DriveRenderer implements Disposable {
     }
 
     private void draw(VehicleState s, DriveCommand input, float braking, boolean showTraffic, boolean garage,
-                      boolean showMirror) {
+                      boolean showMirror,boolean noLaterDepth) {
+        beginVehicleFrame(s,input);
         CityLight city=circuit==null ? null : circuit.daylight;
         boolean detail=!garage && detailedWorld();
         if (detail && foliage==null) foliage=new CloseFoliage();
@@ -442,21 +488,21 @@ public final class DriveRenderer implements Disposable {
             lighting.reflectedActors(traffic,showTraffic,field,lightOrigin,braking);
             lighting.beginShadows(scene,lightOrigin,foliage);
             actors(showTraffic,null);
-            vehicle(s,vehicle,input,car,mounts,braking,true);
+            vehicle(playerPose,car,mounts,braking,true);
             lighting.endShadows();
-            if (lighting.beginHeadlights(showcase,carPose,headlights(city))) {
+            if (lighting.beginHeadlights(showcase,playerPose.body,headlights(city))) {
                 actors(showTraffic,null);
                 lighting.endHeadlights(scene,foliage,world==null?null:world.objects,barriers);
             }
             lighting.beginContacts(lightOrigin);
             actors(showTraffic,null);
-            vehicle(s,vehicle,input,car,mounts,braking,true);
+            vehicle(playerPose,car,mounts,braking,true);
             lighting.endContacts();
             boolean atRest=s.vx*s.vx+s.vz*s.vz<1;
             if (lighting.beginPuddles(scene,camera,s,atRest)) {
                 actors(showTraffic,null);
                 lighting.vehicleTint(paint,braking);
-                vehicle(s,vehicle,input,car,mounts,braking,true);
+                vehicle(playerPose,car,mounts,braking,true);
                 lighting.endPuddles(sky,city);
             }
             if (lighting.beginReflection(scene,lightOrigin,atRest)) {
@@ -475,8 +521,8 @@ public final class DriveRenderer implements Disposable {
         if (showMirror) {
             if (mirror==null) mirror=new RearView();
             if (mirror.begin(s,bodyHeight,halfSize.y)) {
-                drawView(mirror.camera,s,input,braking,showTraffic,false,city,true);
-                mirror.end();
+                drawView(mirror.camera,s,braking,showTraffic,false,city,true,false);
+                mirror.end(enhanced);
             }
         } else if (mirror!=null) {
             // Reuse the target across pauses. A resumed view must start with a fresh frame.
@@ -488,7 +534,7 @@ public final class DriveRenderer implements Disposable {
             lighting.shafts.prepare(camera,lighting,sky,weather,post.width(),post.height(),
                     world!=null && testStraight==null && circuit==null);
         }
-        drawView(camera,s,input,braking,showTraffic,garage,city,false);
+        drawView(camera,s,braking,showTraffic,garage,city,false,noLaterDepth);
     }
 
     private float headlights(CityLight city) {
@@ -496,13 +542,14 @@ public final class DriveRenderer implements Disposable {
         return Math.max(weather.headlights,irradiance.enclosure());
     }
 
-    private void drawView(PerspectiveCamera camera,VehicleState s,DriveCommand input,float braking,boolean showTraffic,
-                          boolean garage,CityLight city,boolean rear) {
-        Coordinates.vector(position,s.x,s.y,s.z);
-        Coordinates.rotation(rotation,s.qx,s.qy,s.qz,s.qw);
-        front.set(0,0,-1).rot(carPose.set(position,rotation));
-        front.y = 0;
-        front.nor();
+    static boolean colorOnly(boolean noLaterDepth,boolean cockpit,boolean spray,boolean covered,float rain) {
+        // Rain can draw even without a WorldStream. Spray can linger after the rain stops.
+        return noLaterDepth && !cockpit && !spray && (covered || rain<=0);
+    }
+
+    private void drawView(PerspectiveCamera camera,VehicleState s,float braking,boolean showTraffic,
+                          boolean garage,CityLight city,boolean rear,boolean noLaterDepth) {
+        Matrix4 carPose=playerPose.body;
         boolean resolve=post!=null && !rear;
         boolean raining=lighting!=null && world!=null && weather.rain>0;
         boolean covered=raining && world.sheltered(camera.position.x,camera.position.y,-camera.position.z);
@@ -515,17 +562,18 @@ public final class DriveRenderer implements Disposable {
         gl.glDisable(GL20.GL_BLEND);
         gl.glEnable(GL20.GL_CULL_FACE);
         gl.glCullFace(GL20.GL_BACK);
-        shader.bind();
+        shader=surfaces;
+        surfaces.beginView(enhanced && !garage && showroom==null);
         shader.setUniformMatrix("u_viewProjection",camera.combined);
         shader.setUniformf("u_eye",camera.position);
         if (flash!=null && !garage && world!=null) {
             shader.setUniformf("u_flash",flash.lampX-camera.position.x,flash.lampY-camera.position.y,
                     -flash.lampZ-camera.position.z,4);
         } else shader.setUniformf("u_flash",0,0,0,0);
-        shader.setUniformf("u_body",eye.set(camera.position).sub(position));
+        shader.setUniformf("u_body",eye.set(camera.position).sub(playerPose.position));
         shader.setUniformf("u_front",front);
         if (enhanced) shader.setUniformf("u_halfSize",halfSize);
-        equipment.bind(shader,rotation);
+        equipment.bind(shader,playerPose.rotation);
         shader.setUniformf("u_brake",braking);
         shader.setUniformi("u_enhanced",enhanced?1:0);
         boolean extended=!rear && !garage && highlands!=null;
@@ -609,9 +657,13 @@ public final class DriveRenderer implements Disposable {
         } else {
             boolean near=!rear && foliage!=null;
             draws.collect(circuit==null?world.visible:circuit.visible,camera,lighting,extended,rear);
+            // Pass zero also supplies the trail origin and clock to later materials.
+            if (detailedGround) groundDetail.bind(shader,0,landscape);
             // Draw opaque road geometry before layered ground and two-sided cutouts.
             for (int pass=0; pass<3; pass++) {
-                if (detailedGround) {
+                WorldDrawList.Pass queue=draws.passes[pass];
+                if (enhanced) shader=surfaces.select(SurfacePrograms.world(pass,queue));
+                if (detailedGround && pass!=0) {
                     // The layered terrain pass borrows the pavement and weather units.
                     if (pass==2) {
                         lighting.bind(shader,camera,rear);
@@ -623,7 +675,6 @@ public final class DriveRenderer implements Disposable {
                 TerrainMaterial bound=null;
                 Texture texture=null;
                 int lastMode=-1;
-                WorldDrawList.Pass queue=draws.passes[pass];
                 for (int i=0;i<queue.size;i++) {
                     WorldDrawList.Entry draw=queue.get(i);
                     Geometry.Part part=draw.part;
@@ -658,7 +709,8 @@ public final class DriveRenderer implements Disposable {
             if (extended) {
                 gl.glEnable(GL20.GL_CULL_FACE);
                 if (detailedGround && landscape.enabled && landscape.terrain) groundDetail.highlands();
-                highlands.draw(camera,shader);
+                highlands.draw(camera,surfaces.select(SurfacePrograms.Pass.HIGHLANDS));
+                if (near) shader.bind();
                 gl.glDisable(GL20.GL_CULL_FACE);
             }
             if (near) foliage.draw(camera,shader,world);
@@ -669,7 +721,8 @@ public final class DriveRenderer implements Disposable {
         if (lighting!=null && world!=null && circuit==null && testStraight==null)
             lighting.ocean.draw(camera,sky,rear?1f:HORIZON_GAIN,lighting);
         if (showroom==null) sky.draw(camera,garage ? light : null,city,enhanced);
-        shader.bind();
+        if (enhanced && !garage && showroom==null) shader=surfaces.select(SurfacePrograms.Pass.VEHICLES);
+        else shader.bind();
         if (resolve) shader.setUniformi("u_resolve",2);
         actors(showTraffic,camera);
         if (!rear && !(resolve && cockpit.active)) {
@@ -682,7 +735,7 @@ public final class DriveRenderer implements Disposable {
                 shader.setUniformf("u_bodyRain",s.vx,s.vy,-s.vz,weather.phase*WeatherCycle.PERIOD);
                 shader.setUniformf("u_capture",lighting.capture());
             }
-            vehicle(s,vehicle,input,car,mounts,braking,false);
+            vehicle(playerPose,car,mounts,braking,false);
             if (resolve) gl.glColorMask(true,true,true,false);
             if (aero instanceof ActiveWing && !garage) flames.draw(camera,carPose);
             if (home) showcase.drawLights(camera,carPose,light.hour);
@@ -691,7 +744,11 @@ public final class DriveRenderer implements Disposable {
             if (resolve) gl.glColorMask(true,true,true,true);
         }
         gl.glDisable(GL20.GL_CULL_FACE);
-        if (resolve) post.resolve(camera);
+        if (resolve) {
+            boolean colorOnly=colorOnly(noLaterDepth,cockpit.active,lighting.ocean.hasSpray(),covered,weather.rain);
+            post.resolve(camera,colorOnly);
+            if (colorOnly) colorOnlyFrames++;
+        }
         if (lighting!=null && world!=null && testStraight==null) lighting.ocean.drawSpray(camera);
         if (resolve && cockpit.active) cockpit.glass(post,covered?0:weather.rain,s);
         if (lighting!=null && !covered) lighting.drawRain(camera,s.vx,s.vy,-s.vz);
@@ -705,6 +762,13 @@ public final class DriveRenderer implements Disposable {
         return Vector2.dst2(eye.x,eye.z,x,z)<=ENHANCED_FAR*ENHANCED_FAR;
     }
 
+    private void beginVehicleFrame(VehicleState s,DriveCommand input) {
+        playerPose.begin(++poseFrame,s,input,aero);
+        front.set(0,0,-1).rot(playerPose.body);
+        front.y=0;
+        front.nor();
+    }
+
     private boolean visible(VehicleState s,Camera camera) {
         return camera==null ? lighting.inView(s.x,s.y,-s.z) : camera.frustum.sphereInFrustum(s.x,s.y,-s.z,6);
     }
@@ -715,28 +779,31 @@ public final class DriveRenderer implements Disposable {
         if (!auxiliary) coneBatch.draw(camera,shader,circuit,world);
         else {
             if (circuit!=null && circuit.cones!=null) drawProps(camera,circuit.cone,circuit.cones.poses);
-            if (world!=null) for (VehiclePhysics.Cones group:world.activeCones)
-                drawProps(camera,world.cone,group.poses);
+            if (world!=null) for (int i=0;i<world.activeCones.size();i++)
+                drawProps(camera,world.cone,world.activeCones.get(i).poses);
         }
-        if (showTraffic) for (TrafficSystem.Car actor:traffic.cars) {
+        if (showTraffic) for (int slot=0;slot<traffic.cars.length;slot++) {
+            TrafficSystem.Car actor=traffic.cars[slot];
             if (!actor.active) continue;
             VehicleState other=actor.state;
             if (!visible(other,camera)) continue;
             int i=actor.model;
-            if (models[i]==null) {
-                models[i]=new Geometry("local/traffic_models/","car"+i+".bin");
-                trafficMount[i]=bindWheels(actor.config,models[i]);
-            }
+            if (models[i]==null) loadTrafficModel(actor);
             if (auxiliary) lighting.vehicleTint(null,actor.brake);
-            vehicle(other,actor.config,actor.command,models[i],trafficMount[i],actor.brake,auxiliary);
+            VehiclePose pose=trafficPoses[slot];
+            pose.begin(poseFrame,other,actor.command,null);
+            vehicle(pose,models[i],trafficMount[i],actor.brake,auxiliary);
         }
-        if (field!=null) for (RaceField.Actor actor:field.actors) {
+        if (field!=null) for (int slot=0;slot<field.actors.size();slot++) {
+            RaceField.Actor actor=field.actors.get(slot);
             VehicleState other=actor.state;
             if (!visible(other,camera)) continue;
             CircuitScene.Car model=competitors.models.get(actor.vehicle.getString("id"));
             if (!auxiliary) paint(model.paint);
             else lighting.vehicleTint(model.paint,actor.driver.brake());
-            vehicle(other,actor.config,actor.command,model.mesh,model.mounts,actor.driver.brake(),auxiliary);
+            VehiclePose pose=racerPoses[slot];
+            pose.begin(poseFrame,other,actor.command,null);
+            vehicle(pose,model.mesh,model.mounts,actor.driver.brake(),auxiliary);
         }
     }
 
@@ -749,45 +816,34 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformf("u_finish",material.glossIn,material.glossOut,material.metallic,material.highlight);
     }
 
-    private void vehicle(VehicleState s, VehicleConfig vehicle, DriveCommand input, Geometry car,
-                         int[] mounts,float brake,boolean auxiliary) {
+    private void vehicle(VehiclePose pose,Geometry car,int[] mounts,float brake,boolean auxiliary) {
         GL20 gl=Gdx.gl;
         if (!auxiliary) shader.setUniformf("u_brake",brake);
-        Coordinates.vector(position,s.x,s.y,s.z);
-        Coordinates.rotation(rotation,s.qx,s.qy,s.qz,s.qw);
-        carPose.set(position,rotation);
-        boolean player=car==this.car;
+        boolean player=pose==playerPose;
         ShaderProgram pass=auxiliary?lighting.casterShader():shader;
         ShadowBatch depth=auxiliary?lighting.shadowBatch(player):null;
         if (player) {
             // The road can reflect the player. Only the two depth passes skip textures.
-            showcase.drawDriver(pass,carPose,depth);
-            equipment.drawWheels(pass,carPose,vehicle,s,input,showroom!=null,depth);
+            showcase.drawDriver(pass,pose.body,depth);
+            equipment.drawWheels(pass,pose,vehicle.count,showroom!=null,depth);
         }
-        // Cache only within this uninterrupted draw. Never reuse state across
-        // another actor, a wheel replacement, or a GL context change.
-        boolean first=true, glass=false;
+        // Uniform bindings are local to this draw, even when the poses are shared across passes.
+        Matrix4 previous=null;
+        boolean glass=false;
         int lastMode=-1;
         Texture lastTexture=null;
         for (int index=0;index<car.parts.size();index++) {
             Geometry.Part part=car.parts.get(index);
             if (player && part.mount!=0 && equipment.replacesWheels()) continue;
-            transform.set(carPose);
-            if (part.mount!=0) {
-                int i = mounts[part.mount];
-                float h = vehicle.wheelY[i] - vehicle.suspensionDistance[i]*(1-vehicle.target[i])+s.jounce[i];
-                transform.translate(part.pivot.x,h,part.pivot.z)
-                        .rotate(Vector3.Y,-input.steerDegrees[i]);
-                if ((part.flags & FIXED_HUB)==0) transform.rotateRad(Vector3.X,-s.spinRadians[i]);
-            } else if (player && aero!=null) articulate(part.flags);
+            Matrix4 model=pose.model(part,mounts);
             if (depth!=null) {
-                depth.add(part,transform);
+                depth.add(part,model);
                 continue;
             }
-            if (first || !java.util.Arrays.equals(lastTransform.val,transform.val)) {
-                pass.setUniformMatrix("u_model",transform);
-                lastTransform.set(transform);
-                first=false;
+            if (model!=previous) {
+                if (previous==null || !java.util.Arrays.equals(previous.val,model.val))
+                    pass.setUniformMatrix("u_model",model);
+                previous=model;
             }
             if (!auxiliary && !glass && (part.flags&2)!=0) {
                 glass=true;
@@ -838,7 +894,7 @@ public final class DriveRenderer implements Disposable {
         if (floor!=null) floor.dispose();
         indoors.dispose();
         outdoors.dispose();
-        shader.dispose();
+        surfaces.dispose();
         sky.dispose();
         car.dispose();
         if (hangar!=null) hangar.dispose();

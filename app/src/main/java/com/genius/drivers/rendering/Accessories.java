@@ -4,19 +4,15 @@ import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Quaternion;
-import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonValue;
-import com.genius.drivers.physics.DriveCommand;
-import com.genius.drivers.physics.VehicleConfig;
-import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.vehicles.UpgradeShop;
 import com.genius.drivers.vehicles.UpgradeShop.Part;
 
 /** Replacement meshes belong to the player's vehicle, including six-wheel vehicles. */
 final class Accessories implements Disposable {
     private static final String ROOT="local/wheels/";
-    private final Matrix4 wheel=new Matrix4(), volume=new Matrix4();
+    private final Matrix4 volume=new Matrix4();
     private final Quaternion inverse=new Quaternion();
     private Part rims, glow;
     private Geometry left, right;
@@ -64,30 +60,21 @@ final class Accessories implements Disposable {
 
     boolean replacesWheels() { return rims!=null; }
 
-    void drawWheels(ShaderProgram shader,Matrix4 car,VehicleConfig config,VehicleState s,
-                    DriveCommand input,boolean showroom,ShadowBatch depth) {
+    void drawWheels(ShaderProgram shader,VehiclePose pose,int count,boolean showroom,ShadowBatch depth) {
         if (rims==null) return;
-        if (anchors.length!=config.count) throw new IllegalArgumentException("Wheel mount count");
-        for (int i=0;i<config.count;i++) {
+        if (anchors.length!=count) throw new IllegalArgumentException("Wheel mount count");
+        for (int i=0;i<count;i++) {
             float[] anchor=anchors[i];
             boolean mirror=anchor[0]>0;
             Geometry model=mirror && right!=null?right:left;
-            wheel.set(car);
-            if (showroom) {
-                wheel.translate(anchor[0],anchor[1],-anchor[2]);
-            } else {
-                float h=config.wheelY[i]-config.suspensionDistance[i]*(1-config.target[i])+s.jounce[i];
-                wheel.translate(config.wheelX[i],h,-config.wheelZ[i])
-                        .rotate(Vector3.Y,-input.steerDegrees[i])
-                        .rotateRad(Vector3.X,-s.spinRadians[i]);
-            }
-            if (mirror && right==null) wheel.rotate(Vector3.Y,180);
+            Matrix4 wheel=pose.replacement(i,anchor,showroom,mirror && right==null);
             if (depth!=null) {
-                for (Geometry.Part part:model.parts) depth.add(part,wheel);
+                for (int j=0;j<model.parts.size();j++) depth.add(model.parts.get(j),wheel);
                 continue;
             }
             shader.setUniformMatrix("u_model",wheel);
-            for (Geometry.Part part:model.parts) {
+            for (int j=0;j<model.parts.size();j++) {
+                Geometry.Part part=model.parts.get(j);
                 shader.setUniformi("u_mode",part.flags|(showroom?1024:0));
                 part.texture.bind(0);
                 part.mesh.render(shader,GL20.GL_TRIANGLES);
