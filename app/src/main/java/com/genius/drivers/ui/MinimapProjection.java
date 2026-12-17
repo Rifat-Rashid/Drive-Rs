@@ -6,13 +6,13 @@ import com.genius.drivers.world.DriveView;
 /** Heading-up HUD in a 720-high viewport. Physics positions are in metres, +Z north. */
 final class MinimapProjection {
     static final float RADIUS=88, EXTENT=104;
-    private static final float TEXEL=2.375f;
+    static final float TEXEL=2.375f, LEFT=-4736, TOP=4160;
     static final float WIDTH=4096*TEXEL, HEIGHT=3072*TEXEL;
     float x, y, scale, range, east, north=1;
     float waypointX, waypointY;
 
-    static float u(float worldX) { return (worldX+4736)/WIDTH; }
-    static float v(float worldZ) { return (4160-worldZ)/HEIGHT; }
+    static float u(float worldX) { return (worldX-LEFT)/WIDTH; }
+    static float v(float worldZ) { return (TOP-worldZ)/HEIGHT; }
 
     private void layout(float width) {
         // Make room below the steering cluster even on extra-wide phones.

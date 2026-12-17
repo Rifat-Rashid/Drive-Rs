@@ -3,12 +3,14 @@ precision highp float;
 in vec2 uv;
 out vec4 result;
 uniform sampler2D u_texture, u_route;
+uniform bool u_guided;
 uniform vec4 u_roads, u_track;
 uniform vec3 u_marker, u_waypoint;
 uniform vec2 u_heading, u_half;
 const vec3 ink=vec3(.014,.043,.079);
 const vec3 ice=vec3(.26,.91,1.);
 const vec3 white=vec3(.95,1.,1.);
+const vec3 pink=vec3(1.,.28235,.53725);
 
 float aa;
 float fill(float d) { return 1.-smoothstep(-aa,aa,d); }
@@ -53,12 +55,18 @@ void main() {
     c=mix(c,vec3(.39,.69,.78),fill(edge-.5));
     vec3 asphalt=mix(vec3(.90,.96,.95),vec3(.36,.50,.54),smoothstep(9.,31.,-d));
     c=mix(c,asphalt,fill(edge+.3));
+    float alpha=mix(.86,1.,fill(edge));
     if (u_track.z>0.) {
         float line=textureLod(u_route,u_track.xy+map*u_track.zw,0.).a;
-        c=mix(c,vec3(.0,.82,1.),line);
+        if (u_guided) {
+            // Convert the route mask's 11-texel falloff to dial pixels at this zoom.
+            float offset=(1.-line)*11.*radius/(512.*u_track.z);
+            c=mix(c,ink,fill(offset-3.45));
+            c=mix(c,pink,fill(offset-2.35));
+            alpha=max(alpha,fill(offset-3.45));
+        } else c=mix(c,vec3(.0,.82,1.),line);
     }
     c*=1.-.26*fade;
-    float alpha=mix(.86,1.,fill(edge));
     float distanceToMarker=length(u_marker.xy);
     bool hasEvent=u_marker.z>0. && distanceToMarker>15. && distanceToMarker<radius;
     vec2 eventPos=hasEvent ? u_marker.xy*min(1.,(radius-17.)/distanceToMarker) : vec2(0.);
@@ -79,7 +87,7 @@ void main() {
             }
             c=mix(c,ink,fill(shape-2.9));
             c=mix(c,white,fill(shape-1.35));
-            c=mix(c,vec3(1.,.28235,.53725),fill(shape));
+            c=mix(c,pink,fill(shape));
             alpha=max(alpha,fill(shape-2.9));
         }
     }

@@ -19,6 +19,7 @@ import com.genius.drivers.progression.PlayerProgress;
 /** Single-quad moving map. Only the active route needs a dynamically generated texture. */
 final class Minimap implements Disposable {
     final MinimapProjection view=new MinimapProjection();
+    final WaypointGuide guide=new WaypointGuide();
     private Texture roads, route;
     private ShaderProgram shader;
     private DriftEvent course;
@@ -132,6 +133,7 @@ final class Minimap implements Disposable {
         if (view.scale<=0) return;
         if (roads==null) load();
         setCourse(player.event().active()?player.event():null);
+        boolean guided=route==null && waypoint.active && guide.bind(state,view.range);
         if (route!=null) {
             route.bind(1);
             Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
@@ -142,8 +144,10 @@ final class Minimap implements Disposable {
         shader.setUniformf("u_heading",view.east,view.north);
         shader.setUniformf("u_roads",MinimapProjection.u(state.x),MinimapProjection.v(state.z),
                 view.range/MinimapProjection.WIDTH,-view.range/MinimapProjection.HEIGHT);
-        shader.setUniformi("u_route",route==null?0:1);
-        if (route!=null) {
+        shader.setUniformi("u_route",route!=null || guided?1:0);
+        shader.setUniformi("u_guided",guided?1:0);
+        if (guided) guide.project(shader,state,view.range);
+        else if (route!=null) {
             float w=path.getWidth()*STEP,h=path.getHeight()*STEP;
             shader.setUniformf("u_track",(state.x-left)/w,(top-state.z)/h,view.range/w,-view.range/h);
         } else shader.setUniformf("u_track",0,0,0,0);
@@ -159,6 +163,7 @@ final class Minimap implements Disposable {
     }
 
     @Override public void dispose() {
+        guide.dispose();
         setCourse(null);
         if (roads!=null) {
             RoadDistance.release(roads);

@@ -585,6 +585,8 @@ public final class EventMap extends InputAdapter implements Disposable {
         batch.setProjectionMatrix(projection);
         ui.setProjectionMatrix(projection);
         boolean dial=showMinimap && !open && !resultReady() && !player.lowFuel();
+        // Start directions as soon as a pin is dropped, even with the full map still open.
+        minimap.guide.update(state,waypoint,showMinimap && !active() && !resultReady());
         if (dial)
             minimap.draw(batch,state,player,width,waypoint);
         MinimapProjection view=minimap.view;
