@@ -20,6 +20,7 @@ import java.util.Random;
 /** Fixed-step free-roam traffic. All changes run on the driving thread between scene steps. */
 public final class TrafficSystem implements AutoCloseable {
     private static final String BASE = "local/traffic/";
+    private static final String ALPINE = "alpine/";
     private static final int UNBOUNDED = Integer.MIN_VALUE;
 
     public static final class Car {
@@ -36,11 +37,11 @@ public final class TrafficSystem implements AutoCloseable {
         private int outside;
 
         private Car(int index, VehicleConfig config, HandlingConfig handling,
-                    TrafficNetwork network, JsonValue ai) {
+                    TrafficNetwork network, JsonValue settings) {
             model = index;
             this.config = config;
             command = new DriveCommand(config);
-            pilot = new TrafficPilot(network, ai);
+            pilot = new TrafficPilot(network, settings, config);
             driver = SuperDriftController.traffic(handling, config);
         }
 
@@ -55,9 +56,9 @@ public final class TrafficSystem implements AutoCloseable {
             active = true;
         }
 
-        private void step(float terrainGrip) {
-            pilot.control(state, driver.mph(), driver.forwardSpeed());
-            driver.setInput(pilot.steer, pilot.gas, pilot.brake, 0);
+        private void step(float terrainGrip, float followingLimit) {
+            pilot.control(state, driver.mph(), driver.forwardSpeed(),followingLimit);
+            driver.setInput(pilot.steer, pilot.gas, pilot.brake, pilot.parked ? 1 : 0);
             for (int i = 0; i < config.count; ++i) {
                 boolean dirt = state.grounded[i] && state.hitLayer[i] == 9;
                 driver.setSurface(i, dirt ? terrainGrip : 1f, dirt, state.grounded[i] && !dirt, false);
@@ -96,7 +97,7 @@ public final class TrafficSystem implements AutoCloseable {
     }
 
     public final Car[] cars;
-    private final TrafficNetwork network;
+    private final TrafficNetwork network, alpine;
     private final ArrayDeque<Integer> pool = new ArrayDeque<>();
     private final ArrayList<Tile> tiles = new ArrayList<>();
     private final int normalLimit, denseLimit;
@@ -115,12 +116,18 @@ public final class TrafficSystem implements AutoCloseable {
 
     public TrafficSystem(int maxActive, Random random) {
         this(maxActive, random, Gdx.files.internal(BASE + "lanes.bin").readBytes(),
-                new JsonReader().parse(Gdx.files.internal(BASE + "models.json")));
+                new JsonReader().parse(Gdx.files.internal(BASE + "models.json")),
+                Gdx.files.internal(ALPINE+"index.json").exists() && Gdx.files.internal(ALPINE+"lanes.bin").exists()
+                        ? Gdx.files.internal(ALPINE+"lanes.bin").readBytes() : null);
         terrainGrip = new JsonReader().parse(Gdx.files.internal("local/surfaces.json"))
                 .require("rows").get(1).getFloat("grip");
     }
 
     TrafficSystem(int maxActive, Random random, byte[] graph, JsonValue settings) {
+        this(maxActive,random,graph,settings,null);
+    }
+
+    TrafficSystem(int maxActive, Random random, byte[] graph, JsonValue settings, byte[] expansion) {
         if (settings.getInt("schemaVersion") != 1 || maxActive < 1)
             throw new IllegalArgumentException("Traffic configuration");
         int poolSize = settings.getInt("carsInPool");
@@ -129,6 +136,9 @@ public final class TrafficSystem implements AutoCloseable {
         normalLimit = Math.min(maxActive,density);
         denseLimit = Math.min(maxActive,Math.multiplyExact(density,2));
         network = new TrafficNetwork(graph, settings, random);
+        // Independent random stream and spawn cursor retain the original
+        // population and drawing order everywhere west of the new cells.
+        alpine = expansion==null ? null : new TrafficNetwork(expansion,settings,new Random(176),true);
         cars = new Car[Math.max(poolSize,denseLimit)];
         ordered = new int[cars.length];
         distances = new float[cars.length];
@@ -138,9 +148,9 @@ public final class TrafficSystem implements AutoCloseable {
             VehicleConfig config = VehicleConfig.read(model);
             HandlingConfig handling = HandlingConfig.read(model);
             for (int j = i; j < poolSize; j += models.size) {
-                cars[j] = new Car(i, config, handling, network, model.require("ai"));
+                cars[j] = new Car(i, config, handling, network, model);
                 if (j+poolSize < cars.length)
-                    cars[j+poolSize] = new Car(i, config, handling, network, model.require("ai"));
+                    cars[j+poolSize] = new Car(i, config, handling, network, model);
             }
         }
         reset();
@@ -148,6 +158,7 @@ public final class TrafficSystem implements AutoCloseable {
 
     public void reset() {
         network.reset();
+        if (alpine!=null) alpine.reset();
         pool.clear();
         for (int i = 0; i < cars.length; i++) {
             remove(cars[i]);
@@ -161,9 +172,10 @@ public final class TrafficSystem implements AutoCloseable {
     /** Independent XYZ polylines in simulation space for the streaming predictor.
      * Never follow random exits, inspect occupants or advance the spawn cursor. */
     public float[][] roadLanes() {
-        float[][] result=new float[network.lanes.length][];
+        int base=network.lanes.length;
+        float[][] result=new float[base+(alpine==null ? 0 : alpine.lanes.length)][];
         for (int i=0;i<result.length;i++) {
-            Point[] points=network.lanes[i].points;
+            Point[] points=(i<base ? network.lanes[i] : alpine.lanes[i-base]).points;
             float[] lane=result[i]=new float[points.length*3];
             int n=0;
             for (Point p:points) {
@@ -181,6 +193,7 @@ public final class TrafficSystem implements AutoCloseable {
         enhanced=enabled;
         if (enabled || activeCount()==0) return;
         network.clearDensity();
+        if (alpine!=null) alpine.clearDensity();
         // Stable order for ties, with a single distance sample per car.
         int count=0;
         for (int i=0;i<cars.length;i++) if (cars[i].active) {
@@ -199,7 +212,7 @@ public final class TrafficSystem implements AutoCloseable {
             Point waypoint=car.pilot.current;
             if (kept<normalLimit && (waypoint==null || waypoint.lane.density<waypoint.lane.limit)) {
                 kept++;
-                if (waypoint!=null) network.occupy(waypoint.lane);
+                if (waypoint!=null) occupy(waypoint);
             } else {
                 remove(car);
                 pool.addLast(index);
@@ -216,7 +229,30 @@ public final class TrafficSystem implements AutoCloseable {
         // intersecting chassis before either driver has had a chance to move.
         for (Car car:cars) if (car.active && Math.abs(car.state.x-point.x)<8
                 && point.distance2(car.state)<8*8) return false;
+        if (point.alpineMph>=0) for (Car car:cars) {
+            if (!car.active) continue;
+            Point other=car.pilot.current;
+            if (other!=null && other.lane==point.lane && Math.abs(other.index-point.index)<32) return false;
+        }
         return true;
+    }
+
+    private void occupy(Point p) {
+        (p.alpineMph>=0 ? alpine : network).occupy(p.lane);
+    }
+
+    // Only vehicles ahead on this same directed path can form a queue.
+    // This avoids braking for opposing traffic and nearby parallel bends.
+    private float followingLimit(Point p) {
+        if (p==null || p.alpineMph<0) return Float.POSITIVE_INFINITY;
+        float mph=p.alpineMph;
+        for (Car car:cars) {
+            if (!car.active) continue;
+            Point next=car.pilot.current;
+            if (next!=null && next.lane==p.lane && next.index>p.index)
+                mph=Math.min(mph,Math.max(0,(next.index-p.index-4)*2.5f));
+        }
+        return mph;
     }
 
     /** Borrow until removeRoad or close. The stream owns the cooked mesh. */
@@ -256,13 +292,14 @@ public final class TrafficSystem implements AutoCloseable {
         car.scene = world.addVehicle(car.config, car.command);
         car.start(p);
         car.road=road;
-        network.occupy(p.lane);
+        occupy(p);
     }
 
     /** Advance once per physics tick with the latest rendered view for spawn visibility. */
     public void step(VehicleState player, PerspectiveCamera camera) {
         if (closed) throw new IllegalStateException("Traffic is closed");
         network.clearDensity();
+        if (alpine!=null) alpine.clearDensity();
         for (int i = 0; i < cars.length; ++i) {
             Car car = cars[i];
             if (!car.active) continue;
@@ -270,25 +307,28 @@ public final class TrafficSystem implements AutoCloseable {
             float d2 = distance2(player,s);
             car.outside = d2 > network.outer2 ? car.outside + 1 : 0;
             car.road=resident(s.x,s.z,car.road);
-            if (car.outside > 5 || car.road==null) {
+            if (car.outside > 5 || car.road==null || (car.pilot.parked && car.pilot.current.alpineMph==0
+                    && network.eligible(d2,false)
+                    && !camera.frustum.pointInFrustum(s.x,s.y,-s.z))) {
                 remove(car);
                 pool.addLast(i);
                 continue;
             }
-            car.step(terrainGrip);
-            if (car.pilot.current != null) network.occupy(car.pilot.current.lane);
+            car.step(terrainGrip,followingLimit(car.pilot.current));
+            if (car.pilot.current != null) occupy(car.pilot.current);
         }
         int slots = limit() - activeCount();
         if (world == null || slots <= 0) return;
-        network.scan(player, camera, enhanced);
+        TrafficNetwork active=alpine!=null && player.x>=5000 ? alpine : network;
+        active.scan(player, camera, enhanced);
         // In dense traffic a rejected candidate must not exhaust the last open slot.
         // draw() consumes each of the bounded scan's candidates at most once.
         while (slots>0 && !pool.isEmpty()) {
-            Point p = network.draw();
+            Point p = active.draw();
             if (p == null) break;
             int laneLimit = enhanced ? 2*p.lane.limit : p.lane.limit;
             Tile road=p.lane.density<laneLimit ? resident(p.x,p.z,null) : null;
-            if (road!=null && (!enhanced || freeSpace(p))) {
+            if (road!=null && ((!enhanced && p.alpineMph<0) || freeSpace(p))) {
                 spawn(p,road);
                 slots--;
             } else if (!enhanced) slots--;

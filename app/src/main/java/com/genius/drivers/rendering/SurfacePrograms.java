@@ -18,7 +18,9 @@ final class SurfacePrograms extends ShaderProgram {
     static Pass world(int pass,WorldDrawList.Pass queue) {
         for (int i=0;i<queue.size;i++) {
             Geometry.Part p=queue.get(i).part;
-            if (p.flags!=(pass==2 ? 1 : 0) || (p.terrain!=null)!=(pass==1)) return Pass.GENERAL;
+            int flags=pass==0 ? p.flags&~(AlpinePack.LAKE|AlpinePack.LIGHTS)
+                    : pass==2 ? p.flags&~AlpinePack.TWO_SIDED : p.flags;
+            if (flags!=(pass==2 ? 1 : 0) || (p.terrain!=null)!=(pass==1)) return Pass.GENERAL;
         }
         return pass==0 ? Pass.ROADS : pass==1 ? Pass.TERRAIN : Pass.VEGETATION;
     }

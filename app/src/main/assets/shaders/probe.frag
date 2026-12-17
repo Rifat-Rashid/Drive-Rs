@@ -42,7 +42,9 @@ vec3 terrain(vec2 p) {
     return c;
 }
 void main() {
-    vec4 sampleColor=texture(u_tex,uv)*base;
+    // Lake texels encode the local skyline guide, not albedo. The probe
+    // only needs the tint for its small reflected image on vehicles.
+    vec4 sampleColor=(u_mode&1048576)!=0 ? base : texture(u_tex,uv)*base;
     // The reflected eye is below the road. Clip the road and everything
     // beneath it before writing depth, leaving the sky visible through gaps.
     if (dot(ray,u_clipPlane.xyz)<u_clipPlane.w) discard;

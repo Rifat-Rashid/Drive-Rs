@@ -8,6 +8,7 @@ final class MinimapProjection {
     static final float RADIUS=88, EXTENT=104;
     static final float TEXEL=2.375f, LEFT=-4736, TOP=4160;
     static final float WIDTH=4096*TEXEL, HEIGHT=3072*TEXEL;
+    static final float ALPINE_LEFT=4700, ALPINE_TOP=2200, ALPINE_TEXEL=2;
     float x, y, scale, range, east, north=1;
     float waypointX, waypointY;
 

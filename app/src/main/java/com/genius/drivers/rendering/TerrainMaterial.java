@@ -73,7 +73,7 @@ final class TerrainMaterial {
         }
         if (cached==null) return null;
         for (String file:files) if (!cached.contains(file))
-            upload.pixels.computeIfAbsent(file, key -> rgba(new Pixmap(Gdx.files.internal(BASE+key))));
+            upload.pixels.computeIfAbsent(file, key -> rgba(new Pixmap(Gdx.files.internal(Geometry.path(BASE,key)))));
         Pixmap mask=upload.pixels.get(files[0]);
         return enhanced && sandLayer && mask!=null ? weights(mask) : null;
     }

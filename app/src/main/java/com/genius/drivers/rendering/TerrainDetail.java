@@ -88,6 +88,11 @@ final class TerrainDetail implements Disposable {
         Gdx.gl.glActiveTexture(GL30.GL_TEXTURE0);
     }
 
+    void restoreScatter() {
+        scatter.bind(1);
+        Gdx.gl.glActiveTexture(GL30.GL_TEXTURE0);
+    }
+
     // The horizon grid follows the completed world passes. It has its own
     // diffuse, cliff and height maps, and no more pavement draws in this view.
     void highlands() {

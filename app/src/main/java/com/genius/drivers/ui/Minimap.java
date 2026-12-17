@@ -20,7 +20,8 @@ import com.genius.drivers.progression.PlayerProgress;
 final class Minimap implements Disposable {
     final MinimapProjection view=new MinimapProjection();
     final WaypointGuide guide=new WaypointGuide();
-    private Texture roads, route;
+    private Texture roads, route, alpine;
+    private boolean hasAlpine;
     private ShaderProgram shader;
     private DriftEvent course;
     private Pixmap path;
@@ -32,6 +33,8 @@ final class Minimap implements Disposable {
                 Gdx.files.internal("shaders/minimap.frag"));
         if (!shader.isCompiled()) throw new IllegalStateException(shader.getLog());
         roads=RoadDistance.acquire();
+        hasAlpine=Gdx.files.internal("alpine/index.json").exists() &&
+                Gdx.files.internal("alpine/roads.png").exists();
     }
 
     private void setCourse(DriftEvent next) {
@@ -133,6 +136,15 @@ final class Minimap implements Disposable {
         if (view.scale<=0) return;
         if (roads==null) load();
         setCourse(player.event().active()?player.event():null);
+        boolean east=hasAlpine && state.x+view.range>=MinimapProjection.ALPINE_LEFT;
+        if (east) {
+            if (alpine==null) {
+                alpine=new Texture(Gdx.files.internal("alpine/roads.png"),false);
+                alpine.setFilter(Texture.TextureFilter.Linear,Texture.TextureFilter.Linear);
+            }
+            alpine.bind(2);
+            Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
+        }
         boolean guided=route==null && waypoint.active && guide.bind(state,view.range);
         if (route!=null) {
             route.bind(1);
@@ -144,6 +156,13 @@ final class Minimap implements Disposable {
         shader.setUniformf("u_heading",view.east,view.north);
         shader.setUniformf("u_roads",MinimapProjection.u(state.x),MinimapProjection.v(state.z),
                 view.range/MinimapProjection.WIDTH,-view.range/MinimapProjection.HEIGHT);
+        shader.setUniformi("u_alpine",east?2:0);
+        if (east) {
+            float w=alpine.getWidth()*MinimapProjection.ALPINE_TEXEL;
+            float h=alpine.getHeight()*MinimapProjection.ALPINE_TEXEL;
+            shader.setUniformf("u_east",(state.x-MinimapProjection.ALPINE_LEFT)/w,
+                    (MinimapProjection.ALPINE_TOP-state.z)/h,view.range/w,-view.range/h);
+        } else shader.setUniformf("u_east",0,0,0,0);
         shader.setUniformi("u_route",route!=null || guided?1:0);
         shader.setUniformi("u_guided",guided?1:0);
         if (guided) guide.project(shader,state,view.range);
@@ -165,6 +184,7 @@ final class Minimap implements Disposable {
     @Override public void dispose() {
         guide.dispose();
         setCourse(null);
+        if (alpine!=null) alpine.dispose();
         if (roads!=null) {
             RoadDistance.release(roads);
             roads=null;

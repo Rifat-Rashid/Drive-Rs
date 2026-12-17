@@ -221,6 +221,9 @@ void roadside(vec2 p,vec2 dx,vec2 dy,float d2,inout vec3 c,inout vec3 n,inout ve
     vec2 bend=scatterBend(p);
     vec4 grit=textureGrad(u_weights,p*.215+bend*.145,dx*.167,dy*.167);
     float edge=shoulder(textureLod(u_ground0,shoulderUV(p),0.).a,mix(grit.b,bend.x,.43));
+    // The original signed distance map ends at the seam. Here the analytic
+    // road cross-section supplies lateral UV, including at stacked bends.
+    if (p.x>5000.) edge=u_roadProfile.w<0. ? 1. : 1.-smoothstep(.02,.12,min(tex.x,1.-tex.x));
     float weight=fade*(1.-detail.a)*smoothstep(.57,.85,n.y);
     float loose=max(float(u_roadProfile.w<0.),edge)*weight;
     // Work in the road albedo's display encoding. Keep the lane paint intact.
@@ -404,6 +407,7 @@ uniform vec2 u_valleyScale;
 uniform vec2 u_shaftScale;
 uniform vec3 u_fogGrid; // signed sample offsets and half a texel at the atlas seam
 float valleyDensity(vec3 p,float height) {
+    if (p.x>5000.) return 0.;
     vec2 uv = p.xz*u_valleyScale + vec2(.5,3./7.);
     vec3 field = textureLod(u_floor,uv,0.).rgb;
     float above = p.y-255.*field.r;
@@ -459,6 +463,11 @@ vec3 atmosphere(vec3 color, vec3 v, float distanceToEye, float fog) {
         float ridge=smoothstep(20.,185.,u_eye.y-v.y*distanceToEye);
         float storm=.68*u_weather.y+.32*u_weather.z;
         float optical=max(0.,distanceToEye-45.)*(.00085+.0026*storm)*(1.-.46*ridge);
+        // Add a low haze layer across long valley views, fading it through
+        // the western transition and keeping high ridges above the inversion.
+        float east=smoothstep(5020.,5440.,u_eye.x-v.x*distanceToEye);
+        float valley=1.-smoothstep(112.,380.,u_eye.y-v.y*distanceToEye*.65);
+        optical+=max(0.,distanceToEye-135.)*.00031*east*valley;
         horizon=mix(horizon,mix(u_haze,u_zenith,.23),.48*ridge*(1.-u_night));
         float end=smoothstep(u_terrainRange*.68,u_terrainRange-32.,distanceToEye);
         color=mix(color,horizon,(optical+end)/(1.+optical));
@@ -796,6 +805,7 @@ void looseGround(vec3 p,vec3 x,vec3 y,float d2,vec4 layers,inout vec3 c,inout ve
     vec4 bank=textureGrad(u_pavement,p.zx*.058,x.zx*.058,y.zx*.058);
     float edge=shoulder(textureLod(u_probe,shoulderUV(p.xz),0.).a,mix(grit.b,bend.x,.43))
                *smoothstep(.48,.88,n.y);
+    if (p.x>5000.) edge=tint.r;
     float loose=near*(1.-.78*beachWeight)*(1.-.72*grass);
     float fragments=max(loose,near*edge);
     float leaf=grit.a*near*max(edge,grass)*(.67+.33*bank.b);
@@ -926,6 +936,7 @@ vec3 landscapeGround(vec4 paint,vec3 p,vec3 dx,vec3 dy,float d2,inout vec3 n,out
         // gates the verge only where the deck and ground share a level.
         float distanceByte=textureLod(u_probe,shoulderUV(p.xz),0.).a;
         edge=shoulder(distanceByte,tuft)*smoothstep(.48,.88,n.y)*near*smoothstep(.25,.8,tint.a);
+        if (p.x>5000.) edge=tint.r*near;
         c=mix(c,vec3(.126,.091,.058)*(.79+.42*broad),.82*edge);
         float bare=grass*(1.-edge)*smoothstep(.72,.98,dry)*near;
         c=mix(c,vec3(.145,.091,.049)*(.62+.68*tuft),.45*bare);
@@ -1242,6 +1253,120 @@ vec3 plantLight(vec3 n,vec3 v,vec3 base,float visibility,bool blade,bool bark,fl
     return sunlightColor()*visibility*(scatter+min(.085,shine));
 }
 
+// Use the ordinary atmospheric pass for lakes too. The low frequency colour
+// is shared by both ranges, so the distant surface needs no second reflection.
+float alpineHaze(float meters,float x) {
+    float base=smoothstep(76.,575.,meters);
+    if (u_terrainRange<=0. || x<5000.) return base;
+    float fog=1.-exp(-max(0.,meters-48.)*.00073);
+    float fade=smoothstep(.68*u_terrainRange,u_terrainRange-22.,meters);
+    return mix(base,mix(fog,1.,fade),smoothstep(5000.,5210.,u_eye.x));
+}
+
+vec3 deepLake() {
+    return u_enhanced ? mix(vec3(.080,.213,.251),vec3(.007,.018,.032),u_night)
+            : vec3(.092,.235,.264);
+}
+
+#if !defined(OUTDOOR) || defined(ROADS)
+uniform float u_lakeTime;
+uniform vec4 u_lakeZone; // centre in simulation XZ, inverse span, representative height
+
+// The periodic part of this atlas has a 16-texel guard, including at mip 4.
+vec4 lakeNoise(vec2 uv,float mip,vec2 size) {
+    vec2 q=vec2(16.,size.y-176.)+160.*fract(uv);
+    return textureLod(u_tex,q/size,clamp(mip,0.,4.));
+}
+
+vec3 lakeSurface(vec3 p,vec3 v,float meters,float visibility) {
+    vec3 deep=deepLake();
+    if (meters>=490.) return deep;
+    vec2 size=vec2(textureSize(u_tex,0));
+    vec2 extent=size-vec2(0.,192.);
+    vec2 xz=vec2(p.x,-p.z);
+    float t=u_lakeTime;
+    float mip=log2(max(.01,meters)*.014);
+    mat2 twist=mat2(.8,.6,-.6,.8);
+    vec4 a=lakeNoise(xz*.024+vec2(1.,-3.)*t,mip,size);
+    vec4 b=lakeNoise(twist*xz*.072+vec2(4.,-7.)*t,mip+1.25,size);
+    vec4 c=lakeNoise(xz.yx*.244+vec2(-11.,9.)*t,mip+3.,size);
+    vec2 slope=(a.rg-.502)*.075+((b.rg-.502)*twist)*.052+(c.gr-.502)*.031;
+    float storm=u_enhanced ? u_weather.y : 0.;
+    float night=u_enhanced ? u_night : 0.;
+    float day=1.-.91*night;
+    slope*=(.68+.64*a.b)*(1.+1.23*storm);
+    // Combine the travelling ripples with the local simulated vehicle wake.
+    float foam=0.;
+    vec2 offset=(xz-u_lakeZone.xy)*u_lakeZone.z;
+    if (u_lakeZone.z>0. && abs(p.y-u_lakeZone.w)<.5 && dot(offset,offset)<.25) {
+        vec4 field=textureLod(u_weights,offset+.5,0.);
+        float weight=1.-smoothstep(.29,.49,length(offset));
+        float crest=(field.r*255.-128.)/127.;
+        foam=weight*smoothstep(.02,.76,field.a);
+        slope+=weight*(field.gb-.502)*(.28+.32*foam);
+        slope+=foam*(c.rg-.502)*.58;
+        foam*=clamp(.48+crest+.61*c.a,0.,1.);
+    }
+    vec3 n=normalize(vec3(slope.x,1.,-slope.y));
+    vec3 r=reflect(-v,n);
+    vec2 start=tex*extent;
+    vec4 local=textureLod(u_tex,start/size,0.);
+    // Signed shoreline range gives a relative optical depth in the absence
+    // of bathymetry. Dappled light and bent gravel fade out under deep water.
+    float bank=max(0.,(local.b*255.-32.)*.25+dot(slope,vec2(4.,-9.)));
+    float clear=exp2(-.147*bank);
+    vec4 bed=lakeNoise(xz*.084+slope*.035,mip+1.,size);
+    vec3 gravel=mix(vec3(.126,.184,.117),vec3(.34,.329,.223),bed.b);
+    gravel*=.53+.81*bed.a+.32*abs(a.g-c.r);
+    vec3 turquoise=mix(vec3(.019,.209,.248),vec3(.072,.321,.296),bed.b);
+    vec3 bottom=mix(turquoise,gravel,exp2(-bank*.69));
+    vec3 water=mix(deep*(.74+.18*a.b),bottom*day,clear);
+    water*=mix(.69,1.,visibility)*(1.-.33*storm);
+
+    // Intersect the reflected ray with a coarse, world-registered guide. A
+    // soft angular horizon avoids popping when silhouettes cross sample steps.
+    float horizontal=max(.04,length(r.xz));
+    vec2 direction=vec2(r.x,-r.z)*(.192/horizontal);
+    float rise=-.045,span=10.,shade=.4,range=0.;
+    for (int i=0;i<12;i++) {
+        vec2 q=start+span*direction;
+        if (any(lessThan(q,vec2(.5))) || any(greaterThan(q,extent-.5))) break;
+        vec4 guide=textureLod(u_tex,q/size,0.);
+        float h=dot(guide.rg,vec2(2040.,255./32.));
+        // Fade a distant ridge into haze before its sample leaves the
+        // registered guide. A hard exit otherwise draws a line across water.
+        vec2 edge=min(q,extent-q);
+        float valid=smoothstep(.5,24.,min(edge.x,edge.y));
+        float angle=mix(-.14,(h-p.y-.6)/span,valid);
+        float weight=smoothstep(-.027,.027,angle-rise);
+        shade=mix(shade,guide.a,weight);
+        range=mix(range,span,weight);
+        rise=max(rise,angle);
+        span*=1.64;
+    }
+    float mountain=1.-smoothstep(rise-.071,rise+.071,r.y/horizontal);
+    vec3 sky=u_enhanced ? roadReflection(n,r,0.,2.5,false)
+            : mix(vec3(.54,.73,.93),vec3(.105,.311,.632),clamp(r.y,0.,1.));
+    vec2 cloudUV=r.xz/(.39+max(r.y,0.));
+    float cloud=lakeNoise(.24*cloudUV+vec2(t,0.),1.,size).b;
+    sky=mix(sky,vec3(.82,.865,.91)*day,.4*smoothstep(.45,.86,cloud)*(1.-storm));
+    vec3 ridge=mix(vec3(.018,.055,.052),vec3(.22,.251,.251),shade*shade)*day;
+    ridge*=.85+.26*a.b+.15*b.g;
+    ridge=mix(ridge,sky,.08+.19*smoothstep(180.,1500.,range));
+    float glancing=1.-clamp(dot(n,v),0.,1.);
+    float fresnel=.021+.979*pow(glancing,5.);
+    float reflection=.085+.62*fresnel;
+    water=mix(water,mix(sky,ridge,mountain),reflection);
+    vec3 sun=u_enhanced ? u_sunDirection : normalize(vec3(0.,.9135,-.4067));
+    vec3 key=u_enhanced ? sunlightColor() : vec3(1.28,1.22,1.06);
+    float shine=max(0.,dot(r,sun));
+    float glints=.31*pow(shine,140.)+2.7*pow(shine,920.)*(.5+c.a);
+    water+=key*visibility*(1.-mountain)*glints;
+    water=mix(water,vec3(.68,.82,.79)*day,foam);
+    return mix(water,deep,smoothstep(265.,490.,meters));
+}
+#endif
+
 void main() {
 #if !defined(OUTDOOR) || defined(HIGHLANDS)
 #ifndef HIGHLANDS
@@ -1249,10 +1374,23 @@ void main() {
 #endif
     {
         float meters=length(ray);
-        if (meters<490. || meters>=u_terrainRange) discard;
+        vec3 p=u_eye-ray;
+        bool scenic=p.x>=5000. && (p.x>12000. || p.z>3000. || p.z< -2000.);
+        if ((!scenic && meters<490.) || meters>=u_terrainRange) discard;
         vec3 n=normalize(normal);
         vec3 diffuse=linearRGB(texture(u_tex,tex).rgb);
-        vec3 p=u_eye-ray;
+        bool lake=p.x>5000. && diffuse.b>diffuse.r*1.9 && diffuse.b>diffuse.g*1.2;
+        if (!u_enhanced) {
+            float sun=max(0.,dot(n,normalize(vec3(0.,.9135,-.4067))));
+            vec3 light=vec3(.16,.18,.2)+vec3(.94)*sun;
+            vec3 lit=displayRGB(lake ? deepLake() : diffuse*light);
+            result=vec4(mix(lit,vec3(.77,.84,.89),alpineHaze(meters,p.x)),1.);
+            return;
+        }
+        if (lake) {
+            result=vec4(atmosphere(filmRGB(deepLake()),ray/meters,meters,1.),0.);
+            return;
+        }
         vec3 stone=distantRock(p,n);
         if (u_landscapeDetail.y>.5) {
             vec3 cover=filteredMeadow(meadowCover(p.xz),-dFdx(ray.xz),-dFdy(ray.xz));
@@ -1277,7 +1415,7 @@ void main() {
         // Keep the existing reach of roads and trees. Fade them into the
         // terrain before the outer row of streamed objects can unload.
         if (dot(ray,ray)>652.*652.) discard;
-        if ((u_mode & 32)==0) {
+        if ((u_mode & 1048608)==0) {
             float threshold=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
             if (threshold<smoothstep(490.,652.,length(ray))) discard;
         }
@@ -1313,9 +1451,13 @@ void main() {
     vec4 sampleColor, detail;
     float sand=0., bands=0.;
     vec3 n=normalize(normal);
+#if !defined(OUTDOOR) || defined(VEGETATION)
+    // Thin masonry and railway panels share the two-sided cutout pass.
+    if ((u_mode & 131072)!=0 && !gl_FrontFacing) n=-n;
+#endif
     if (pavement) n=roadSurface(n,asphalt,detail,sampleColor,bands);
     else if (ground) sampleColor=vec4(terrain((u_eye.xz-u_origin)-ray.xz,sand,n,groundState),1.);
-    else sampleColor=texture(u_tex,tex);
+    else sampleColor=(u_mode & 1048576)!=0 ? vec4(1.) : texture(u_tex,tex);
     vec4 albedo = ground ? sampleColor : sampleColor * tint;
 #if !defined(ROADS) && !defined(TERRAIN)
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
@@ -1434,7 +1576,7 @@ void main() {
             light += vec3(.31,.194,.104)*max(0.,dot(n,vec3(.46,.33,.823)));
         } else {
             visibility=daylight();
-            light = outdoorLight(n,dot(n,u_sunDirection),(u_mode & 1)!=0 && !leaf,visibility);
+            light = outdoorLight(n,dot(n,u_sunDirection),(u_mode & 131073)==1 && !leaf,visibility);
         }
         vec3 color = light*diffuse;
         vec2 water=vec2(0.);
@@ -1558,6 +1700,10 @@ void main() {
                 color+=roadLights(receiver,diffuse,v,highlightStrength);
             }
         }
+#if !defined(OUTDOOR) || defined(ROADS)
+        if ((u_mode & 1048576)!=0) color=lakeSurface(u_eye-ray,v,length(ray),visibility);
+        if ((u_mode & 524288)!=0) color=vec3(4.1,3.45,2.7);
+#endif
         lit = filmRGB(color+flashLight);
     } else {
         vec3 sun = u_city ? u_cityDir : normalize(vec3(0.,.9135,-.4067));
@@ -1594,6 +1740,11 @@ void main() {
     }
 #if !defined(OUTDOOR) || defined(VEHICLES)
     if ((u_mode & 8) != 0) lit += vec3(.78,.06,.02)*u_brake;
+#endif
+    if (!u_enhanced && (u_mode & 524288)!=0) lit=vec3(1.,.95,.82);
+#ifndef OUTDOOR
+    if (!u_enhanced && (u_mode & 1048576)!=0)
+        lit=displayRGB(lakeSurface(u_eye-ray,v,length(ray),1.));
 #endif
     if ((u_mode & 16) != 0) {
         vec3 offset = u_body - ray;
@@ -1647,7 +1798,7 @@ void main() {
         result = vec4(mix(lit,u_cityFog,fog),alpha);
         return;
     }
-    float haze = u_garage ? clamp((length(ray)-96.)/288.,0.,1.) : smoothstep(76.,575.,length(ray));
+    float haze = u_garage ? clamp((length(ray)-96.)/288.,0.,1.) : alpineHaze(length(ray),u_eye.x-ray.x);
     result = vec4(mix(lit,u_garage ? vec3(.5) : vec3(.77,.84,.89),haze),alpha);
 #endif
 }

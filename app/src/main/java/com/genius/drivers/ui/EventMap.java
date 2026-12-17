@@ -18,7 +18,7 @@ import com.genius.drivers.progression.PickupEvent;
 
 /** World map, route preview, drive-up entry and current event display. */
 public final class EventMap extends InputAdapter implements Disposable {
-    public enum Action { NONE, MAP, TRAVEL, TRAVEL_RACE, START_RACE, ENTER, DISMISS, CLOSE }
+    public enum Action { NONE, MAP, ALPINE, SPRINT, TRAVEL, TRAVEL_RACE, START_RACE, ENTER, DISMISS, CLOSE }
     private final ShapeRenderer ui = new ShapeRenderer();
     private final SpriteBatch batch = new SpriteBatch();
     private final BitmapFont font = new BitmapFont();
@@ -39,6 +39,8 @@ public final class EventMap extends InputAdapter implements Disposable {
     private final WorldProgress world;
     private final WorldMapCards cards;
     private final MapViewport viewport=new MapViewport();
+    private final AlpineAtlas alps=new AlpineAtlas();
+    private final AlpineSprint sprint=new AlpineSprint();
     private final MapGesture gesture=new MapGesture();
     private final MapWaypoint waypoint=new MapWaypoint();
     private boolean controlReleased;
@@ -47,11 +49,12 @@ public final class EventMap extends InputAdapter implements Disposable {
     static final class MapViewport {
         private static final float[] SCALES={0,.4f,.6f,.75f};
         int zoom;
+        boolean alpine;
         float u=.5f,v=.5f;
-        float width(float overview) { return zoom==0?overview:MapWaypoint.WIDTH*SCALES[zoom]; }
+        float width(float overview) { return zoom==0?overview:(alpine?AlpineAtlas.WIDTH:MapWaypoint.WIDTH)*SCALES[zoom]; }
         void focus(float x,float y) { u=MathUtils.clamp(x,0,1); v=MathUtils.clamp(y,0,1); }
         void move(float dx,float dy) {
-            if (zoom>0) focus(u-dx/width(0),v-2*dy/width(0));
+            if (zoom>0) focus(u-dx/width(0),v-(alpine?1.6f:2)*dy/width(0));
         }
         void change(int step) { zoom=MathUtils.clamp(zoom+step,0,SCALES.length-1); }
     }
@@ -68,7 +71,8 @@ public final class EventMap extends InputAdapter implements Disposable {
         float k=720f/Gdx.graphics.getHeight();
         switch (gesture.release(pointer,x*k,720-y*k,Gdx.input.getCurrentEventTime())) {
             case PLACE:
-                waypoint.place(gesture.x,gesture.y,left,bottom,mapWidth);
+                if (alps.visible) AlpineAtlas.pin(waypoint,(gesture.x-left)/mapWidth,1-(gesture.y-bottom)/mapHeight);
+                else waypoint.place(gesture.x,gesture.y,left,bottom,mapWidth);
                 break;
             case CLEAR:
                 waypoint.active=false;
@@ -112,7 +116,7 @@ public final class EventMap extends InputAdapter implements Disposable {
     private float tapX,tapY;
 
     private boolean zoomControl(float px,float py) {
-        return cards.available() && px<92 && py>=480 && (py>=558 || viewport.zoom>0);
+        return (alps.visible || cards.available()) && px<92 && py>=480 && (py>=558 || viewport.zoom>0);
     }
 
     // Pointer zero may already be holding a pedal when a second finger taps the map.
@@ -124,10 +128,10 @@ public final class EventMap extends InputAdapter implements Disposable {
             return false;
         }
         if (controlReleased) return true;
-        boolean control=px>=width-320 || zoomControl(px,py);
+        boolean control=alps.credits || px>=width-320 || zoomControl(px,py) || regionControl(px,py);
         long now=Gdx.input.getCurrentEventTime();
         // Finish a pending icon selection before a quick subsequent Fast Travel press.
-        if (control && gesture.singleTap(now,true)) choose(nearestIcon(gesture.x,gesture.y));
+        if (control && gesture.singleTap(now,true)) mapTap(gesture.x,gesture.y);
         if (control || (px>=left && px<=left+mapWidth && py>=bottom && py<=bottom+mapHeight))
             gesture.press(pointer,px,py,!control,now);
         return true;
@@ -146,8 +150,8 @@ public final class EventMap extends InputAdapter implements Disposable {
 
     public static float u(float x) { return .5f + (x-MapWaypoint.CENTER_X)/MapWaypoint.WIDTH; }
     public static float v(float z) { return .5f - (z-MapWaypoint.CENTER_Z)/MapWaypoint.HEIGHT; }
-    private float x(float x) { return left+mapWidth*u(x); }
-    private float y(float z) { return bottom+mapHeight*(1-v(z)); }
+    private float x(float x) { return left+mapWidth*(alps.visible?AlpineAtlas.u(x):u(x)); }
+    private float y(float z) { return bottom+mapHeight*(1-(alps.visible?AlpineAtlas.v(z):v(z))); }
 
     // Keep the event control and its hit area together when the mirror occupies the center.
     static final class Banner {
@@ -166,8 +170,8 @@ public final class EventMap extends InputAdapter implements Disposable {
 
     private void layout(boolean showMinimap,boolean mirror) {
         width=720f*Gdx.graphics.getWidth()/Gdx.graphics.getHeight();
-        mapWidth=viewport.width(Math.min(width-340,1248));
-        mapHeight=mapWidth*.5f;
+        mapWidth=viewport.width(Math.min(width-340,alps.visible?1032:1248));
+        mapHeight=mapWidth*(alps.visible?.625f:.5f);
         left=(width-320-mapWidth)*.5f;
         bottom=360-mapHeight/2;
         if (viewport.zoom>0) {
@@ -410,6 +414,134 @@ public final class EventMap extends InputAdapter implements Disposable {
         }
     }
 
+    private boolean regionControl(float px,float py) {
+        return alps.available() && px>=14 && px<=209 && py>=18 && py<=84;
+    }
+
+    private void sheet(boolean alpine,float px,float pz) {
+        alps.visible=alpine && alps.available();
+        alps.credits=false;
+        viewport.alpine=alps.visible;
+        viewport.zoom=0;
+        viewport.focus(alps.visible?AlpineAtlas.u(px):u(px),alps.visible?AlpineAtlas.v(pz):v(pz));
+        cancelTouch();
+    }
+
+    private void mapTap(float px,float py) {
+        if (!alps.visible) {
+            choose(nearestIcon(px,py));
+            return;
+        }
+        for (int j=0;j<alps.sites.length;j++) {
+            float[] p=alps.sites[j].pose;
+            if (Vector2.dst2(px,py,x(p[0]),y(p[2]))<32*32) {
+                selectAlpine(j);
+                return;
+            }
+        }
+    }
+
+    private void selectAlpine(int j) {
+        alps.selected=j;
+        float[] p=alps.sites[j].pose;
+        viewport.focus(AlpineAtlas.u(p[0]),AlpineAtlas.v(p[2]));
+    }
+
+    public float[] alpineArrival() {
+        return alps.sites[alps.selected].pose.clone();
+    }
+
+    private void alpineShapes(VehicleState car) {
+        for (int j=0;j<alps.sites.length;j++) {
+            float[] p=alps.sites[j].pose;
+            float mx=x(p[0]),my=y(p[2]);
+            ui.setColor(panel);
+            ui.circle(mx,my,21,24);
+            ui.setColor(alps.selected==j?gold:cyan);
+            ui.circle(mx,my,16,24);
+        }
+        if (car.x>=AlpineAtlas.LEFT) {
+            float mx=x(car.x),my=y(car.z);
+            ui.setColor(panel);
+            ui.circle(mx,my,10,20);
+            ui.setColor(Color.WHITE);
+            ui.circle(mx,my,7,20);
+        }
+        panel(width-320,0,320,720);
+        panel(18,636,64,66);
+        panel(18,558,64,66);
+        if (viewport.zoom>0) panel(18,480,64,66);
+        for (int i=0;i<alps.sites.length;i++) {
+            boolean chosen=i==alps.selected;
+            float h=553-i*53;
+            ui.setColor(chosen?.075f:.045f,chosen?.19f:.09f,chosen?.24f:.125f,1);
+            ui.rect(width-302,h-24,284,48);
+            if (chosen) { ui.setColor(gold); ui.rect(width-302,h-24,4,48); }
+        }
+        ui.setColor(.06f,.16f,.2f,1);
+        ui.rect(width-302,140,284,56);
+        ui.setColor(cyan);
+        ui.rect(width-302,66,284,62);
+    }
+
+    private void alpineNames(float cx) {
+        label("CLOSE    X",cx,696,17,Color.WHITE);
+        label("ALPINE FRONTIER",cx,638,22,cyan);
+        label("FREE ROAM",cx,601,13,Color.LIGHT_GRAY);
+        label("+",50,684,30,Color.WHITE);
+        label("-",50,606,30,Color.WHITE);
+        if (viewport.zoom>0) label("ALL",50,521,14,cyan);
+        for (int j=0;j<alps.sites.length;j++) {
+            AlpineAtlas.Site site=alps.sites[j];
+            float y=553-j*53;
+            label((j+1)+"   "+site.title,cx,y+17,16,alps.selected==j?gold:Color.WHITE);
+            label(site.detail,cx,y-5,12,Color.LIGHT_GRAY);
+        }
+        label(sprint.active()?"CANCEL SPRINT":"ALPINE SPRINT",cx,176,16,gold);
+        label("FAST TRAVEL",cx,106,18,panel);
+        label("MAP CREDITS",cx,38,13,cyan);
+    }
+
+    private void regionButton() {
+        if (!alps.available()) return;
+        batch.end();
+        ui.begin(ShapeRenderer.ShapeType.Filled);
+        panel(18,22,186,55);
+        ui.setColor(cyan);
+        ui.rect(18,22,4,55);
+        ui.triangle(34,40,48,60,62,40);
+        ui.triangle(48,40,61,55,73,40);
+        if (alps.credits) panel((width-320)*.5f-400,122,800,476);
+        ui.end();
+        batch.begin();
+        label(alps.visible?"WORLD MAP":"ALPS",137,57,alps.visible?13:17,Color.WHITE);
+        if (alps.visible) {
+            label("(c) OpenStreetMap contributors   /   ODbL   /   openstreetmap.org/copyright",
+                    (width-320+194)*.5f,25,Math.min(11,(width-540)/55),Color.LIGHT_GRAY);
+        }
+        if (!alps.credits) return;
+        float cx=(width-320)*.5f;
+        label("GEOGRAPHIC SOURCES",cx,552,22,cyan);
+        String[] lines={
+            "Original-scale road sections linked by authored mountain roads.",
+            "Federal Office of Topography swisstopo",
+            "swissALTI3D  /  swissSURFACE3D  /  swissTLM3D  /  swissBUILDINGS3D",
+            "Regione Lombardia   /   DTM 5 m and DBGT Livigno   /   CC BY 4.0",
+            "Provincia Autonoma di Bolzano   /   DTM 2.5 m and SS38   /   CC0",
+            "Tarquini S., I. Isola, M. Favalli, A. Battistini, G. Dotta (2023). TINITALY,",
+            "a digital elevation model of Italy with a 10 meters cell size (Version 1.1).",
+            "Istituto Nazionale di Geofisica e Vulcanologia (INGV). doi.org/10.13127/tinitaly/1.1",
+            "creativecommons.org/licenses/by/4.0/   /   Adapted terrain, geometry and scenery",
+            "(c) OpenStreetMap contributors   /   openstreetmap.org/copyright",
+            "ODbL 1.0 database in APK assets/alpine/italy-osm.json"
+        };
+        for (int i=0;i<lines.length;i++) label(lines[i],cx,503-28*i,Math.min(14,(width-345)/58),Color.WHITE);
+        label("TAP TO RETURN",cx,169,14,cyan);
+    }
+
+    public void sprintStep(VehicleState car) { if (sprint.active()) sprint.step(car); }
+    public void cancelSprint() { sprint.cancel(); }
+
     private boolean mapAvailable() { return !active() && !resultReady() && !player.lowFuel(); }
 
     static boolean mapHit(boolean showMinimap,MinimapProjection dial,float px,float py,float width) {
@@ -421,6 +553,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         cameraView=eye;
         carClass=performanceClass;
         if (Gdx.input.isKeyJustPressed(com.badlogic.gdx.Input.Keys.BACK)) {
+            if (open && alps.credits) { alps.credits=false; return Action.NONE; }
             if (open) { open=false; cancelTouch(); return Action.CLOSE; }
             if (resultReady()) return Action.DISMISS;
         }
@@ -436,13 +569,18 @@ public final class EventMap extends InputAdapter implements Disposable {
         if (open) {
             long now=System.nanoTime();
             if (gesture.hold(now)) waypoint.active=false;
-            if (gesture.singleTap(now,false)) choose(nearestIcon(gesture.x,gesture.y));
+            if (gesture.singleTap(now,false)) mapTap(gesture.x,gesture.y);
             if (!controlReleased) return Action.NONE;
             controlReleased=false;
         } else if (!Gdx.input.justTouched()) return Action.NONE;
         layout(showMinimap,mirror);
         float px=tapX,py=tapY;
         if (open) {
+            if (alps.credits) { alps.credits=false; return Action.NONE; }
+            if (regionControl(px,py)) {
+                sheet(!alps.visible,state.x,state.z);
+                return Action.NONE;
+            }
             if (zoomControl(px,py)) {
                 if (py>=632) viewport.change(1);
                 else if (py>=558) viewport.change(-1);
@@ -450,6 +588,23 @@ public final class EventMap extends InputAdapter implements Disposable {
                 return Action.NONE;
             }
             if (px>width-320 && py>=652) { open=false; return Action.CLOSE; }
+            if (alps.visible) {
+                if (px<width-320) return Action.NONE;
+                if (py<60) alps.credits=true;
+                else if (py>=66 && py<=128) {
+                    open=false;
+                    sprint.cancel();
+                    return Action.ALPINE;
+                } else if (py>=140 && py<=196) {
+                    if (sprint.active()) sprint.cancel();
+                    else {
+                        open=false;
+                        sprint.begin();
+                        return Action.SPRINT;
+                    }
+                } else if (py>=209 && py<580) selectAlpine(Math.min(alps.sites.length-1,(int)((580-py)/53)));
+                return Action.NONE;
+            }
             if (px>width-320 && py>=586) {
                 list(px<width-160);
                 if (cards.available()) focusSelected();
@@ -476,8 +631,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         if (mapAvailable() && mapHit(showMinimap,minimap.view,px,py,width)) {
             open=true;
             cancelTouch();
-            viewport.zoom=0;
-            viewport.focus(u(state.x),v(state.z));
+            sheet(state.x>=5000 || sprint.active(),state.x,state.z);
             world.mapOpened();
             list(world.size()!=0 && !nearby(state));
             return Action.MAP;
@@ -567,7 +721,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         Gdx.gl.glEnable(GL20.GL_BLEND);
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
         ui.begin(ShapeRenderer.ShapeType.Filled);
-        if (waypoint.active && wx>=0 && wx<=width-320 && wy>=0 && wy<=720)
+        if (waypoint.active && alps.visible==(alps.available() && waypoint.x>=5000) && wx>=0 && wx<=width-320 && wy>=0 && wy<=720)
             target(wx,wy,19);
         pill(cx,cy,waypoint.active?211:147,17);
         target(cx-(waypoint.active?205:140),cy,11);
@@ -586,21 +740,22 @@ public final class EventMap extends InputAdapter implements Disposable {
         ui.setProjectionMatrix(projection);
         boolean dial=showMinimap && !open && !resultReady() && !player.lowFuel();
         // Start directions as soon as a pin is dropped, even with the full map still open.
-        minimap.guide.update(state,waypoint,showMinimap && !active() && !resultReady());
+        MapWaypoint target=sprint.active()?sprint.guidance():waypoint;
+        minimap.guide.update(state,target,showMinimap && !active() && !resultReady());
         if (dial)
-            minimap.draw(batch,state,player,width,waypoint);
+            minimap.draw(batch,state,player,width,target);
         MinimapProjection view=minimap.view;
-        boolean distance=dial && waypoint.active && view.scale>0;
+        boolean distance=dial && !sprint.active() && waypoint.active && view.scale>0;
         float dx=view.x+95*view.scale,dy=view.y-80*view.scale;
         if (open) {
-            if (map==null) {
+            if (!alps.visible && map==null) {
                 map=PackTexture.open("local/map/world.png");
                 map.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
             }
             ScreenUtils.clear(.029f,.066f,.103f,1);
             batch.begin();
-            batch.draw(map,left,bottom,mapWidth,mapHeight);
-            cameras();
+            batch.draw(alps.visible?alps.image():map,left,bottom,mapWidth,mapHeight);
+            if (!alps.visible) cameras();
             batch.end();
         }
         float center=width*.5f, sidebar=width-160;
@@ -609,7 +764,7 @@ public final class EventMap extends InputAdapter implements Disposable {
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA,GL20.GL_ONE_MINUS_SRC_ALPHA);
         ui.begin(ShapeRenderer.ShapeType.Filled);
         if (open) {
-            routes(state);
+            if (alps.visible) alpineShapes(state); else routes(state);
         } else if (resultReady()) {
             panel(center-315,145,630,430);
             ui.setColor(cyan);
@@ -629,7 +784,12 @@ public final class EventMap extends InputAdapter implements Disposable {
             Gdx.gl.glEnable(GL20.GL_SCISSOR_TEST);
             Gdx.gl.glScissor(0,0,Math.round(Gdx.graphics.getBackBufferWidth()*(width-320)/width),
                     Gdx.graphics.getBackBufferHeight());
-            if (cards.available()) {
+            if (alps.visible) {
+                for (int j=0;j<alps.sites.length;j++) {
+                    float[] p=alps.sites[j].pose;
+                    label(Integer.toString(j+1),x(p[0]),y(p[2])+7,14,panel);
+                }
+            } else if (cards.available()) {
                 int selectedId=entries.size==0?-1:races?source(selectedRace):
                         special!=null?special.sourceId():event.sourceId();
                 cards.draw(batch,font,races,left,bottom,mapWidth,selectedId,viewport.zoom>0);
@@ -638,7 +798,8 @@ public final class EventMap extends InputAdapter implements Disposable {
             waypointOverlay(state,metric);
             batch.flush();
             Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
-            names(sidebar);
+            if (alps.visible) alpineNames(sidebar); else names(sidebar);
+            regionButton();
         } else if (resultReady()) {
             String score=special!=null?
                     (special.bomb()?time(special.elapsed()):"COLLECTED   "+special.collected()):
@@ -676,9 +837,11 @@ public final class EventMap extends InputAdapter implements Disposable {
             }
         }
         batch.end();
+        if (!open && sprint.active()) sprint.draw(batch,font,ui,width,mirror,metric);
     }
 
     @Override public void dispose() {
+        alps.dispose();
         minimap.dispose();
         cards.dispose();
         if (map!=null) map.dispose();

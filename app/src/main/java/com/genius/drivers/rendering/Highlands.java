@@ -24,9 +24,9 @@ final class Highlands implements Disposable {
     static final int CAPACITY=64;
     private static final String RELIEF="local/highlands/relief.png", COVER="local/highlands/cover.webp";
     private static final String ROCK=TerrainMaterial.BASE+"d1971ffd7f0c11a0ed6be.png";
-    private final HighlandBlocks blocks;
+    private final Page original,alpine;
     private final float[] centers=new float[CAPACITY*2];
-    private final Texture relief,cover,rock;
+    private final Texture rock;
     private final Mesh mesh;
     int submittedBlocks,submittedTriangles,submittedDraws;
 
@@ -35,23 +35,46 @@ final class Highlands implements Disposable {
                 && Gdx.files.internal(ROCK).exists();
     }
 
-    Highlands() {
-        // Use the real footprint of the map. Missing cells on the coast are open water.
-        JsonValue tiles=new JsonReader().parse(Gdx.files.internal("local/chunks/index.json"));
-        FileHandle file=Gdx.files.internal(RELIEF);
-        Pixmap pixels=new Pixmap(file);
-        try {
-            if (pixels.getFormat()!=Pixmap.Format.RGBA8888)
-                throw new IllegalArgumentException("Expected RGBA terrain relief");
-            blocks=new HighlandBlocks(tiles,pixels.getPixels(),pixels.getWidth());
-        } catch (RuntimeException e) {
-            pixels.dispose();
-            throw e;
+    // Independent height quantization lets the higher passes share the original lattice.
+    private static final class Page implements Disposable {
+        final HighlandBlocks blocks;
+        final Texture relief,cover;
+        final int x,z;
+        final float unit,bias;
+
+        Page(JsonValue tiles,String reliefName,String coverName,int x,int z,float unit,float bias) {
+            this.x=x;
+            this.z=z;
+            this.unit=unit;
+            this.bias=bias;
+            FileHandle file=Gdx.files.internal(reliefName);
+            Pixmap pixels=new Pixmap(file);
+            try {
+                if (pixels.getFormat()!=Pixmap.Format.RGBA8888)
+                    throw new IllegalArgumentException("Expected RGBA terrain relief");
+                blocks=new HighlandBlocks(tiles,pixels.getPixels(),pixels.getWidth(),x,z,unit,bias);
+            } catch (RuntimeException e) {
+                pixels.dispose();
+                throw e;
+            }
+            relief=new Texture(new FileTextureData(file,pixels,null,false));
+            cover=PackTexture.open(coverName);
+            cover.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
         }
-        // Upload the same decode. FileTextureData releases it and can reload after context loss.
-        relief=new Texture(new FileTextureData(file,pixels,null,false));
-        cover=PackTexture.open(COVER);
-        cover.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
+
+        @Override public void dispose() {
+            relief.dispose();
+            cover.dispose();
+        }
+    }
+
+    Highlands() {
+        JsonValue tiles=new JsonReader().parse(Gdx.files.internal("local/chunks/index.json"));
+        original=new Page(tiles,RELIEF,COVER,-10,-6,1f/128,-16);
+        JsonValue index=AlpinePack.index(),page=index==null ? null : index.get("highlands");
+        alpine=page==null ? null : new Page(page.require("cells"),AlpinePack.BASE+"relief.png",
+                AlpinePack.BASE+"cover.webp",page.getInt("x"),page.getInt("z"),
+                page.getFloat("unit"),page.getFloat("bias"));
         // Reuse the beach cliffs' original rock layer over the filtered material colours.
         rock=new Texture(Gdx.files.internal(ROCK),true);
         rock.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
@@ -91,13 +114,20 @@ final class Highlands implements Disposable {
 
     void draw(Camera camera,ShaderProgram shader) {
         submittedBlocks=submittedTriangles=submittedDraws=0;
+        draw(camera,shader,original);
+        if (alpine!=null) draw(camera,shader,alpine);
+    }
+
+    private void draw(Camera camera,ShaderProgram shader,Page page) {
+        HighlandBlocks blocks=page.blocks;
         blocks.begin(camera);
         int count=blocks.collect(centers);
         if (count==0) return;
         shader.setUniformi("u_mode",MODE);
-        cover.bind(0);
+        shader.setUniformf("u_relief",page.x*TILE,page.z*TILE,page.unit,page.bias);
+        page.cover.bind(0);
         rock.bind(1);
-        relief.bind(2);
+        page.relief.bind(2);
         mesh.bind(shader);
         do {
             shader.setUniform4fv("u_highlands[0]",centers,0,4*((count+1)/2));
@@ -112,8 +142,8 @@ final class Highlands implements Disposable {
 
     @Override public void dispose() {
         mesh.dispose();
-        relief.dispose();
-        cover.dispose();
+        original.dispose();
+        if (alpine!=null) alpine.dispose();
         rock.dispose();
     }
 }

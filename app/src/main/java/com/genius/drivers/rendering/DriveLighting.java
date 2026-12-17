@@ -509,6 +509,7 @@ final class DriveLighting implements Disposable {
                 lastCutout=cutout;
                 int mode=cutout!=0?FoliageWind.mode(part.name):0;
                 if (mode!=0) trees=true;
+                if (program==probe) mode|=part.flags&AlpinePack.LAKE;
                 if (treeMeshes && FoliageWind.isCard(mode)) mode|=FoliageWind.FAR;
                 if (lastMode!=mode) program.setUniformi("u_mode",mode);
                 lastMode=mode;

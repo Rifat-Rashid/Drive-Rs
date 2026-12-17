@@ -1,0 +1,12 @@
+Alpine Frontier. Real-scale road excerpts joined by fictional roads. Terrain and buildings have been adapted for play.
+Swiss terrain, roads, land cover, water, buildings and rail adapted from Federal Office of Topography swisstopo (swissALTI3D, swissSURFACE3D, swissTLM3D, swissBUILDINGS3D).
+https://www.swisstopo.admin.ch/en/source-reference-ogd-swisstopo
+© OpenStreetMap contributors, Open Database License 1.0.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+Italian roads and Stelvio building vectors were clipped, projected and fitted for gameplay. The ODbL vector database is available separately as italy-osm.json.gz in the project and assets/alpine/italy-osm.json inside the APK.
+Livigno and western Stelvio terrain and Livigno buildings, woods and reservoir adapted from Regione Lombardia, DTM 5 m (2015) and DBGT Livigno (ISTAT 14037). https://www.geoportale.regione.lombardia.it/ CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+South Tyrol elevation and SS38 reference data from Provincia Autonoma di Bolzano, DTM 2.5 m and LinksSequences-Queryable, CC0 1.0.
+Swiss border terrain © swisstopo, swissALTI3D.
+Southern Dolomites elevation adapted from TINITALY 1.1, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+Tarquini S., I. Isola, M. Favalli, A. Battistini, G. Dotta (2023). TINITALY, a digital elevation model of Italy with a 10 meters cell size (Version 1.1). Istituto Nazionale di Geofisica e Vulcanologia (INGV). https://doi.org/10.13127/tinitaly/1.1.

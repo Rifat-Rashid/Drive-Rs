@@ -9,6 +9,7 @@ import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.Disposable;
+import com.badlogic.gdx.utils.JsonValue;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -89,6 +90,10 @@ final class CloseFoliage implements Disposable {
         final String[] files;
         final Tree[] entries;
         Grove(ByteBuffer data) {
+            this(data,null);
+        }
+
+        Grove(ByteBuffer data,ByteBuffer extra) {
             int n=data.getInt();
             if (n<=0 || n>64) throw new IllegalArgumentException("Tree species");
             files=new String[n];
@@ -103,8 +108,12 @@ final class CloseFoliage implements Disposable {
             }
             int total=data.getInt();
             if (total<=0 || data.remaining()!=total*28L) throw new IllegalArgumentException("Tree count");
-            entries=new Tree[total];
+            int additional=extra==null ? 0 : extra.getInt();
+            if (additional<0 || (extra!=null && extra.remaining()!=additional*28L))
+                throw new IllegalArgumentException("Alpine tree count");
+            entries=new Tree[total+additional];
             for (int i=0;i<total;i++) entries[i]=new Tree(data,n);
+            for (int i=total;i<entries.length;i++) entries[i]=new Tree(extra,n);
             Arrays.sort(entries,Comparator.comparingDouble(t->t.x));
             // Some source records repeat the exact same mesh and transform.
             // Retain the first occurrence and the complete placement list.
@@ -173,7 +182,10 @@ final class CloseFoliage implements Disposable {
 
     CloseFoliage() {
         String path=BASE+"placements.drz";
-        grove=Gdx.files.internal(path).exists() ? new Grove(Geometry.read(path,0x31455254)) : null;
+        JsonValue index=AlpinePack.index();
+        ByteBuffer extra=index!=null && index.getBoolean("trunks",false)
+                ? Geometry.read(AlpinePack.BASE+"trees.drz",0x31525441) : null;
+        grove=Gdx.files.internal(path).exists() ? new Grove(Geometry.read(path,0x31455254),extra) : null;
         trees=new Geometry[grove==null ? 0 : grove.files.length];
         batches=new Batch[trees.length];
         for (int i=0;i<trees.length;i++) {

@@ -10,6 +10,7 @@ public final class Shoreline implements SurfaceSystem.Coast {
     private final float[] amplitude, frequency, speed, steepness, intensity;
     private final float[] dx=new float[4], dz=new float[4];
     private final float reachX, reachZ;
+    private final AlpineLakes.Basin basin;
     private WorldStream world;
     private double seconds;
     boolean inRange=true;
@@ -21,6 +22,7 @@ public final class Shoreline implements SurfaceSystem.Coast {
     private int step=1;
 
     Shoreline(float[] center,float[] extent,float[] intensity,float[][] waves) {
+        basin=null;
         level=center[1];
         minX=center[0]-extent[0];
         maxX=center[0]+extent[0];
@@ -42,6 +44,15 @@ public final class Shoreline implements SurfaceSystem.Coast {
         reachX=rx;
         reachZ=rz;
         for (int i=0;i<points.length;i++) points[i]=new Vector3();
+    }
+
+    Shoreline(AlpineLakes.Basin lake) {
+        basin=lake;
+        level=lake.level;
+        minX=lake.x0-5; maxX=lake.x1+5;
+        minZ=lake.z0-5; maxZ=lake.z1+5;
+        amplitude=frequency=speed=steepness=intensity=null;
+        reachX=reachZ=0;
     }
 
     float time() { return (float)seconds; }
@@ -103,6 +114,12 @@ public final class Shoreline implements SurfaceSystem.Coast {
     /** Match the near grid in ocean.vert, including horizontal displacement,
      * the triangle diagonal and the top visible surface of a folding crest. */
     @Override public float height(float x,float z) {
+        if (basin!=null) {
+            if (!basin.contains(x,z)) return Float.NEGATIVE_INFINITY;
+            // Short wind fetch. Low-amplitude gravity waves, not the coastal breaker profile.
+            return level+.021f*(float)Math.sin(.91*x+.34*z-3.09*seconds)
+                    +.012f*(float)Math.sin(1.54*z-.68*x-4.06*seconds);
+        }
         if (!nearby(x,z,0)) return Float.NEGATIVE_INFINITY;
         int x0=(int)Math.floor(.5f*(x-reachX)), x1=(int)Math.floor(.5f*(x+reachX));
         int z0=(int)Math.floor(.5f*(z-reachZ)), z1=(int)Math.floor(.5f*(z+reachZ));

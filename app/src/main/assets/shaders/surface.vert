@@ -23,6 +23,7 @@ out vec3 ray;
 out vec3 panel;
 out vec4 tint;
 uniform highp int u_mode;
+uniform vec4 u_relief; // simulation XZ origin, encoded height scale and base
 uniform vec4 u_highlands[32]; // two patch centers per vector
 uniform highp sampler2D u_ground0;
 uniform highp sampler2D u_irradiance;
@@ -121,7 +122,7 @@ vec3 inWind(vec3 p) {
 vec4 transport(vec3 p,vec3 n) {
     const vec4 neutral=vec4(0.,0.,0.,1.);
     float d2=dot(ray,ray);
-    if (!u_hasIrradiance || d2>=90000.) return neutral;
+    if (!u_hasIrradiance || d2>=90000. || p.x>5000.) return neutral;
     vec2 uv=p.xz*vec2(1./10000.,-1./7000.)+vec2(.5,3./7.);
     uv=clamp(uv,vec2(.5/960.,.5/672.),1.-vec2(.5/960.,.5/672.));
     vec4 field=textureLod(u_irradiance,uv*vec2(1.,2./3.),0.);
@@ -149,15 +150,22 @@ void main() {
         // Each 125 m patch stays on the original 7.8125 m relief lattice.
         vec4 centers=u_highlands[gl_InstanceID/2];
         vec2 xz=((gl_InstanceID & 1)==0 ? centers.xy : centers.zw)+a_position.xy;
-        vec2 grid=(xz*vec2(1.,-1.)+vec2(5000.,3000.))*.128;
+        vec2 grid=(xz*vec2(1.,-1.)-u_relief.xy)*.128;
         vec4 field=texelFetch(u_ground0,ivec2(round(grid)),0);
-        float y=dot(field.rg,vec2(510.,255./128.))-16.;
+        float y=dot(field.rg,vec2(65280.,255.)*u_relief.z)+u_relief.w;
         vec2 slope=(field.ba*255.-128.)*vec2(1.,-1.)/127.;
         normal=vec3(slope.x,sqrt(max(0.,1.-dot(slope,slope))),slope.y);
-        tex=grid/vec2(1280.,896.);
+        tex=grid/vec2(textureSize(u_ground0,0)-1);
         vec3 p=vec3(xz.x,y,xz.y);
         // Keep the overlapping coarse surface under the detailed ground.
-        p.y-=12.*(1.-smoothstep(490.,652.,distance(p,u_eye)));
+        float drop=12.*(1.-smoothstep(490.,652.,distance(p,u_eye)));
+        if (u_relief.x>=5000.) {
+            // The scenic rim has no detailed surface above it. Meet the last
+            // row of driveable cells at their unchanged boundary elevations.
+            float edge=min(12000.-xz.x,min(3000.-xz.y,xz.y+2000.));
+            drop*=smoothstep(0.,32.,edge);
+        }
+        p.y-=drop;
         ray=u_eye-p;
         gl_Position=u_viewProjection*vec4(p,1.);
         return;

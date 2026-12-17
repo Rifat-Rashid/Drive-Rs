@@ -103,6 +103,11 @@ final class Geometry implements Disposable {
     }
 
     static Upload prepare(String base,ByteBuffer b,Set<String> loaded,TerrainMaterial terrain,java.util.BitSet skip) {
+        return prepare(base,b,loaded,terrain,skip,false);
+    }
+
+    static Upload prepare(String base,ByteBuffer b,Set<String> loaded,TerrainMaterial terrain,
+                          java.util.BitSet skip,boolean approach) {
         int start=0;
         Upload upload = new Upload();
         try {
@@ -125,7 +130,7 @@ final class Geometry implements Disposable {
             }
             part.name=name;
             if (loaded!=null && !name.isEmpty() && !loaded.contains(name)) {
-                upload.pixels.computeIfAbsent(name, key -> PackTexture.pixels(PackTexture.resolve(base+key)));
+                upload.pixels.computeIfAbsent(name, key -> PackTexture.pixels(PackTexture.resolve(path(base,key))));
             }
             int nv = b.getInt(), ni = b.getInt();
             if (nv < 1 || nv>65535 || ni<3 || ni%3!=0 || b.remaining()<nv*36L+ni*2L)
@@ -133,6 +138,7 @@ final class Geometry implements Disposable {
             float[] vertices = new float[nv * 9];
             b.asFloatBuffer().get(vertices);
             b.position(b.position() + nv*36);
+            if (approach) AlpineBoundary.carve(vertices,9,part.terrain==null);
             // Index order is already clockwise in the authoring frame. Reflection produces CCW.
             for (int k=0; k<vertices.length; k+=9) {
                 Coordinates.vertex(vertices, k);
@@ -161,7 +167,7 @@ final class Geometry implements Disposable {
                     ? CoastalWater.partition(vertices,indices) : ni;
             // Only world-space batches with one stable index count. Keep the
             // original broad-phase bounds for Legacy, moving props and actors.
-            if (part.mount==0 && (part.flags&~1)==0 && part.landIndices==ni
+            if (part.mount==0 && (part.flags&~(1|AlpinePack.TWO_SIDED))==0 && part.landIndices==ni
                     && (base.equals("local/chunks/") || base.equals("local/structures/"))) {
                 int wind=(part.flags&1)==0?0:FoliageWind.mode(name);
                 if (wind==0 || FoliageWind.isCard(wind))
@@ -216,6 +222,13 @@ final class Geometry implements Disposable {
         parts.add(part);
     }
 
+    static String path(String base,String name) {
+        // The ridge uses the existing rough stone as an ordinary albedo. Its
+        // sampler differs from the sRGB terrain layer, so keep a distinct key.
+        if ("alpine_rock.png".equals(name)) return TerrainMaterial.BASE+"de8416392e72c5b390292.png";
+        return (name.startsWith("alpine_") ? AlpinePack.BASE : base)+name;
+    }
+
     static Texture texture(String base,String name,Pixmap pixels) {
         if (name.isEmpty()) {
             Pixmap white = new Pixmap(1,1, Pixmap.Format.RGBA8888);
@@ -225,7 +238,7 @@ final class Geometry implements Disposable {
                     white, Pixmap.Format.RGBA8888, false, false, true));
             return t;
         }
-        com.badlogic.gdx.files.FileHandle path=PackTexture.resolve(base+name);
+        com.badlogic.gdx.files.FileHandle path=PackTexture.resolve(path(base,name));
         if (!path.exists()) path=Gdx.files.internal("local/geometry/"+name);
         if (!path.exists() && base.equals("local/dealer/")) path=Gdx.files.internal("local/traffic_models/"+name);
         Texture t=PackTexture.create(path,pixels);

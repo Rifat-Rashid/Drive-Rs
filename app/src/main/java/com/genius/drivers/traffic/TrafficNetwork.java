@@ -46,6 +46,9 @@ final class TrafficNetwork {
         final Lane lane;
         final int index;
         final float x, y, z;
+        // The original graph has junction bytes. Alpine lanes use that byte
+        // for an offline speed profile and a prevalidated spawn mask.
+        final int alpineMph;
         Point next;
         Point[] branches;
         int cooling;
@@ -56,13 +59,19 @@ final class TrafficNetwork {
             cooling=5;
         }
 
-        Point(Lane lane, int index, ByteBuffer data) {
+        Point(Lane lane, int index, ByteBuffer data, boolean alpine) {
             this.lane = lane;
             this.index = index;
             x = data.getFloat();
             y = data.getFloat();
             z = data.getFloat();
             if (!Float.isFinite(x+y+z)) throw new IllegalArgumentException("Traffic coordinate");
+            int flags = alpine ? data.get() & 255 : 0;
+            alpineMph = alpine ? flags & 127 : -1;
+            spawnable = flags >= 128;
+            if (alpine && (alpineMph > 60 || (spawnable && alpineMph == 0)
+                    || (index == lane.points.length - 1 && alpineMph != 0)))
+                throw new IllegalArgumentException("Alpine traffic speed");
         }
 
         float distance2(VehicleState car) {
@@ -118,13 +127,18 @@ final class TrafficNetwork {
     private int cursor, count, denseCount, available;
 
     TrafficNetwork(byte[] bytes, JsonValue settings, Random random) {
+        this(bytes,settings,random,false);
+    }
+
+    TrafficNetwork(byte[] bytes, JsonValue settings, Random random, boolean alpine) {
         this.random = random;
         minimum2 = square(settings.getFloat("minSpawnZone"));
         visible2 = square(settings.getFloat("actizeZone"));
         outer2 = square(settings.getFloat("spawnZone"));
         reach2 = square(settings.getFloat("waypointRadius"));
         ByteBuffer data = ByteBuffer.wrap(bytes);
-        if (data.getInt() != 0x44525431) throw new IllegalArgumentException("Lane version");
+        if (data.remaining()<12 || data.getInt() != (alpine ? 0x44525441 : 0x44525431))
+            throw new IllegalArgumentException("Lane version");
         int laneCount = data.getInt(), pointCount = data.getInt();
         if (laneCount < 1 || pointCount < laneCount || data.remaining() < laneCount*8L + pointCount*13L)
             throw new IllegalArgumentException("Lane count");
@@ -140,12 +154,13 @@ final class TrafficNetwork {
             first += n;
         }
         if (first != pointCount) throw new IllegalArgumentException("Point count");
-        int[][] links = new int[pointCount][];
+        int[][] links = alpine ? null : new int[pointCount][];
         int k = 0;
         for (Lane lane : lanes) {
             for (int i = 0; i < lane.points.length; i++, k++) {
-                Point p = lane.points[i] = points[k] = new Point(lane, i, data);
+                Point p = lane.points[i] = points[k] = new Point(lane, i, data, alpine);
                 if (i > 0) lane.points[i - 1].next = p;
+                if (alpine) continue;
                 int n = data.get() & 0xff;
                 if (n == 0) continue;
                 links[k] = new int[n];
@@ -153,7 +168,7 @@ final class TrafficNetwork {
             }
         }
         if (data.hasRemaining()) throw new IllegalArgumentException("Unexpected traffic data");
-        for (int i = 0; i < points.length; i++) {
+        for (int i = 0; !alpine && i < points.length; i++) {
             int[] ids = links[i];
             if (ids == null) continue;
             Point p = points[i];
@@ -171,6 +186,13 @@ final class TrafficNetwork {
         // Use the same single random draw per waypoint in either graphics mode.
         // Every original candidate remains available in the denser population.
         for (Point p : points) {
+            if (alpine) {
+                if (!p.spawnable) continue;
+                if ((denseCount & 1)==0) normal[count++] = p;
+                dense[denseCount++] = p;
+                p.lane.include(p,count,denseCount);
+                continue;
+            }
             int pick = random.nextInt(3);
             if (p.next == null || pick == 0) continue;
             if (pick == 1) normal[count++] = p;

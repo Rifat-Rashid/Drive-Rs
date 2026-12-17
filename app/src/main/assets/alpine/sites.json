@@ -1,0 +1,79 @@
+[
+ {
+  "id": "engadin",
+  "title": "Engadin",
+  "subtitle": "Meadows and forest",
+  "spawn": [
+   5960.2513,
+   76.5901,
+   378.3005,
+   76.7089
+  ]
+ },
+ {
+  "id": "moritz",
+  "title": "St. Moritz",
+  "subtitle": "Via Grevas  /  Lakefront",
+  "spawn": [
+   7123.2085,
+   71.158,
+   1461.7018,
+   82.301
+  ]
+ },
+ {
+  "id": "bernina",
+  "title": "Bernina Pass",
+  "subtitle": "Lago Bianco  /  Railway",
+  "spawn": [
+   9152.3897,
+   178.3971,
+   965.0211,
+   115.5564
+  ]
+ },
+ {
+  "id": "trecime",
+  "title": "Tre Cime vista",
+  "subtitle": "Dolomites  /  Scenic lookout",
+  "spawn": [
+   10781.3987,
+   290.3379,
+   862.2794,
+   84.7652
+  ]
+ },
+ {
+  "id": "stelvio",
+  "title": "Stelvio Pass",
+  "subtitle": "Summit  /  Switchbacks",
+  "spawn": [
+   11031.7527,
+   360.4002,
+   109.1549,
+   128.9075
+  ]
+ },
+ {
+  "id": "livigno",
+  "title": "Livigno",
+  "subtitle": "Valley  /  Reservoir road",
+  "spawn": [
+   6514.2404,
+   102.1678,
+   -2153.1391,
+   92.3948
+  ]
+ },
+ {
+  "id": "strand",
+  "title": "Lake St. Moritz",
+  "subtitle": "Waterfront  /  Shore access",
+  "spawn": [
+   6745.87,
+   72.324,
+   1220.075,
+   118.86
+  ]
+ }
+]

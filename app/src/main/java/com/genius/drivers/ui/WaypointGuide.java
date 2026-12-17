@@ -38,6 +38,14 @@ final class WaypointGuide implements Disposable {
                     MinimapProjection.LEFT,MinimapProjection.TOP,MinimapProjection.TEXEL);
         } finally { field.dispose(); }
         RoadDistance.readSurfaces(map::heights);
+        if (Gdx.files.internal("alpine/index.json").exists()) {
+            try {
+                map.connect(ByteBuffer.wrap(Gdx.files.internal("alpine/navigation.bin").readBytes()));
+            } catch (RuntimeException e) {
+                // A missing or mismatched optional file must not disable original directions.
+                Gdx.app.error("Minimap","Cannot connect Alpine directions",e);
+            }
+        }
         return map;
     }
 

@@ -179,7 +179,7 @@ final class DriveGame extends ApplicationAdapter {
             activeCar=selected;
             atHome=destination==Destination.HOME;
         }
-        if ("grove".equals(run) || "lamps".equals(run) || "downpour".equals(run) || coastPreview()) {
+        if (alpinePreview() || "grove".equals(run) || "lamps".equals(run) || "downpour".equals(run) || coastPreview()) {
             for (int i=0;i<vehicles.size;i++)
                 if (HuayraAero.ID.equals(vehicles.get(i).getString("id"))) selected=i;
         }
@@ -212,6 +212,11 @@ final class DriveGame extends ApplicationAdapter {
                 while (!renderer.prepareDrive(hud.metric,trafficEnabled)) { /* one model per call */ }
             log = new RunLog(config.count);
         }
+    }
+
+    // Only supplied by MainActivity for a debuggable build. No profile writes.
+    private boolean alpinePreview() {
+        return run!=null && run.startsWith("alpine-") && Gdx.files.internal("alpine/index.json").exists();
     }
 
     private boolean coastPreview() {
@@ -362,6 +367,10 @@ final class DriveGame extends ApplicationAdapter {
                     : "cones".equals(run) ? new float[]{-494.006f,25.462f,3342.466f,90}
                     : new JsonReader().parse(Gdx.files.internal(GEOMETRY+origin)).asFloatArray();
         }
+        if (alpinePreview() && !flat && returnPoint==null) {
+            for (JsonValue site:new JsonReader().parse(Gdx.files.internal("alpine/sites.json")))
+                if (run.substring(7).equals(site.getString("id"))) spawn=site.require("spawn").asFloatArray();
+        }
         if ("zone".equals(run) && !flat && returnPoint==null) event.mapSpawn(spawn);
         if (returnPoint==null || flat) reset();
         if (choosing) for (int i=0;i<100;i++) scene.step(command);
@@ -471,6 +480,7 @@ final class DriveGame extends ApplicationAdapter {
     }
 
     private void returnHome() {
+        if (map!=null) map.cancelSprint();
         audio.pause();
         if (choosing) {
             // The last choice can close the setup panel and return SELECT in one frame.
@@ -763,18 +773,29 @@ final class DriveGame extends ApplicationAdapter {
                 case MAP: audio.pause(); break;
                 case CLOSE: paused=false; audio.resume(); break;
                 case START_RACE:
+                    map.cancelSprint();
                     startWorldRace(map.raceSelection());
                     return;
+                case ALPINE:
+                case SPRINT:
+                    spawn=action==EventMap.Action.SPRINT?new float[]{4882,55.52f,335,90}:map.alpineArrival();
+                    reset();
+                    map.arrive(-1,scene.state());
+                    audio.resume();
+                    break;
                 case TRAVEL_RACE:
+                    map.cancelSprint();
                     travelToRace(map.raceSelection());
                     audio.resume();
                     return;
                 case TRAVEL:
+                    map.cancelSprint();
                     map.arrive(-1,scene.state());
                     if (challenge!=null?challenge.mapSpawn(spawn):event.mapSpawn(spawn)) reset();
                     audio.resume();
                     break;
                 case ENTER:
+                    map.cancelSprint();
                     if (challenge!=null) {
                         challenge.prepare(scene,triggers,vehicles.get(selected));
                         if (challenge.start(scene.state(),vehicles.get(selected).getString("id"))) {
@@ -981,6 +1002,7 @@ final class DriveGame extends ApplicationAdapter {
         if (trafficEnabled && !event.active() && !collecting) traffic.step(state,renderer.camera);
         if (!flat && (city==null || !city.course.stunt())) scene.setPlayerMph(driver.mph());
         scene.step(command,renderer.roadWetness());
+        if (!flat && circuit==null && city==null) map.sprintStep(state);
         if (sensorsActive) {
             SpeedCameras.Camera previous=cameras.flash();
             cameras.step(state);

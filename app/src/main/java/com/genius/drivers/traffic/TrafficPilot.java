@@ -4,6 +4,7 @@ import com.badlogic.gdx.math.MathUtils;
 import com.badlogic.gdx.math.Quaternion;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.JsonValue;
+import com.genius.drivers.physics.VehicleConfig;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.traffic.TrafficNetwork.Point;
 
@@ -12,15 +13,25 @@ final class TrafficPilot {
     private final TrafficNetwork network;
     private final int steering;
     private final float cruise, corner, maxAngle, angleScale, ease, gain;
+    private final float wheelbase, steeringRadians;
     private final Vector3 target = new Vector3();
     private final Quaternion inverse = new Quaternion();
     private Point previous, triggered;
     Point current;
     float steer, gas, brake, speedTarget;
+    boolean parked;
     private float bend;
 
-    TrafficPilot(TrafficNetwork network, JsonValue ai) {
+    TrafficPilot(TrafficNetwork network, JsonValue model, VehicleConfig car) {
         this.network = network;
+        JsonValue ai=model.require("ai");
+        float front=car.wheelZ[0], rear=front;
+        for (float z:car.wheelZ) {
+            front=Math.max(front,z);
+            rear=Math.min(rear,z);
+        }
+        wheelbase=front-rear;
+        steeringRadians=(float)Math.toRadians(model.require("controller").getFloat("maxSteerAngle"));
         steering = ai.getInt("steeringSystem");
         cruise = ai.getFloat("maxSpeed");
         corner = ai.getFloat("cornerSpeed");
@@ -34,6 +45,7 @@ final class TrafficPilot {
 
     void start(Point point) {
         previous = triggered = null;
+        parked = false;
         current = point;
         speedTarget = 60;
         bend = steer = gas = brake = 0;
@@ -90,10 +102,55 @@ final class TrafficPilot {
         }
     }
 
-    void control(VehicleState car, float mph, float forwardSpeed) {
+    // Alpine points are 2.5 m apart. Use progress along the active segment
+    // instead of searching nearby hairpins or wrapping an open-ended path.
+    private void alpine(VehicleState car, float mph, float forwardSpeed, float followingLimit) {
+        float along=0;
+        while (current.next!=null) {
+            Point b=current.next;
+            float x=b.x-current.x, z=b.z-current.z;
+            float length2=x*x+z*z;
+            float projection=(car.x-current.x)*x+(car.z-current.z)*z;
+            if (projection<length2) {
+                along=Math.max(0,projection/length2);
+                break;
+            }
+            current.cool();
+            current=b;
+        }
+        speedTarget=Math.min(current.alpineMph,followingLimit);
+        if (current.next==null || speedTarget==0) {
+            steer=gas=0;
+            parked=mph<1;
+            brake=parked ? 0 : 1;
+            return;
+        }
+        parked=false;
+        // Pure pursuit, using the traffic model's own wheelbase and lock.
+        float steps=along+MathUtils.clamp(1.15f+.18f*forwardSpeed,1.15f,7f);
+        Point a=current;
+        while (steps>=1 && a.next!=null) {
+            steps-=1;
+            a=a.next;
+        }
+        Point b=a.next==null ? a : a.next;
+        target.set(a.x-car.x,a.y-car.y,a.z-car.z)
+                .add(steps*(b.x-a.x),steps*(b.y-a.y),steps*(b.z-a.z));
+        inverse.set(-car.qx,-car.qy,-car.qz,car.qw).transform(target);
+        float angle=(float)Math.atan2(2*wheelbase*target.x,target.x*target.x+target.z*target.z);
+        steer=MathUtils.clamp(angle/steeringRadians,-1,1);
+        gas=MathUtils.clamp((speedTarget-mph)*.35f,0,1);
+        brake=MathUtils.clamp((mph-speedTarget)*.35f,0,1);
+    }
+
+    void control(VehicleState car, float mph, float forwardSpeed, float followingLimit) {
         if (current == null) {
             gas = steer = 0;
             brake = forwardSpeed > 4 ? 1 : 0;
+            return;
+        }
+        if (current.alpineMph>=0) {
+            alpine(car,mph,forwardSpeed,followingLimit);
             return;
         }
         target.set(current.x - car.x, current.y - car.y, current.z - car.z);

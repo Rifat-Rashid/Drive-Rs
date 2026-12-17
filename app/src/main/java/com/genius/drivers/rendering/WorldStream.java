@@ -70,6 +70,7 @@ final class WorldStream implements Disposable {
         final boolean road;
         final String stem;
         Geometry geometry, overlay;
+        AlpinePack.Cell alpine;
         TerrainMaterial material;
         boolean structures, collidable, simulated;
         final RoadObjects.Mask mask;
@@ -178,13 +179,24 @@ final class WorldStream implements Disposable {
         // threads. Active tiles, GL resources and scene handles stay on the caller.
         Data(Tile tile,boolean racing) {
             try {
-                float[] grid=Geometry.collision(tile.stem+".ter.drz");
+                AlpinePack.Cell pack=tile.alpine;
+                String stem=pack==null || pack.overlay ? tile.stem : pack.stem;
+                float[] grid=Geometry.collision(stem+".ter.drz");
                 float[] pavement=tile.road?tile.pavement(racing):null;
+                if (pack!=null && pack.overlay) {
+                    AlpineBoundary.carve(grid,3,false);
+                    if (pavement!=null) AlpineBoundary.carve(pavement,3,true);
+                }
+                if (pack!=null && pack.road)
+                    pavement=AlpinePack.join(pavement,Geometry.collision(pack.stem+".col.drz"));
                 lowest=lowestSurface(grid,pavement);
                 terrain=VehiclePhysics.cookRoad(grid);
                 if (pavement!=null) road=VehiclePhysics.cookRoad(pavement);
-                if (tile.collidable)
-                    solids=VehiclePhysics.cookRoad(Geometry.collision(STRUCTURES+tile.x+"_"+tile.z+".col.drz"));
+                float[] scenery=tile.collidable
+                        ? Geometry.collision(STRUCTURES+tile.x+"_"+tile.z+".col.drz") : null;
+                if (pack!=null && pack.solids)
+                    scenery=AlpinePack.join(scenery,Geometry.collision(pack.stem+".sol.drz"));
+                if (scenery!=null) solids=VehiclePhysics.cookRoad(scenery);
             } catch (RuntimeException | Error failure) {
                 close();
                 throw failure;
@@ -194,13 +206,25 @@ final class WorldStream implements Disposable {
         Data(Tile tile,Set<String> cached,boolean enhanced,boolean racing) {
             this(tile,racing);
             try {
-                render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached,tile.material,tile.hidden(racing));
+                AlpinePack.Cell pack=tile.alpine;
+                boolean original=pack==null || pack.overlay;
+                String stem=original ? tile.stem : pack.stem;
+                render=Geometry.prepare(BASE,Geometry.read(stem+".drs.drz",0x31535244),
+                        cached,tile.material,tile.hidden(racing),pack!=null && pack.overlay);
+                if (pack!=null && pack.overlay) {
+                    try (Geometry.Upload extra=Geometry.prepare(BASE,
+                            Geometry.read(pack.stem+".drs.drz",0x31535244),cached)) {
+                        render.parts.addAll(extra.parts);
+                        extra.pixels.forEach(render.pixels::putIfAbsent);
+                        extra.pixels.entrySet().removeIf(e->render.pixels.get(e.getKey())==e.getValue());
+                    }
+                }
                 if (tile.material!=null) {
                     sand=tile.material.prepare(render,cached,enhanced);
                     // Mode changes can reuse an uploaded tile. Capture drawing
                     // triangles here, before the upload releases its vertex data.
                     for (Geometry.Part part:render.parts) if (part.terrain==tile.material) {
-                        String file=MeadowField.BASE+tile.x+"_"+tile.z+".drz";
+                        String file=original ? MeadowField.BASE+tile.x+"_"+tile.z+".drz" : stem+".mdw.drz";
                         if (MeadowField.available() && Gdx.files.internal(file).exists())
                             meadow=new MeadowField(tile.x,tile.z,part.vertices,part.indices,
                                     Gdx.files.internal(file).readBytes());
@@ -323,6 +347,39 @@ final class WorldStream implements Disposable {
                 }
             }
         }
+        JsonValue index=AlpinePack.index();
+        if (index!=null) addAlpineCells(index);
+    }
+
+    boolean hasAlpine() { return catalog.containsKey(id(10,0)); }
+
+    private void addAlpineCells(JsonValue index) {
+        Map<Integer,TerrainMaterial> materials=new HashMap<>();
+        for (JsonValue row:index.require("materials")) {
+            TerrainMaterial material=new TerrainMaterial(row);
+            materials.put(id(cell(material.x),cell(material.z)),material);
+        }
+        for (JsonValue row:index.require("cells")) {
+            AlpinePack.Cell pack=new AlpinePack.Cell(row);
+            int key=id(pack.x,pack.z);
+            Tile tile=catalog.get(key);
+            if (pack.overlay!=(tile!=null) || (tile!=null && tile.alpine!=null))
+                throw new IllegalArgumentException("Invalid Alpine seam "+pack.stem);
+            if (tile==null) {
+                tile=new Tile(pack.x,pack.z,false);
+                tile.material=materials.get(id(pack.x&~1,pack.z&~1));
+                if (tile.material==null) throw new IllegalArgumentException("Missing material "+pack.stem);
+                catalog.put(key,tile);
+            }
+            tile.alpine=pack;
+        }
+        if (index.getBoolean("trunks",false))
+            SceneryShapes.read(Gdx.files.internal(AlpinePack.BASE+"trunks.bin").readBytes(),(x,z,rows)->{
+                Tile tile=catalog.get(id(x,z));
+                if (tile==null || tile.alpine==null) throw new IllegalArgumentException("Unknown forest");
+                tile.obstacles=AlpinePack.join(tile.obstacles,rows);
+            });
+        if (boundaries!=null) boundaries=AlpineBoundary.adapt(boundaries);
     }
 
     static int cell(float p) { return (int)Math.floor(p/SIDE); }

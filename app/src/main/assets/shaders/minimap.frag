@@ -2,9 +2,9 @@
 precision highp float;
 in vec2 uv;
 out vec4 result;
-uniform sampler2D u_texture, u_route;
+uniform sampler2D u_texture, u_route, u_alpine;
 uniform bool u_guided;
-uniform vec4 u_roads, u_track;
+uniform vec4 u_roads, u_track, u_east;
 uniform vec3 u_marker, u_waypoint;
 uniform vec2 u_heading, u_half;
 const vec3 ink=vec3(.014,.043,.079);
@@ -43,7 +43,10 @@ void main() {
     vec2 badge=p-north*radius;
     if (r>radius+8. && length(badge)>13.) discard;
     vec2 map=vec2(dot(p,north.yx*vec2(1.,-1.)),dot(p,north))/radius;
-    float d=(textureLod(u_texture,u_roads.xy+map*u_roads.zw,0.).a*255.-128.)*.25;
+    vec2 original=u_roads.xy+map*u_roads.zw;
+    float field=original.x>1. ? 1. : textureLod(u_texture,original,0.).a;
+    if (u_east.z>0.) field=min(field,textureLod(u_alpine,u_east.xy+map*u_east.zw,0.).a);
+    float d=(field*255.-128.)*.25;
     float fade=smoothstep(radius*.5,radius,r);
     vec3 c=mix(vec3(.055,.178,.226),ink,.4+.6*fade);
     // A quiet grid turns with the road network.

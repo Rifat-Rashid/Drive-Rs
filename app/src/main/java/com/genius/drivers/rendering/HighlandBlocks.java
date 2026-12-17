@@ -16,9 +16,16 @@ final class HighlandBlocks {
     private final float[] bounds;
     private final float[] planes=new float[6*6];
     private final Vector3 eye=new Vector3();
+    private final float unit,bias;
     private int cursor;
 
     HighlandBlocks(JsonValue tiles,ByteBuffer pixels,int width) {
+        this(tiles,pixels,width,-10,-6,1f/128,-16);
+    }
+
+    HighlandBlocks(JsonValue tiles,ByteBuffer pixels,int width,int west,int south,float unit,float bias) {
+        this.unit=unit;
+        this.bias=bias;
         bounds=new float[tiles.size*STRIDE];
         ByteBuffer source=pixels.duplicate();
         // Copy one tile at a time so the min/max scan works on ordinary Java bytes.
@@ -27,8 +34,7 @@ final class HighlandBlocks {
         int start=0;
         for (JsonValue cell:tiles) {
             int x=cell.getInt(0),z=cell.getInt(1);
-            // The vertex shader indexes relief from (-5000, -3000) in simulation space.
-            int first=((z+6)*width+x+10)*CELLS;
+            int first=((z-south)*width+x-west)*CELLS;
             for (int j=0;j<=CELLS;j++) {
                 source.position(4*(first+j*width));
                 source.get(tile,j*row,row);
@@ -57,7 +63,7 @@ final class HighlandBlocks {
 
     private void put(int i,float x,float z,int min,int max) {
         // RG decode in surface.vert, including the largest depression under the near mesh.
-        float bottom=min/128f-16-DROP,top=max/128f-16;
+        float bottom=min*unit+bias-DROP,top=max*unit+bias;
         bounds[i]=x;
         bounds[i+1]=z;
         bounds[i+2]=(bottom+top)*.5f;
@@ -101,7 +107,8 @@ final class HighlandBlocks {
 
     private boolean visible(int i,float half) {
         float x=bounds[i],z=bounds[i+1],y=bounds[i+2],height=bounds[i+3];
-        if (!inRange(x-eye.x,y-eye.y,z-eye.z,half,height)) return false;
+        boolean scenic=x>=5000 && (x>12000 || z>3000 || z< -2000);
+        if (!inRange(x-eye.x,y-eye.y,z-eye.z,half,height,scenic?0:NEAR)) return false;
         for (int p=0;p<planes.length;p+=6) {
             float center=planes[p]*x+planes[p+1]*y+planes[p+2]*z+planes[p+3];
             float extent=planes[p+4]*half+planes[p+5]*height;
@@ -113,6 +120,10 @@ final class HighlandBlocks {
 
     /** The fragment shader measures the full 3D ray after vertex displacement. */
     static boolean inRange(float dx,float dy,float dz,float half,float height) {
+        return inRange(dx,dy,dz,half,height,NEAR);
+    }
+
+    private static boolean inRange(float dx,float dy,float dz,float half,float height,float near) {
         dx=Math.abs(dx);
         dy=Math.abs(dy);
         dz=Math.abs(dz);
@@ -121,6 +132,6 @@ final class HighlandBlocks {
         x=dx+half;
         y=dy+height;
         z=dz+half;
-        return x*x+y*y+z*z>=(NEAR-PAD)*(NEAR-PAD);
+        return near==0 || x*x+y*y+z*z>=(near-PAD)*(near-PAD);
     }
 }

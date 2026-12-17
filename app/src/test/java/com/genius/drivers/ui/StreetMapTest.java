@@ -2,6 +2,7 @@ package com.genius.drivers.ui;
 
 import org.junit.Test;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import static org.junit.Assert.*;
 
@@ -89,5 +90,40 @@ public final class StreetMapTest {
         assertEquals(3,above.length);
         assertEquals(10,above[0].y,.001);
         at(above[above.length-1],16,-8);
+    }
+
+    private static ByteBuffer corridor(float... xyz) {
+        ByteBuffer data=ByteBuffer.allocate(8+4*xyz.length).order(ByteOrder.LITTLE_ENDIAN);
+        data.putInt(0x3156414e).putInt(xyz.length/3);
+        for (float value:xyz) data.putFloat(value);
+        data.flip();
+        return data;
+    }
+
+    @Test public void connectsBothGatesAndFollowsCloseSwitchbacksInTravelOrder() {
+        StreetMap map=streets("##","..","..","..","##");
+        map.connect(corridor(7,0,0, 11,0,0, 15,0,0, 19,0,0,
+                19,0,-3, 15,0,-3, 11,0,-3, 11,0,-7, 11,0,-11, 11,0,-16, 7,0,-16));
+        StreetMap.Point[] forward=map.route(0,0,0,0,-16);
+        StreetMap.Point[] back=map.route(0,0,-16,0,0);
+        assertEquals(15,forward.length);
+        assertEquals(forward.length,back.length);
+        for (int i=0;i<forward.length;i++) assertSame(forward[i],back[back.length-1-i]);
+        StreetMap.Point[] bend=map.route(11,0,0,11,-3);
+        assertEquals(6,bend.length);
+        at(bend[2],19,0);
+        at(bend[3],19,-3);
+    }
+
+    @Test public void brokenOptionalNavigationLeavesOriginalRouteIntact() {
+        StreetMap map=streets("###");
+        assertThrows(IllegalArgumentException.class,()->map.connect(corridor(0,0,0, 30,0,0)));
+        assertThrows(IllegalArgumentException.class,()->map.connect(corridor(0,0,0, 3,Float.NaN,0)));
+        ByteBuffer truncated=corridor(0,0,0, 3,0,0);
+        truncated.limit(11);
+        assertThrows(IllegalArgumentException.class,()->map.connect(truncated));
+        StreetMap.Point[] route=map.route(0,0,0,8,0);
+        assertEquals(3,route.length);
+        at(route[2],8,0);
     }
 }

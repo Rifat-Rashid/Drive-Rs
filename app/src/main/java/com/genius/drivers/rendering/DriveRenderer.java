@@ -22,6 +22,7 @@ public final class DriveRenderer implements Disposable {
     private VehiclePose playerPose;
     private final VehiclePose[] trafficPoses;
     private VehiclePose[] racerPoses;
+    private final AlpineLakes lakes=new AlpineLakes();
     private final ConeBatch coneBatch=new ConeBatch();
     private final WorldDrawList draws=new WorldDrawList();
     private final Vector3 position = new Vector3(), front = new Vector3(), eye = new Vector3();
@@ -203,12 +204,14 @@ public final class DriveRenderer implements Disposable {
     }
 
     public void resetCoast() {
+        lakes.reset();
         groundDetail.reset();
         irradiance.reset();
         if (lighting!=null) lighting.ocean.reset();
     }
 
     public float splashStrength() {
+        if (lakes.impact()>0) return lakes.impact();
         return enhanced && world!=null && testStraight==null && lighting!=null
                 ? lighting.ocean.splashStrength() : 0;
     }
@@ -223,16 +226,21 @@ public final class DriveRenderer implements Disposable {
 
     /** Once per physics step, never per camera. */
     public Shoreline stepCoast(VehicleState state,float dt,boolean showTraffic) {
-        if (!detailedWorld()) return null;
+        if (world==null || circuit!=null || testStraight!=null) return null;
+        Shoreline lake=lakes.step(state,vehicle,dt);
+        if (!detailedWorld()) return lake;
         prepareLighting();
         irradiance.advance(world.sheltered(state.x,state.y+bodyHeight*.5f,state.z),dt);
         Shoreline shoreline=lighting.ocean.step(world,state,vehicle,dt,showTraffic?traffic:null,field,
                 irradiance.sheltered());
         groundDetail.step(state,vehicle,dt,weather.wet,shoreline);
-        return shoreline;
+        return lake!=null ? lake : shoreline;
     }
 
+    private float lakeTime;
+
     public void advanceWeather(float delta) {
+        lakeTime=(lakeTime+delta)%256f;
         if (enhanced) {
             if (!holdWeather) weather.advance(delta);
             else if (weather.rain>0) weather.animateRain(delta);
@@ -439,8 +447,9 @@ public final class DriveRenderer implements Disposable {
                             boolean noLaterDepth) {
         if (hangar!=null) { hangar.dispose(); hangar=null; }
         if (floor!=null) { floor.dispose(); floor=null; }
-        if (enhanced && world!=null && reliefAvailable==null) reliefAvailable=Highlands.available();
-        boolean extended=enhanced && world!=null && testStraight==null && Boolean.TRUE.equals(reliefAvailable);
+        boolean horizon=world!=null && (enhanced || (s.x>5000f && world.hasAlpine()));
+        if (horizon && reliefAvailable==null) reliefAvailable=Highlands.available();
+        boolean extended=horizon && testStraight==null && Boolean.TRUE.equals(reliefAvailable);
         if (extended && highlands==null) highlands=new Highlands();
         if (!extended && highlands!=null) {
             highlands.dispose();
@@ -476,6 +485,7 @@ public final class DriveRenderer implements Disposable {
             foliage.dispose();
             foliage=null;
         }
+        if (!garage && !cockpit.active) lakes.raiseCamera(camera,s);
         if (enhanced && !garage) {
             prepareLighting();
             lighting.roadSettings(roads.enabled,roads.detail,roads.wear,roads.visibleWetness,roads.reflections);
@@ -578,6 +588,7 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformi("u_enhanced",enhanced?1:0);
         boolean extended=!rear && !garage && highlands!=null;
         shader.setUniformf("u_terrainRange",extended ? Highlands.FAR : 0);
+        shader.setUniformf("u_lakeTime",lakeTime/256f);
         shader.setUniformi("u_resolve",resolve?1:0);
         shader.setUniformf("u_trail",0f,0f,0f,0f);
         boolean detailedGround=resolve && detailedWorld();
@@ -628,6 +639,7 @@ public final class DriveRenderer implements Disposable {
         gl.glActiveTexture(GL20.GL_TEXTURE0);
         shader.setUniformi("u_tex",0);
         shader.setUniformi("u_weights",1);
+        lakes.bind(shader);
         shader.setUniformi("u_ground0",2);
         shader.setUniformi("u_ground1",3);
         shader.setUniformi("u_ground2",4);
@@ -702,7 +714,9 @@ public final class DriveRenderer implements Disposable {
                     if (near && (flags&FoliageWind.FAR)!=0) next=foliage.card(part.name,next);
                     if (texture!=next) next.bind(0);
                     texture=next;
+                    boolean lakeFlow=(flags&AlpinePack.LAKE)!=0 && lakes.bindFlow();
                     part.mesh.render(shader,GL20.GL_TRIANGLES,draw.first,draw.count);
+                    if (lakeFlow && detailedGround) groundDetail.restoreScatter();
                 }
                 if (lighting!=null) lighting.endPavement();
             }
@@ -745,11 +759,12 @@ public final class DriveRenderer implements Disposable {
         }
         gl.glDisable(GL20.GL_CULL_FACE);
         if (resolve) {
-            boolean colorOnly=colorOnly(noLaterDepth,cockpit.active,lighting.ocean.hasSpray(),covered,weather.rain);
+            boolean colorOnly=colorOnly(noLaterDepth,cockpit.active,lighting.ocean.hasSpray() || lakes.hasSpray(),covered,weather.rain);
             post.resolve(camera,colorOnly);
             if (colorOnly) colorOnlyFrames++;
         }
         if (lighting!=null && world!=null && testStraight==null) lighting.ocean.drawSpray(camera);
+        if (!garage) lakes.draw(camera,weather,lighting);
         if (resolve && cockpit.active) cockpit.glass(post,covered?0:weather.rain,s);
         if (lighting!=null && !covered) lighting.drawRain(camera,s.vx,s.vy,-s.vz);
         gl.glDisable(GL20.GL_DEPTH_TEST);
@@ -878,6 +893,7 @@ public final class DriveRenderer implements Disposable {
     }
 
     @Override public void dispose() {
+        lakes.dispose();
         cockpit.dispose();
         groundDetail.dispose();
         irradiance.dispose();

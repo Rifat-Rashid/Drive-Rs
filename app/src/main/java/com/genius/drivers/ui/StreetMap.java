@@ -2,6 +2,7 @@ package com.genius.drivers.ui;
 
 import com.badlogic.gdx.utils.BinaryHeap;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 
 /** Worker-owned road graph. A destination search supplies every subsequent start, including wrong turns. */
@@ -15,13 +16,15 @@ final class StreetMap {
     private final BinaryHeap<Point> queue=new BinaryHeap<>();
     private float pinX,pinZ;
     private Point goal;
+    private Point[] corridor;
+    private float corridorLeft=Float.POSITIVE_INFINITY;
 
     static final class Point extends BinaryHeap.Node {
         final int cell;
         final float x,z,edge;
         float y=Float.NaN;
         private int roads;
-        private Point lower,next;
+        private Point lower,next,previousOnRoad,nextOnRoad;
         private float cost;
         private boolean visited;
 
@@ -90,6 +93,52 @@ final class StreetMap {
         }
     }
 
+    /** The surveyed route has junctions only at the two ends. Raster neighbours would
+     * connect stacked switchbacks and let directions cut across the mountainside. */
+    void connect(ByteBuffer navigation) {
+        if (corridor!=null) throw new IllegalStateException("Corridor already connected");
+        ByteBuffer data=navigation.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        if (data.remaining()<8 || data.getInt()!=0x3156414e) // NAV1
+            throw new IllegalArgumentException("Navigation version");
+        int count=data.getInt();
+        if (count<2 || data.remaining()%12!=0 || data.remaining()/12!=count)
+            throw new IllegalArgumentException("Navigation length");
+        Point[] road=new Point[count];
+        float west=Float.POSITIVE_INFINITY;
+        for (int i=0;i<count;i++) {
+            float x=data.getFloat(),y=data.getFloat(),z=data.getFloat();
+            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z))
+                throw new IllegalArgumentException("Invalid navigation station");
+            Point p=road[i]=new Point(-1,x,z,0);
+            p.y=y;
+            west=Math.min(west,x);
+            if (i>0) {
+                Point prior=road[i-1];
+                if (prior.distance2(x,y,z)>64) throw new IllegalArgumentException("Gap in road");
+                prior.nextOnRoad=p;
+                p.previousOnRoad=prior;
+            }
+        }
+        Point first=road[0],last=road[count-1];
+        Point a=entrance(first),b=entrance(last);
+        if (a==b) throw new IllegalArgumentException("Overlapping entrances");
+        first.previousOnRoad=a;
+        a.nextOnRoad=first;
+        last.nextOnRoad=b;
+        b.previousOnRoad=last;
+        corridor=road;
+        corridorLeft=west;
+        java.util.Collections.addAll(points,road);
+        goal=null;
+    }
+
+    private Point entrance(Point end) {
+        Point p=nearest(end.x,end.y,end.z,false);
+        if (p==null || p.distance2(end.x,end.y,end.z)>4*span*span)
+            throw new IllegalArgumentException("Entrance misses the existing road");
+        return p;
+    }
+
     /** Keep distinct driving surfaces where the same map texel covers a bridge and the road below. */
     void heights(float[] triangles) {
         for (int i=0;i<triangles.length;i+=9) {
@@ -137,6 +186,13 @@ final class StreetMap {
                 }
             }
         }
+        if (x>=corridorLeft-2*span) {
+            for (Point p:corridor) {
+                if (reachable && !p.visited) continue;
+                float next=p.distance2(x,y,z);
+                if (next<d) { best=p; d=next; }
+            }
+        }
         if (d<=4*span*span) return best;
         // The vehicle or the pin may be well away from the road network.
         for (int i=0;i<points.size();i++) {
@@ -146,6 +202,19 @@ final class StreetMap {
             if (next<d) { best=p; d=next; }
         }
         return best;
+    }
+
+    private void visit(Point p,Point q) {
+        if (q.visited) return;
+        float dx=q.x-p.x,dz=q.z-p.z;
+        float distance=(float)Math.sqrt(dx*dx+dz*dz);
+        if (Math.abs(q.y-p.y)>Math.min(4,1.2f+.27f*distance)) return;
+        float cost=p.cost+distance*(1+p.edge+q.edge);
+        if (cost>=q.cost) return;
+        if (q.next==null) queue.add(q,cost);
+        else queue.setValue(q,cost);
+        q.next=p;
+        q.cost=cost;
     }
 
     private void search(Point end) {
@@ -160,20 +229,12 @@ final class StreetMap {
         while (queue.notEmpty()) {
             Point p=queue.pop();
             p.visited=true;
+            if (p.previousOnRoad!=null) visit(p,p.previousOnRoad);
+            if (p.nextOnRoad!=null) visit(p,p.nextOnRoad);
+            if (p.roads==0) continue;
             for (int k=0;k<offsets.length;k++) {
                 if ((p.roads&(1<<k))==0) continue;
-                for (Point q=grid[p.cell+offsets[k]];q!=null;q=q.lower) {
-                    if (q.visited) continue;
-                    float dx=q.x-p.x,dz=q.z-p.z;
-                    float distance=(float)Math.sqrt(dx*dx+dz*dz);
-                    if (Math.abs(q.y-p.y)>Math.min(4,1.2f+.27f*distance)) continue;
-                    float cost=p.cost+distance*(1+p.edge+q.edge);
-                    if (cost>=q.cost) continue;
-                    if (q.next==null) queue.add(q,cost);
-                    else queue.setValue(q,cost);
-                    q.next=p;
-                    q.cost=cost;
-                }
+                for (Point q=grid[p.cell+offsets[k]];q!=null;q=q.lower) visit(p,q);
             }
         }
     }
