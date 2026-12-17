@@ -15,3 +15,9 @@ A clean checkout runs the native suspension test. Tap to repeat it. The green li
 Driving requires a separate compatible content pack in `app/src/main/assets/local/`. The project does not distribute vehicle data, game assets or signing keys. The package ID is `com.genius.drivers`. Build outputs are under `app/build/outputs/`.
 
 The Android layer hosts libGDX. Physics runs at 100 Hz on the simulation thread with a positive-Z forward axis. Only the renderer converts to the negative-Z camera frame. Native third-party notices are packaged with the application.
+
+## Driving with a Windows keyboard
+
+Enable hardware keyboard input on the `Pixel_10` AVD. With that emulator closed, run `powershell -NoProfile -File .\Start-DrivePixel.ps1` from the project root. Select the running device in Android Studio and run the app. Click inside the standalone emulator window to give it keyboard focus.
+
+Hold **W** to accelerate or **S** to brake and reverse. Hold **A** or **D** at the same time to steer. The launcher enables `QtRawKeyboardInput` so Android receives each press and release independently. Use the launcher again after closing the emulator. The embedded Android Studio window uses a different keyboard input path.
