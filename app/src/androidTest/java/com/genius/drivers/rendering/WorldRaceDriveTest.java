@@ -15,7 +15,10 @@ import com.badlogic.gdx.utils.JsonValue;
 import com.genius.drivers.physics.*;
 import com.genius.drivers.progression.*;
 import com.genius.drivers.simulation.*;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.Random;
+import java.util.Set;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -25,7 +28,10 @@ import static org.junit.Assume.assumeTrue;
 /** Six cars in the actual road scene. No GL context, saved game, or synthetic pose updates. */
 @RunWith(AndroidJUnit4.class)
 public final class WorldRaceDriveTest {
-    private final boolean extended="true".equals(InstrumentationRegistry.getArguments().getString("allCourses"));
+    // A comma-separated list of source IDs selects full-distance diagnostic runs.
+    private final String filter=InstrumentationRegistry.getArguments().getString("course","");
+    private final boolean extended=!filter.isEmpty()
+            || "true".equals(InstrumentationRegistry.getArguments().getString("allCourses"));
 
     private static JsonValue asset(String file) {
         return new JsonReader().parse(Gdx.files.internal("local/"+file+".json"));
@@ -43,12 +49,17 @@ public final class WorldRaceDriveTest {
             WorldProgress world=progress.world();
             JsonValue barriers=asset("open/barriers"),car=asset("garage").get(0);
             float dirt=asset("surfaces").require("rows").get(1).getFloat("grip");
+            Set<Integer> requested=new LinkedHashSet<>();
+            if (!filter.isEmpty()) for (String token:filter.split(",",-1))
+                assertTrue("Duplicate course",requested.add(Integer.parseInt(token.trim())));
+            int expected=requested.isEmpty()?55:requested.size();
             int initial=0,started=0,finished=0;
             WorldStream stream=new WorldStream(null);
             try {
                 for (int i=0;i<world.size();i++) {
                     if (world.unlocked(i)) initial++;
                     JsonValue row=world.course(i);
+                    if (!filter.isEmpty() && !requested.remove(row.getInt("sourceId"))) continue;
                     CircuitRace race=new CircuitRace(row,row.require("route"),world.poses(i));
                     boolean record=race.sourceId()==50276;
                     if (record) assertTrue(progress.enterWorldRace(race,i,car.getString("id"),5,false));
@@ -68,12 +79,51 @@ public final class WorldRaceDriveTest {
                 stream.dispose();
             }
             assertEquals(6,initial);
-            assertEquals(55,started);
+            assertEquals(55,world.size());
+            assertTrue("Unknown course IDs "+requested,requested.isEmpty());
+            assertEquals(expected,started);
             assertTrue("No full distance finish",finished>0);
             if (extended) assertEquals("Unfinished courses",started,finished);
         } finally {
             Gdx.files=previous;
             context.deleteSharedPreferences(temporary);
+        }
+    }
+
+    /**
+     * This is only the test driver. Several long waypoint chords cross tree trunks.
+     * Look down the chord for scenery and move the steering target to a clear
+     * parallel line. No vehicle poses, collider filters or race data change.
+     */
+    private static final class Pilot {
+        private static final int TREES=1<<11;
+        private final float[] from=new float[4],to=new float[4];
+        private float obstacle=-100,side;
+
+        private float probe(CircuitRace race,VehiclePhysics physics,float d,float offset) {
+            race.sample(d,offset,from);
+            race.sample(d+30,offset,to);
+            return physics.linecastDistance(from[0],from[1]+1,from[2],
+                    to[0],to[1]+1,to[2],TREES);
+        }
+
+        float offset(CircuitRace race,VehiclePhysics physics,int step) {
+            float d=race.distance(0);
+            if (step>=0 && step%10==0 && d>obstacle+10) {
+                float hit=probe(race,physics,d,0);
+                if (Float.isFinite(hit)) {
+                    for (float lateral:new float[]{3.5f,-3.5f}) {
+                        if (Float.isFinite(probe(race,physics,d,lateral))
+                                || Float.isFinite(probe(race,physics,d,lateral*.65f))) continue;
+                        side=lateral;
+                        obstacle=d+hit;
+                        Log.i("RoadTest",race.sourceId()+" tree at "+obstacle+" m, steering offset "+side);
+                        break;
+                    }
+                }
+            }
+            float ramp=Math.min((d-obstacle+30)/12,(obstacle+10-d)/8);
+            return side*Math.min(1,Math.max(0,ramp));
         }
     }
 
@@ -115,14 +165,23 @@ public final class WorldRaceDriveTest {
                         initial?(race.sourceId()==50276?24000:1100):30;
                 int lastMove=0;
                 float lastDistance=0;
+                Pilot pilot=new Pilot();
+                int lastImpact=-1,layer=-1;
+                float impulse=0;
                 for (int step=-150;step<ticks && !race.finished();step++) {
                     if (step==0) race.begin();
                     if (race.distance(0)>lastDistance+10) { lastMove=step; lastDistance=race.distance(0); }
-                    if (step-lastMove>1800) break;
+                    if (step-lastMove>1800) {
+                        Log.e("RoadTest",race.sourceId()+" stalled step="+step+" waypoint="+race.waypoint(0)
+                                +" recovery="+race.needsRecovery(0)+" target="+Arrays.toString(point)
+                                +" wheelLayers="+Arrays.toString(state.hitLayer)+" mph="+driver.mph()
+                                +" impactStep="+lastImpact+" layer="+layer+" impulse="+impulse);
+                        break;
+                    }
                     field.step();
                     // Test input follows a point ahead of the car. Only touch-equivalent inputs
                     // go into the player controller, never transforms or applied forces.
-                    race.sample(race.distance(0)+12,0,point);
+                    race.sample(race.distance(0)+12,pilot.offset(race,physics,step),point);
                     float fx=2*(state.qx*state.qz+state.qw*state.qy);
                     float fz=1-2*(state.qx*state.qx+state.qy*state.qy);
                     float dx=point[0]-state.x,dz=point[2]-state.z;
@@ -139,6 +198,11 @@ public final class WorldRaceDriveTest {
                     driver.step(state,input);
                     physics.setPlayerMph(mph);
                     physics.step(input);
+                    for (int i=0;i<state.impactCount;i++) if (state.impactImpulse[i]>100) {
+                        lastImpact=step;
+                        layer=state.impactLayer[i];
+                        impulse=state.impactImpulse[i];
+                    }
                     field.afterStep();
                     if (step%2==0) {
                         driver.update(.02f);

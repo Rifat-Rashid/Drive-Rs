@@ -845,8 +845,10 @@ final class DriveGame extends ApplicationAdapter {
             }
             renderer.advanceWeather(delta);
             if (progress.lowFuel() || resultReady()) audio.pause();
-            if (!interior && (circuit==null || !circuit.flyby(renderer.camera)))
+            if (!interior && (circuit==null || !circuit.flyby(renderer.camera))) {
                 view.update(renderer.camera,scene.state(),delta);
+                if (!flat) view.avoidObstacles(renderer.camera,scene);
+            }
         }
         if (interior) renderer.cockpit.position(renderer.camera,scene.state());
         if (!flat) renderer.interpolateProps(accumulator);

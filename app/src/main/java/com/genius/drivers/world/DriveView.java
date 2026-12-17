@@ -7,6 +7,7 @@ import com.badlogic.gdx.graphics.PerspectiveCamera;
 import com.badlogic.gdx.math.MathUtils;
 import com.badlogic.gdx.math.Quaternion;
 import com.badlogic.gdx.math.Vector3;
+import com.genius.drivers.physics.VehiclePhysics;
 import com.genius.drivers.physics.VehicleState;
 import com.genius.drivers.rendering.Coordinates;
 
@@ -132,6 +133,7 @@ public final class DriveView extends InputAdapter {
 
     private final Quaternion car = new Quaternion(), follow = new Quaternion();
     private final Vector3 forward = new Vector3(), right = new Vector3();
+    private final Vector3 cameraRay = new Vector3();
     private boolean initialized, low;
     private float distance, height, extraDistance, rotationRate;
 
@@ -264,5 +266,39 @@ public final class DriveView extends InputAdapter {
         float scale = aspect > 1.5f ? 1f : (1 + (16f / 9) / aspect) * .5f;
         camera.fieldOfView = 63 * scale - 1 + 5 * speedRatio;
         camera.update();
+    }
+
+    // The road collider also carries the tunnel walls and ceiling. Ignore traffic,
+    // triggers and foliage so they cannot pull the chase camera towards the car.
+    static final int CAMERA_SOLIDS = (1 << 0) | (1 << 9) | (1 << 15);
+
+    /** Apply once after update for the exterior driving view. Cast in simulation
+     * coordinates. Only the rendered eye moves, leaving the orbit and follow state intact. */
+    public void avoidObstacles(PerspectiveCamera camera, VehiclePhysics scene) {
+        VehicleState s = scene.state();
+        float margin = Math.max(.05f, camera.near * 1.5f);
+        float length = cameraSegment(cameraRay, camera.position, s, margin);
+        if (length == 0) return;
+        float hit = scene.linecastDistance(s.x, s.y, s.z, cameraRay.x, cameraRay.y, cameraRay.z,
+                CAMERA_SOLIDS);
+        if (retract(camera.position, s, length, margin, hit)) camera.update();
+    }
+
+    // Probe slightly beyond the requested eye so the clearance grows continuously
+    // as a wall approaches. The chassis root is above the road, even at low lift.
+    static float cameraSegment(Vector3 end, Vector3 eye, VehicleState s, float margin) {
+        end.set(eye.x - s.x, eye.y - s.y, -eye.z - s.z);
+        float length = end.len();
+        if (length > 0) end.scl(1 + margin / length).add(s.x, s.y, s.z);
+        return length;
+    }
+
+    static boolean retract(Vector3 eye, VehicleState s, float length, float margin, float hit) {
+        if (!Float.isFinite(hit) || hit <= 0 || length <= 0 || hit >= length + margin) return false;
+        // A very close contact leaves less than the usual near-plane allowance.
+        float allowed = Math.max(hit * .5f, hit - margin);
+        if (allowed >= length) return false;
+        eye.sub(s.x, s.y, -s.z).scl(allowed / length).add(s.x, s.y, -s.z);
+        return true;
     }
 }

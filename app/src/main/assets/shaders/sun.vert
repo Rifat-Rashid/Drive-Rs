@@ -25,7 +25,8 @@ vec3 inWind(vec3 p) {
     } else if (type>=3) {
         // Each tree spans two crossed cards. Account for rotated atlas tiles.
         if (type==4) weight=step(uv.y,uv.x<.659 ? .5 : .15);
-        else if (type==5) weight=step(.306,uv.x)*step(uv.y,.95);
+        // The first card is rotated in the atlas. Its crown lies at U=0.
+        else if (type==5) weight=uv.x<.306 ? step(uv.x,.1) : step(uv.y,.95);
         else weight=step(uv.y,.95);
     }
     float t=u_wind.x;

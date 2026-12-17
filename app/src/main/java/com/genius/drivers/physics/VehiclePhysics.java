@@ -306,6 +306,14 @@ public final class VehiclePhysics implements AutoCloseable {
         }
     }
 
+    /** Each row contains center, axis, radius, half segment and layer. A zero
+     * radius denotes a box with half extents in the axis fields. Retire via removeRoad. */
+    public synchronized int addScenery(float[] rows) {
+        return attachScenery(ownerHandle(), rows);
+    }
+
+    private static native int attachScenery(long handle, float[] rows);
+
     /** Unload a chunk and clear its wheel contacts. Stale handles are harmless. */
     public synchronized boolean removeRoad(int roadHandle) {
         if (!detachMesh(ownerHandle(), roadHandle, outputs)) return false;

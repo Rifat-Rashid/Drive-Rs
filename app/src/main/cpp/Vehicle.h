@@ -42,6 +42,7 @@ public:
     void addPlane(float height);
     int addMesh(const float* xyz, size_t floats, const uint32_t* indices, size_t count, int layer);
     int addMesh(const RoadMesh& road, int layer);
+    int addScenery(const float* rows, size_t length);
     int addBarriers(const float* spec, size_t specSize, const float* poses, size_t poseFloats, int layer);
     bool removeRoad(int handle);
     float roadHeight(float x, float y, float z) const;

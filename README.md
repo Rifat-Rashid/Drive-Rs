@@ -21,3 +21,20 @@ The Android layer hosts libGDX. Physics runs at 100 Hz on the simulation thread 
 Enable hardware keyboard input on the `Pixel_10` AVD. With that emulator closed, run `powershell -NoProfile -File .\Start-DrivePixel.ps1` from the project root. Select the running device in Android Studio and run the app. Click inside the standalone emulator window to give it keyboard focus.
 
 Hold **W** to accelerate or **S** to brake and reverse. Hold **A** or **D** at the same time to steer. The launcher enables `QtRawKeyboardInput` so Android receives each press and release independently. Use the launcher again after closing the emulator. The embedded Android Studio window uses a different keyboard input path.
+
+## World regression checks
+
+With a compatible local driving pack, build `:app:assembleDebug` and `:app:assembleDebugAndroidTest` and install both APKs on the same emulator. The full-course test uses a temporary profile. Replace `SERIAL` with the device ID from `adb devices`.
+
+```text
+adb -s SERIAL shell am instrument -w -e allCourses true -e class com.genius.drivers.rendering.WorldRaceDriveTest com.genius.drivers.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Two opt-in instrumentation tests accept headerless CSV files in the debug app's private files directory. Run the same command with the indicated argument and test class in place of `-e allCourses true` and `WorldRaceDriveTest`.
+
+| Test | Argument | Input | Output |
+| --- | --- | --- | --- |
+| `WorldAuditTest` | `-e worldAudit 1` | `world-plan.csv` with ID, Enhanced flag, X, Z, eye height, yaw, pitch, weather time, race flag, approach distance and optional absolute eye Y | `world-audit.bin` with camera metadata, color, static draw IDs and depth |
+| `WorldDriveAuditTest` | `-e worldDrive 1` | `drives.csv` with route ID, X, Y, Z, heading, weather time and target displacement | `drive-frames.csv` and chase, orbit and finish screenshots |
+
+Use metres and degrees in simulation coordinates and 0 or 1 for flags. The camera test forces a small render surface for repeatable captures. Measure driving frame times with the drive test.

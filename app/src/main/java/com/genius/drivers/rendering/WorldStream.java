@@ -30,6 +30,8 @@ final class WorldStream implements Disposable {
     private final ArrayDeque<Tile> waiting=new ArrayDeque<>();
     private final ArrayList<Integer> raceMeshes=new ArrayList<>();
     private VehiclePhysics physics;
+    private float[] boundaries;
+    private int boundaryHandle;
     final RoadObjects objects=new RoadObjects();
     private boolean raceRoads;
     private boolean sandEnabled;
@@ -61,7 +63,8 @@ final class WorldStream implements Disposable {
             return mask==null?null:raceRoads?mask.racingFaces:mask.faces;
         }
         Data data;
-        int ground, pavement, scenery;
+        int ground, pavement, scenery, obstacleHandle;
+        float[] obstacles;
 
         Tile(int x,int z,boolean road) {
             this.x=x;
@@ -83,6 +86,7 @@ final class WorldStream implements Disposable {
             ground=world.addRoad(data.terrain,9);
             if (data.road!=null) pavement=world.addRoad(data.road,15);
             if (data.solids!=null) scenery=world.addRoad(data.solids,0);
+            if (obstacles!=null) obstacleHandle=world.addScenery(obstacles);
         }
 
         void simulate(boolean enabled) {
@@ -129,8 +133,9 @@ final class WorldStream implements Disposable {
                 if (ground>0) world.removeRoad(ground);
                 if (pavement>0) world.removeRoad(pavement);
                 if (scenery>0) world.removeRoad(scenery);
+                if (obstacleHandle>0) world.removeRoad(obstacleHandle);
             }
-            ground=pavement=scenery=0;
+            ground=pavement=scenery=obstacleHandle=0;
         }
     }
 
@@ -186,6 +191,17 @@ final class WorldStream implements Disposable {
             Tile t=new Tile(item.getInt(0),item.getInt(1),item.getInt(2)!=0);
             if (catalog.put(id(t.x,t.z),t)!=null) throw new IllegalArgumentException("Duplicate cell "+t.stem);
         }
+        com.badlogic.gdx.files.FileHandle shapes=Gdx.files.internal("local/world34/shapes.bin");
+        if (shapes.exists()) {
+            SceneryShapes.read(shapes.readBytes(),(x,z,values)->{
+                if (x==SceneryShapes.GLOBAL && z==SceneryShapes.GLOBAL) boundaries=values;
+                else {
+                    Tile t=catalog.get(id(x,z));
+                    if (t==null) throw new IllegalArgumentException("Unknown scenery cell");
+                    t.obstacles=values;
+                }
+            });
+        }
         if (Gdx.files.internal(STRUCTURES+"index.json").exists()) {
             for (JsonValue row:new JsonReader().parse(Gdx.files.internal(STRUCTURES+"index.json"))) {
                 Tile t=catalog.get(id(row.getInt(0),row.getInt(1)));
@@ -233,6 +249,19 @@ final class WorldStream implements Disposable {
         return false;
     }
 
+    // Only solid architecture, terrain and roads block precipitation.
+    // A tunnel shell can have either winding, so test both directions.
+    static boolean sheltered(VehiclePhysics scene,float x,float y,float z) {
+        if (scene==null) return false;
+        int mask=1 | (1<<9) | (1<<15);
+        return Float.isFinite(scene.linecastDistance(x,y,z,x,y+384,z,mask))
+                || Float.isFinite(scene.linecastDistance(x,y+384,z,x,y,z,mask));
+    }
+
+    boolean sheltered(float x,float y,float z) {
+        return sheltered(physics,x,y,z);
+    }
+
     boolean hasSandNear(float x,float z) {
         for (int i=0;i<active.size();i++) {
             Tile t=active.get(i);
@@ -276,6 +305,7 @@ final class WorldStream implements Disposable {
         Tile t=waiting.poll();
         if (t!=null) {
             // A PhysX actor retains its mesh even if the render tile gets evicted.
+            if (t.obstacles!=null) raceMeshes.add(physics.addScenery(t.obstacles));
             if (t.data!=null) {
                 raceMeshes.add(physics.addRoad(t.data.terrain,9));
                 if (t.data.road!=null) raceMeshes.add(physics.addRoad(t.data.road,15));
@@ -303,9 +333,13 @@ final class WorldStream implements Disposable {
 
     void bind(VehiclePhysics scene) {
         if (physics==scene) return;
-        if (physics!=null) clearRace();
+        if (physics!=null) {
+            clearRace();
+            releaseBoundary();
+        }
         for (Tile t : active) t.detach(physics);
         physics=scene;
+        if (scene!=null && boundaries!=null) boundaryHandle=scene.addScenery(boundaries);
         objects.bind(scene);
         if (scene==null) raceRoads(false);
         for (Tile t : active) if (t.simulated) t.attach(scene);
@@ -458,8 +492,14 @@ final class WorldStream implements Disposable {
         return true;
     }
 
+    private void releaseBoundary() {
+        if (boundaryHandle!=0) physics.removeRoad(boundaryHandle);
+        boundaryHandle=0;
+    }
+
     @Override public void dispose() {
         clearRace();
+        releaseBoundary();
         objects.dispose();
         worker.shutdown();
         if (request!=null) finish().close();

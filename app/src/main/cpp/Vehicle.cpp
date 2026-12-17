@@ -627,6 +627,42 @@ int Vehicle::addBarriers(const float* spec, size_t specSize, const float* poses,
     return id;
 }
 
+// One actor per group. Keep authoring layers per shape, including non-pavement
+// objects, so scene queries and vehicle contacts observe the same filters.
+int Vehicle::addScenery(const float* rows, size_t length) {
+    require(rows && length && length % 9 == 0 && length / 9 <= 65535, "Scenery size");
+    finite(rows, length);
+    Surface actor(scene->engine.physics->createRigidStatic(PxTransform(PxIdentity)));
+    require(actor != nullptr, "Could not allocate scenery");
+    for (size_t offset = 0; offset < length; offset += 9) {
+        const float* p = rows + offset;
+        require(p[8] >= 0 && p[8] < 32 && unsigned(p[8]) == p[8], "Scenery layer");
+        const auto layer = unsigned(p[8]);
+        const auto center = vec(p), axis = vec(p + 3);
+        const float radius = p[6], half = p[7];
+        require(radius >= 0 && half >= 0, "Invalid scenery dimensions");
+        if (!radius) {
+            const PxBoxGeometry box(axis);
+            require(!half && box.isValid(), "Invalid scenery box");
+            attach(*actor, box, *scene->engine.ground, layer, true, PxTransform(center));
+        } else if (!half) {
+            attach(*actor, PxSphereGeometry(radius), *scene->engine.ground, layer, true, PxTransform(center));
+        } else {
+            require(axis.isNormalized(), "Invalid capsule direction");
+            // Capsules are symmetric. Pick the nearer of the two axis signs
+            // so this rotation from local +X also handles an antiparallel axis.
+            const PxVec3 dir = axis.x < 0 ? -axis : axis;
+            const PxQuat q = PxQuat(0.f, -dir.z, dir.y, 1.f + dir.x).getNormalized();
+            attach(*actor, PxCapsuleGeometry(radius, half), *scene->engine.ground,
+                   layer, true, PxTransform(center, q));
+        }
+    }
+    const int id = nextSurfaceId();
+    scene->physics->addActor(*actor);
+    scene->roads.emplace(id, std::move(actor));
+    return id;
+}
+
 int Vehicle::addMesh(const RoadMesh& road, int layer) {
     require(layer >= 0 && layer < 32, "Invalid road layer");
     const int id = nextSurfaceId();

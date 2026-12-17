@@ -471,6 +471,8 @@ public final class DriveRenderer implements Disposable {
         front.y = 0;
         front.nor();
         boolean resolve=post!=null && !rear;
+        boolean raining=lighting!=null && world!=null && weather.rain>0;
+        boolean covered=raining && world.sheltered(camera.position.x,camera.position.y,-camera.position.z);
         if (resolve) post.begin(camera,carPose);
         GL20 gl = Gdx.gl;
         gl.glEnable(GL20.GL_DEPTH_TEST);
@@ -615,6 +617,9 @@ public final class DriveRenderer implements Disposable {
             paint(paint);
             if (resolve) {
                 shader.setUniformi("u_resolve",3);
+                // Stop new impacts on the car. Retain accumulated wetness and road grip.
+                if (raining && world.sheltered(s.x,s.y+bodyHeight*.5f,s.z))
+                    shader.setUniformf("u_weather",weather.clouds,weather.storm,0,weather.wet);
                 shader.setUniformf("u_bodyRain",s.vx,s.vy,-s.vz,weather.phase*WeatherCycle.PERIOD);
                 shader.setUniformf("u_capture",lighting.capture());
             }
@@ -629,8 +634,8 @@ public final class DriveRenderer implements Disposable {
         gl.glDisable(GL20.GL_CULL_FACE);
         if (resolve) post.resolve(camera);
         if (lighting!=null && world!=null && testStraight==null) lighting.ocean.drawSpray(camera);
-        if (resolve && cockpit.active) cockpit.glass(post.resolved(),weather.rain,s);
-        if (lighting!=null) lighting.drawRain(camera,s.vx,s.vy,-s.vz);
+        if (resolve && cockpit.active) cockpit.glass(post.resolved(),covered?0:weather.rain,s);
+        if (lighting!=null && !covered) lighting.drawRain(camera,s.vx,s.vy,-s.vz);
         gl.glDisable(GL20.GL_DEPTH_TEST);
     }
 

@@ -110,6 +110,17 @@ Java_com_genius_drivers_physics_VehiclePhysics_attachMesh(JNIEnv* env, jclass, j
 }
 
 extern "C" JNIEXPORT jint JNICALL
+Java_com_genius_drivers_physics_VehiclePhysics_attachScenery(JNIEnv* env, jclass, jlong scene,
+                                                            jfloatArray rows) {
+    jint id = 0;
+    checked(env, [&] {
+        auto data = floats(env, rows);
+        id = get(scene).addScenery(data.data(), data.size());
+    });
+    return id;
+}
+
+extern "C" JNIEXPORT jint JNICALL
 Java_com_genius_drivers_physics_VehiclePhysics_attachBarriers(JNIEnv* env, jclass, jlong scene,
                                                             jfloatArray spec, jfloatArray poses, jint layer) {
     jint id = 0;
