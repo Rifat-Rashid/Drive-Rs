@@ -129,6 +129,7 @@ public final class DriveRenderer implements Disposable {
     private final CircuitScene.Competitors competitors=new CircuitScene.Competitors();
     private final java.util.Set<String> wheelImages=new java.util.HashSet<>();
     private final WeatherCycle weather = new WeatherCycle();
+    public final LandscapeSettings landscape=weather.landscape;
     private final Sky sky = new Sky(weather);
     public boolean enhanced;
     public final RoadSettings roads=new RoadSettings();
@@ -423,6 +424,7 @@ public final class DriveRenderer implements Disposable {
         CityLight city=circuit==null ? null : circuit.daylight;
         boolean detail=!garage && detailedWorld();
         if (detail && foliage==null) foliage=new CloseFoliage();
+        if (detail) foliage.configure(landscape,camera);
         if (!detail && foliage!=null) {
             bend.reset();
             foliage.dispose();
@@ -531,6 +533,9 @@ public final class DriveRenderer implements Disposable {
         shader.setUniformi("u_resolve",resolve?1:0);
         shader.setUniformf("u_trail",0f,0f,0f,0f);
         boolean detailedGround=resolve && detailedWorld();
+        boolean natural=detailedGround && landscape.enabled;
+        shader.setUniformf("u_landscapeDetail",natural?1:0,natural && landscape.terrain?1:0,
+                natural && landscape.trees?1:0,natural?landscape.grass+1:0);
         irradiance.bind(shader,!garage && detailedWorld());
         shader.setUniformi("u_garage",garage?1:0);
         shader.setUniformi("u_room",showroom!=null?1:0);
@@ -544,15 +549,15 @@ public final class DriveRenderer implements Disposable {
             if (world==null || testStraight!=null) shader.setUniformf("u_valleyScale",0f,0f);
             lighting.shafts.bind(shader,rear);
             FoliageWind.bind(shader,weather);
-            if (!rear && foliage!=null) bend.bind(shader,s,halfSize,front);
+            if (!rear && foliage!=null && (!landscape.enabled || landscape.interaction))
+                bend.bind(shader,s,halfSize,front);
             else shader.setUniformi("u_bendCount",0);
             float night=city!=null && (city.light.hour<6 || city.light.hour>=20)?1:weather.night;
             cockpit.light=1-.84f*night-Math.max(.38f*weather.storm,.55f*irradiance.enclosure())*(1-night);
             lighting.streets.bind(shader,camera,circuit==null?world.visible:circuit.visible,
                     night,headlights,showTraffic?traffic:null,field);
             shader.setUniformf("u_worldScale",city!=null ? 1f : rear || world==null ? DETAIL_SCALE : WORLD_SCALE);
-            shader.setUniformf("u_foliageRange",VergeGrass.FADE_START,VergeGrass.FADE_END,
-                    CloseFoliage.FADE_START,CloseFoliage.FADE_END);
+            if (foliage!=null) foliage.bindRanges(shader);
             showcase.bindHeadlights(shader,carPose,headlights);
             sky.bindSurface(shader);
         }
@@ -612,7 +617,7 @@ public final class DriveRenderer implements Disposable {
                         lighting.bind(shader,camera,rear);
                         sky.bindSurface(shader);
                     }
-                    groundDetail.bind(shader,pass);
+                    groundDetail.bind(shader,pass,landscape);
                 }
                 if (pass==2) gl.glDisable(GL20.GL_CULL_FACE);
                 TerrainMaterial bound=null;
@@ -629,7 +634,8 @@ public final class DriveRenderer implements Disposable {
                     int flags=part.flags|16|(lighting==null?0:part.lampKind);
                     if (lighting!=null && (flags&1)!=0) {
                         flags|=FoliageWind.mode(part.name);
-                        if (near && foliage.hasTrees() && FoliageWind.isCard(flags)) flags|=FoliageWind.FAR;
+                        if (near && foliage.hasTrees() && FoliageWind.isCard(flags))
+                            flags|=FoliageWind.FAR|foliage.cardMode(part.name);
                     }
                     if (part.terrain!=null) {
                         flags|=32;
@@ -642,6 +648,7 @@ public final class DriveRenderer implements Disposable {
                     lastMode=flags;
                     Texture next=(flags&SAND)!=0 && lighting.ocean.wash()!=null
                             ? lighting.ocean.wash() : part.texture;
+                    if (near && (flags&FoliageWind.FAR)!=0) next=foliage.card(part.name,next);
                     if (texture!=next) next.bind(0);
                     texture=next;
                     part.mesh.render(shader,GL20.GL_TRIANGLES,draw.first,draw.count);
@@ -650,6 +657,7 @@ public final class DriveRenderer implements Disposable {
             }
             if (extended) {
                 gl.glEnable(GL20.GL_CULL_FACE);
+                if (detailedGround && landscape.enabled && landscape.terrain) groundDetail.highlands();
                 highlands.draw(camera,shader);
                 gl.glDisable(GL20.GL_CULL_FACE);
             }

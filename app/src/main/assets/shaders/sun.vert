@@ -4,11 +4,13 @@ layout(location=0) in vec3 a_position;
 layout(location=2) in vec2 a_texCoord0;
 layout(location=3) in vec4 a_color;
 uniform mat4 u_light, u_model;
+uniform mat4 u_cones[32];
 out vec3 uvAlpha;
 out vec2 canopyOffset;
 uniform vec3 u_treeZone;
 uniform highp int u_mode;
 uniform vec2 u_wind; // one turn per weather cycle, strength
+uniform vec3 u_grove; // landscape upgrade, fine wind and canopy detail
 // Shared by surface, directional shadow and reflection passes.
 vec3 inWind(vec3 p) {
     int type=(u_mode>>21)&7;
@@ -30,6 +32,22 @@ vec3 inWind(vec3 p) {
         else weight=step(uv.y,.95);
     }
     float t=u_wind.x;
+    if (u_grove.x>0.) {
+        // One 70 m gust shared by adjacent plants, with slower crown motion
+        // and shorter ripples. Integer harmonics join across the weather loop.
+        float field=dot(p.xz,vec2(.082,.027));
+        float gust=sin(field-29.*t)+.35*sin(field*.48+dot(p.xz,vec2(-.027,.052))-47.*t);
+        float sway=sin(dot(p,vec3(.251,.162,.071))-89.*t);
+        float ripple=u_grove.y>0. ? sin(dot(p,vec3(1.11,1.32,.67))-281.*t) : 0.;
+        bool card=type>=3 && type<=5;
+        float amplitude=card ? .225 : type==6 ? .078 : .103;
+        if (type==1 && (u_mode & 16777216)!=0)
+            weight*=smoothstep(.35,9.,a_position.y);
+        vec3 flow=vec3(1.,0.,.30)*(.32+.48*gust+.26*sway);
+        if (!card) flow+=vec3(.091,.055,-.103)*ripple;
+        if (type==6) flow.y-=.27*abs(flow.x);
+        return p+weight*u_wind.y*amplitude*flow;
+    }
     float gust=sin(dot(p.xz,vec2(.126,.035))-39.*t);
     float sway=sin(dot(p,vec3(.19,.24,.081))-91.*t);
     float flutter=sin(dot(p,vec3(.87,1.43,.53))-367.*t);
@@ -41,7 +59,8 @@ vec3 inWind(vec3 p) {
     return p;
 }
 void main() {
-    vec4 pos=u_model*vec4(a_position,1.);
+    mat4 model=(u_mode & 1073741824)!=0 ? u_cones[gl_InstanceID] : u_model;
+    vec4 pos=model*vec4(a_position,1.);
     pos.xyz=inWind(pos.xyz);
     gl_Position=u_light*pos;
     canopyOffset=pos.xz-u_treeZone.xy;

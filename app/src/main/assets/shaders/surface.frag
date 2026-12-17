@@ -34,6 +34,7 @@ uniform highp sampler2D u_weights, u_ground0, u_ground1, u_ground2, u_ground3;
 uniform bool u_garage, u_room, u_city;
 uniform bool u_enhanced;
 uniform vec4 u_foliageRange;
+uniform vec4 u_landscapeDetail; // main world, ground finish, canopy finish, grass tier
 uniform float u_worldScale;
 uniform float u_terrainRange;
 uniform vec3 u_citySun, u_cityDir, u_cityFog;
@@ -793,11 +794,170 @@ void looseGround(vec3 p,vec3 x,vec3 y,float d2,vec4 layers,inout vec3 c,inout ve
     tireRelief(p.xz,false,clamp(beachWeight+mud+.31*grass*u_weather.w,0.,1.),c,n);
 }
 
-// Preserve the two strongest layers in Legacy and on distant batches.
-vec3 terrain(vec2 p,out float sand,inout vec3 n) {
-    vec2 st=p*.001+vec2(0.,1.);
-    vec4 w=texture(u_weights,(st*511.+.5)/512.);
-    sand=w.r;
+// The packed alpha contains the same 512-square lattice as GroundCover.
+// One bilinear lookup interpolates the four neighbouring lattice values.
+float meadowField(vec2 grid) {
+    vec2 f=fract(grid);
+    vec2 uv=floor(grid)+f*f*(3.-2.*f)+.5;
+    return textureLod(u_pavement,uv/512.,0.).a;
+}
+
+vec3 meadowCover(vec2 xz) {
+    vec2 p=xz*vec2(1.,-1.); // simulation coordinates, including negative cells
+    float broad=meadowField(mat2(19.,11.,-11.,19.)*p/1024.);
+    float local=meadowField(mat2(27.,-15.,15.,27.)*p/128.);
+    return vec3(broad,local,smoothstep(.43,.84,.59*broad+.41*local));
+}
+
+// Grazing rays can cross a whole four-metre tuft patch in a pixel.
+// Keep the regional colour, fading only unresolved local variation.
+vec3 filteredMeadow(vec3 field,vec2 x,vec2 y) {
+    float pixel=max(dot(x,x),dot(y,y));
+    field.y=mix(field.y,.5,smoothstep(.64,17.,pixel));
+    field.x=mix(field.x,.5,smoothstep(81.,2209.,pixel));
+    field.z=smoothstep(.43,.84,.59*field.x+.41*field.y);
+    return field;
+}
+
+// Each axis and layer gets its own footprint. The vertical projections
+// drop out on gentle slopes. Their phase is continuous across cell edges.
+vec3 groundLayer(highp sampler2D source,vec3 p,vec3 x,vec3 y,vec3 w,float scale) {
+    p*=scale;
+    x*=scale;
+    y*=scale;
+    vec3 c=vec3(0.);
+    if (w.y>0.) c+=w.y*textureGrad(source,p.xz,x.xz,y.xz).rgb;
+    if (w.x>0.) c+=w.x*textureGrad(source,p.zy,x.zy,y.zy).rgb;
+    if (w.z>0.) c+=w.z*textureGrad(source,p.xy,x.xy,y.xy).rgb;
+    return c;
+}
+
+// Keep the original painted grass detail, moderating the strongly saturated
+// base with the same deep meadow and pale straw endpoints as the clumps.
+vec3 meadowColor(vec3 c,float lightGrass,float dry) {
+    vec3 green=mix(vec3(.0865,.150,.0222),vec3(.238,.310,.0595),lightGrass);
+    vec3 gold=mix(vec3(.287,.212,.0561),vec3(.474,.342,.100),lightGrass);
+    float lightness=dot(c,vec3(.24,.68,.08))/mix(.098,.292,lightGrass);
+    vec3 pigment=mix(green,gold,dry)*clamp(.46+.54*lightness,.47,1.72);
+    return mix(c,pigment,.64+.25*dry);
+}
+
+// Reconstruct a shallow mineral relief from the painted strata. Transpose
+// the screen-space gradient into a tangent displacement on the actual face.
+vec3 mineralSlope(vec3 x,vec3 y,vec3 n,float h) {
+    vec3 a=cross(y,n), b=cross(n,x);
+    float area=dot(a,x);
+    vec3 slope=(a*dFdx(h)+b*dFdy(h))*sign(area)/max(abs(area),1e-8);
+    return slope*inversesqrt(1.+11.*dot(slope,slope));
+}
+
+// With a low chase camera the pixel footprint can be several times longer
+// than it is wide. Two taps retain strands even on trilinear-only hardware.
+vec3 groundBed(vec2 p,vec2 x,vec2 y,float d2) {
+    float a=dot(x,x), b=dot(y,y);
+    vec3 bed=vec3(0.);
+    if (d2<169. && max(a,b)>2.*min(a,b)) {
+        float stretch=smoothstep(2.*min(a,b),4.*min(a,b)+1e-12,max(a,b))*(1.-smoothstep(81.,169.,d2));
+        vec2 tap=.25*stretch*(a>b ? x : y);
+        if (a>b) x*=1.-.5*stretch;
+        else y*=1.-.5*stretch;
+        bed=.5*(textureGrad(u_pavement,p-tap,x,y).rgb+textureGrad(u_pavement,p+tap,x,y).rgb);
+    } else bed=textureGrad(u_pavement,p,x,y).rgb;
+    return bed;
+}
+
+vec3 landscapeGround(vec4 paint,vec3 p,vec3 dx,vec3 dy,float d2,inout vec3 n,out vec2 finish) {
+    vec3 raw=meadowCover(p.xz);
+    float region=meadowField(mat2(13.,-16.,16.,13.)*p.xz/4096.);
+    // The original layers span 3.3 to 20.8 metres. Warp their sampling
+    // gently under larger fields, keeping the paint itself in place.
+    vec3 q=p+vec3(2.7*(raw.x-.5)+.41*(raw.y-.5),1.9*(region-.5),
+                  4.1*(region-.5)+.64*(raw.x-.5)-.38*(raw.y-.5));
+    vec3 x=dFdx(q),y=dFdy(q);
+    vec3 field=filteredMeadow(raw,dx.xz,dy.xz);
+    float broad=field.x, tuft=field.y, dry=field.z;
+    vec3 axis=n*n;
+    axis=max(axis*axis-.045,0.);
+    axis/=dot(axis,vec3(1.));
+    vec4 layers=max(paint-.009,0.);
+    layers*=1.+vec4(tuft-broad,region-tuft,broad-region,.5-tuft)*.58;
+    layers/=max(dot(layers,vec4(1.)),.001);
+    float sand=u_groundSet==1 ? layers.r : 0.;
+    float grass=layers.a+(u_groundSet==0 ? layers.r : 0.);
+    float stone=u_groundSet==2 ? 1.-grass : u_groundSet==1 ? layers.g : layers.b;
+    float soil=max(0.,1.-grass-sand-stone);
+    vec3 c=vec3(0.);
+    if (layers.r>0.) {
+        vec3 r=groundLayer(u_ground0,q,x,y,axis,u_scale.x);
+        c+=layers.r*(u_groundSet==0 ? meadowColor(r,1.,dry) : r);
+    }
+    if (layers.g>0.) c+=layers.g*groundLayer(u_ground1,q,x,y,axis,u_scale.y);
+    if (layers.b>0.) c+=layers.b*groundLayer(u_ground2,q,x,y,axis,u_scale.z);
+    if (layers.a>0.) c+=layers.a*meadowColor(groundLayer(u_ground3,q,x,y,axis,u_scale.w),0.,dry);
+    float moisture=u_weather.w*(1.-.31*dry)*(.72+.28*broad)*(.48+.52*indirectLight.a);
+    float roughness=.86-.085*stone+.05*grass+.10*(tuft-.5);
+    vec3 slope=-mineralSlope(dx,dy,n,dot(c,vec3(.034,.042,.023)))*stone;
+    c*=1.+(.35+.21*stone)*(region-.5)+.34*(broad-.5)+.15*(tuft-.5);
+    float edge=0.;
+    if (d2<14400.) {
+        float near=1.-smoothstep(576.,14400.,d2);
+        // The road still uses its original signed distance map. Alpha
+        // gates the verge only where the deck and ground share a level.
+        float distanceByte=textureLod(u_probe,shoulderUV(p.xz),0.).a;
+        edge=shoulder(distanceByte,tuft)*smoothstep(.48,.88,n.y)*near*smoothstep(.25,.8,tint.a);
+        c=mix(c,vec3(.126,.091,.058)*(.79+.42*broad),.82*edge);
+        float bare=grass*(1.-edge)*smoothstep(.72,.98,dry)*near;
+        c=mix(c,vec3(.145,.091,.049)*(.62+.68*tuft),.45*bare);
+        float loose=max(edge,soil+.28*grass);
+        if (d2<2704.) {
+            float detail=1.-smoothstep(256.,2704.,d2);
+            vec3 bed=groundBed(q.xz/2.41,x.xz/2.41,y.xz/2.41,d2);
+            vec2 tilt=(bed.rg-.502)*(.54+.54*loose);
+            float speck=bed.b-.419;
+            float strands=0.;
+            if (d2<400. && grass>.025) {
+                const mat2 bend=mat2(.6,-.8,.8,.6);
+                vec3 mat=textureGrad(u_pavement,bend*p.xz/1.51,bend*dx.xz/1.51,bend*dy.xz/1.51).rgb;
+                float cover=grass*(1.-smoothstep(36.,400.,d2));
+                tilt+=transpose(bend)*(mat.rg-.502)*(.37*cover);
+                strands=(1.-smoothstep(.12,.37,mat.b))*cover;
+            }
+            if (d2<144.) {
+                const mat2 turn=mat2(.8,.6,-.6,.8);
+                vec3 grain=textureGrad(u_pavement,turn*p.xz/.269,turn*dx.xz/.269,turn*dy.xz/.269).rgb;
+                float fine=1.-smoothstep(10.,144.,d2);
+                tilt+=transpose(turn)*(grain.rg-.502)*(.31*fine);
+                speck+=.48*fine*(grain.b-.419);
+            }
+            float contact=detail*axis.y;
+            vec3 base=c;
+            c*=1.+(.82+.47*loose)*speck*contact;
+            float pebbles=smoothstep(.70,.89,bed.b)*contact*max(edge,.71*soil+.17*grass);
+            c=mix(c,vec3(.272,.231,.186)*(.71+.54*tuft),pebbles);
+            // Narrow fallen blades keep the grassy bed legible between tufts.
+            // Only the dry field and eroded edge break into straw and litter.
+            float stems=(1.-smoothstep(.10,.32,bed.b))*contact*max(edge,grass);
+            float straw=smoothstep(.22,.87,dry+.17*broad+.57*(bed.r-.31));
+            vec3 gold=mix(vec3(.263,.168,.048),vec3(.52,.365,.128),tuft);
+            vec3 tips=mix(base*vec3(1.72,1.56,1.06),gold,straw);
+            c=mix(c,tips,.92*strands*contact*(1.-edge));
+            vec3 stem=mix(base*vec3(.68,.82,.81),gold*.77,straw);
+            stem=mix(stem,vec3(.156,.086,.033)*(.62+.73*tuft),edge);
+            c=mix(c,stem,.76*stems);
+            slope+=vec3(tilt.x,0.,tilt.y)*contact;
+            roughness-=.17*speck*contact;
+        }
+        tireRelief(p.xz,false,clamp(sand+moisture*(.38*grass+soil+.61*edge),0.,1.),c,n);
+    }
+    float mud=max(edge,soil);
+    c*=mix(vec3(1.),vec3(.72,.76,.70)-.17*mud+.087*grass,moisture);
+    n=normalize(n+(slope-n*dot(n,slope))*(1.-.23*moisture));
+    finish=vec2(clamp(roughness-(.27+.14*mud+.11*stone)*moisture,.35,.98),moisture);
+    return c;
+}
+
+// Preserve the two strongest layers in Legacy and the previous Enhanced mode.
+vec3 originalTerrain(vec2 p,vec4 w,inout vec3 n) {
     // Count the layers ahead of each channel. Later channels win ties.
     vec3 beatR=step(w.rrr,w.gba);
     vec2 beatG=step(w.gg,w.ba);
@@ -827,6 +987,18 @@ vec3 terrain(vec2 p,out float sand,inout vec3 n) {
     if (pair.z>0.) c+=textureGrad(u_ground2,p*u_scale.z,dx,dy).rgb*pair.z;
     if (pair.w>0.) c+=textureGrad(u_ground3,p*u_scale.w,dx,dy).rgb*pair.w;
     if (u_trail.w>.5 && d2<32400.) looseGround(point,x,y,d2,pair,c,n);
+    return c;
+}
+
+vec3 terrain(vec2 p,out float sand,inout vec3 n,out vec2 finish) {
+    vec2 st=p*.001+vec2(0.,1.);
+    vec4 w=texture(u_weights,(st*511.+.5)/512.);
+    sand=w.r;
+    finish=vec2(1.,0.);
+    vec3 c=vec3(0.);
+    if (u_landscapeDetail.y>.5)
+        c=landscapeGround(w,u_eye-ray,-dFdx(ray),-dFdy(ray),dot(ray,ray),n,finish);
+    else c=originalTerrain(p,w,n);
     return c;
 }
 
@@ -1036,6 +1208,19 @@ vec3 distantRock(vec3 p,vec3 n) {
     return mix(vec3(1.),clamp(grain*grain,.32,2.2),.42+.54*(1.-n.y));
 }
 
+// Thin leaves scatter some incident light towards the viewer. Allow a
+// soft wrap over both sides but apply the actual sun and shadow visibility.
+vec3 plantLight(vec3 n,vec3 v,vec3 base,float visibility,bool blade,bool bark,float damp) {
+    float nl=dot(n,u_sunDirection);
+    float facing=max(0.,dot(-v,u_sunDirection));
+    float forward=facing*facing;
+    float through=bark ? 0. : (.16+.36*forward*forward)*(.20+.8*max(0.,-nl));
+    vec3 scatter=base*vec3(1.13,1.,.67)*through*(1.-u_night);
+    float rough=bark ? .87-.19*damp : (blade ? .79 : .74)-.28*damp;
+    float shine=(bark ? .013 : .017+.011*damp)*max(0.,nl)*highlight(n,v,u_sunDirection,rough);
+    return sunlightColor()*visibility*(scatter+min(.085,shine));
+}
+
 void main() {
     if ((u_mode & 536870912)!=0) {
         float meters=length(ray);
@@ -1043,7 +1228,17 @@ void main() {
         vec3 n=normalize(normal);
         vec3 diffuse=linearRGB(texture(u_tex,tex).rgb);
         vec3 p=u_eye-ray;
-        diffuse*=distantRock(p,n);
+        vec3 stone=distantRock(p,n);
+        if (u_landscapeDetail.y>.5) {
+            vec3 cover=filteredMeadow(meadowCover(p.xz),-dFdx(ray.xz),-dFdy(ray.xz));
+            float region=meadowField(mat2(13.,-16.,16.,13.)*p.xz/4096.);
+            float green=smoothstep(.004,.042,diffuse.g-diffuse.r)*smoothstep(.04,.12,diffuse.g-diffuse.b);
+            vec3 pigment=meadowColor(diffuse,smoothstep(.12,.31,diffuse.g),cover.z);
+            diffuse=mix(diffuse,pigment,green);
+            diffuse*=1.+.42*(region-.5)+.34*(cover.x-.5)+.15*(cover.y-.5);
+            diffuse*=1.-u_weather.w*(.25-.078*green)*(1.-.31*cover.z)*(.72+.28*cover.x);
+            diffuse*=mix(stone,vec3(1.),.18+.70*green);
+        } else diffuse*=stone;
         vec3 light=outdoorLight(n,dot(n,u_sunDirection),false,1.);
         light=light*mix(vec3(1.),vec3(.19,.25,.39),u_night)+ridgeLight(n,p.y);
         vec3 lit=filmRGB(diffuse*light);
@@ -1071,11 +1266,12 @@ void main() {
     bool ground = (u_mode & 32)!=0;
     bool pavement = (u_mode & 2048)!=0;
     bool asphalt = pavement && u_asphalt.x>.5 && u_roadProfile.w>=0.;
+    vec2 groundState=vec2(1.,0.);
     vec4 sampleColor, detail;
     float sand=0., bands=0.;
     vec3 n=normalize(normal);
     if (pavement) n=roadSurface(n,asphalt,detail,sampleColor,bands);
-    else if (ground) sampleColor=vec4(terrain((u_eye.xz-u_origin)-ray.xz,sand,n),1.);
+    else if (ground) sampleColor=vec4(terrain((u_eye.xz-u_origin)-ray.xz,sand,n,groundState),1.);
     else sampleColor=texture(u_tex,tex);
     vec4 albedo = ground ? sampleColor : sampleColor * tint;
     if ((u_mode & 1) != 0 && albedo.a < 0.45) discard;
@@ -1102,6 +1298,29 @@ void main() {
     }
     vec3 v = normalize(ray);
     vec3 diffuse = ground ? albedo.rgb : linearRGB(albedo.rgb);
+    int species=(u_mode>>21)&7;
+    bool blade=u_landscapeDetail.x>.5 && species==6;
+    bool bark=u_landscapeDetail.z>.5 && level==1 && species==0 && (u_mode&1)==0;
+    bool leaf=blade || (u_landscapeDetail.z>.5 && species>=1 && species<=5);
+    float damp=0.;
+    if (leaf || bark) {
+        damp=u_weather.w*(.33+.67*indirectLight.a);
+        diffuse*=1.-(bark ? .27 : blade ? .13 : .16)*damp;
+        if (leaf) {
+            // Back faces retain skylight. A tuft's individual blades share
+            // an upward component so a crossed card never turns black.
+            if (dot(n,v)<0.) n=-n;
+            if (blade) {
+                float distant=smoothstep(121.,900.,dot(ray,ray));
+                float curl=dot(normalize(normal).xz,vec2(.68,.73));
+                n=normalize(vec3(n.x,.65*abs(n.y)+1.19+2.7*distant,n.z));
+                float root=smoothstep(.04,1.,tex.y);
+                vec3 nearTint=mix(vec3(1.43,1.27,1.03),vec3(.64,.70,.67),root);
+                nearTint*=1.+vec3(.24,.15,.084)*curl;
+                diffuse*=mix(nearTint,vec3(1.09-.12*root),distant);
+            } else n=normalize(vec3(n.x,.65*abs(n.y)+.36,n.z));
+        }
+    }
     vec3 pavementState=vec3(0.);
     if (asphalt) pavementState=asphaltMaterial(diffuse,n,detail,bands);
     if ((u_mode & 262144)!=0 && u_trail.w>.5) {
@@ -1151,7 +1370,7 @@ void main() {
             light += vec3(.31,.194,.104)*max(0.,dot(n,vec3(.46,.33,.823)));
         } else {
             visibility=daylight();
-            light = outdoorLight(n,dot(n,u_sunDirection),(u_mode & 1)!=0,visibility);
+            light = outdoorLight(n,dot(n,u_sunDirection),(u_mode & 1)!=0 && !leaf,visibility);
         }
         vec3 color = light*diffuse;
         vec2 water=vec2(0.);
@@ -1235,6 +1454,14 @@ void main() {
             }
             color+=sunlightColor()*(.024+.012*detail.a)
                 *visibility*ndl*highlight(n,v,u_sunDirection,rough);
+        } else if (ground && u_landscapeDetail.y>.5) {
+            float nl=max(0.,dot(n,u_sunDirection));
+            float sheen=highlight(n,v,u_sunDirection,groundState.x);
+            color+=sunlightColor()*visibility*nl*min(.091,.024*sheen);
+            float edge=1.-max(0.,dot(n,v));
+            color+=u_haze*u_haze*(.031*groundState.y*edge*edge*indirectLight.a);
+        } else if (leaf || bark) {
+            color+=plantLight(n,v,diffuse,visibility,blade,bark,damp);
         } else if (!u_garage && (u_mode & 17)==16 && !ground && n.y>.72) {
             // Broad, weak grazing reflection on solid pavement.
             float facing = max(0.,dot(reflect(-v,n),u_sunDirection));
@@ -1251,12 +1478,19 @@ void main() {
                 // from the driver. Keep the retroreflective stripes legible.
                 vec3 lampColor=diffuse;
                 if (asphalt) lampColor*=1.-(1.-detail.a)*(.17*pavementState.y+.54*pavementState.z);
+                if (ground && u_landscapeDetail.y>.5) {
+                    receiver=mix(normal,n,.46);
+                    lampColor*=.75;
+                }
+                if (blade) lampColor*=.64;
                 color+=headlamps(receiver,lampColor,v);
             }
             if (u_night>0.) color+=vec3(3.5,1.76,.65)*streetEmission()*u_night;
             if ((u_poolCount+u_trafficCount)>0 && dot(ray,ray)<16900.) {
                 float highlightStrength=pavement ? .06+.5*u_weather.w*u_asphalt.z : painted ? gloss : water.x;
                 if (asphalt) highlightStrength=.04+.39*pavementState.y+.30*pavementState.z;
+                if (ground && u_landscapeDetail.y>.5) highlightStrength=.014+.10*groundState.y;
+                if (leaf || bark) highlightStrength=.016+.058*damp;
                 color+=roadLights(receiver,diffuse,v,highlightStrength);
             }
         }

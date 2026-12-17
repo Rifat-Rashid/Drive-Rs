@@ -8,6 +8,8 @@ final class FoliageWind {
     // outdoor vertex shaders use the same classification and world-space waves.
     static final int LEAVES=1<<21, CYPRESS=2<<21, CARD=3<<21, BIRCH=4<<21, OAK=5<<21;
     static final int GRASS=6<<21, NEAR=1<<24, FAR=1<<25;
+    // Type 6 carries instanced roots. Type 3 carries a compact pair of tree views.
+    static final int DETAIL=1<<27;
 
     private FoliageWind() {}
 
@@ -46,6 +48,11 @@ final class FoliageWind {
     }
 
     static void bind(ShaderProgram shader,WeatherCycle weather) {
-        shader.setUniformf("u_wind",weather.phase*6.2831853f,strength(weather.storm,weather.rain));
+        LandscapeSettings options=weather.landscape;
+        float wind=options.enabled && !options.wind?0:strength(weather.storm,weather.rain);
+        shader.setUniformf("u_wind",weather.phase*6.2831853f,wind);
+        shader.setUniformf("u_grove",options.enabled?1f:0f,
+                options.enabled && options.grass==LandscapeSettings.HIGH?1f:0f,
+                options.enabled && options.trees?1f:0f);
     }
 }

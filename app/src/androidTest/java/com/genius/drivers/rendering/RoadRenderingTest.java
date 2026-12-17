@@ -127,14 +127,23 @@ public final class RoadRenderingTest {
         // Reflection lets the identical test APK measure a build before these controls existed.
         void select(String mode) throws Exception {
             renderer.enhanced=!mode.equals("legacy");
-            if (mode.equals("default") || !renderer.enhanced) return;
+            if (!renderer.enhanced) return;
+            LandscapeSettings scenery=renderer.landscape;
+            scenery.enabled=!mode.equals("previousLandscape");
+            scenery.terrain=!mode.equals("bare");
+            scenery.trees=!mode.equals("bare");
+            scenery.wind=!mode.equals("still");
+            scenery.interaction=!mode.equals("still");
+            scenery.grass=mode.equals("low") ? LandscapeSettings.LOW :
+                    mode.equals("medium") ? LandscapeSettings.MEDIUM : LandscapeSettings.HIGH;
             Object roads=field(renderer,"roads");
             for (String key:new String[]{"enabled","detail","wear","visibleWetness","wetGrip"})
                 roads.getClass().getField(key).setBoolean(roads,!mode.equals(key));
             roads.getClass().getField("reflections").setInt(roads,mode.equals("sky")?0:mode.equals("local")?1:2);
         }
 
-        void settle(float x,float y,float z,float yaw) throws Exception {
+        long settle(float x,float y,float z,float yaw) throws Exception {
+            long start=System.nanoTime();
             long until=System.nanoTime()+15_000_000_000L;
             while (true) {
                 assertTrue(renderer.stream(x,z));
@@ -143,9 +152,21 @@ public final class RoadRenderingTest {
                 Thread.sleep(1);
             }
             assertTrue(world.loaded(x,z));
+            long nanos=System.nanoTime()-start;
             scene.reset(x,y+clearance,z,yaw);
             // Use real suspension hits so the renderer can fit its local wet reflection plane.
             for (int step=0;step<150;step++) scene.step(controls);
+            return nanos;
+        }
+
+        JSONObject foliage() throws Exception {
+            CloseFoliage f=(CloseFoliage)field(renderer,"foliage");
+            if (f==null) return null;
+            return new JSONObject().put("trees",f.treeInstances).put("treeDraws",f.treeDraws)
+                    .put("treeTriangles",f.treeTriangles).put("patches",f.grassPatches)
+                    .put("roots",f.grassRoots).put("grassDraws",f.grassDraws)
+                    .put("grassTriangles",f.grassTriangles).put("pending",f.grassPending)
+                    .put("quality",renderer.landscape.grass).put("enabled",renderer.landscape.enabled);
         }
 
         void draw() { renderer.draw(scene.state(),controls,0,false); }
@@ -197,7 +218,7 @@ public final class RoadRenderingTest {
             float clock=Float.parseFloat(row[7]);
             select(row[8]);
             renderer.setWeatherTime(clock);
-            settle(x,y,z,yaw);
+            long streamNanos=settle(x,y,z,yaw);
             double heading=Math.toRadians(yaw);
             camera.position.set(x+3.4f*(float)Math.sin(heading),y+lift,-z-3.4f*(float)Math.cos(heading));
             camera.direction.set(0,0,-1);
@@ -207,6 +228,12 @@ public final class RoadRenderingTest {
             camera.fieldOfView=58;
             camera.update();
             for (int i=0;i<12;i++) draw();
+            CloseFoliage foliage=(CloseFoliage)field(renderer,"foliage");
+            int extra=0;
+            while (foliage!=null && foliage.grassPending>0 && extra<80) {
+                draw();
+                extra++;
+            }
             GL20 gl=Gdx.gl;
             gl.glFinish();
             JSONArray completed=new JSONArray(),submitted=new JSONArray();
@@ -271,7 +298,8 @@ public final class RoadRenderingTest {
                     .put("cells",active.size()).put("draws",profiler.getDrawCalls()).put("calls",profiler.getCalls())
                     .put("bindings",profiler.getTextureBindings()).put("indices",profiler.getVertexCount().total)
                     .put("roadBatches",batches).put("roadTextures",details).put("pssKiB",Debug.getPss())
-                    .put("finish",settings)
+                    .put("finish",settings).put("foliage",foliage())
+                    .put("streamNanos",streamNanos).put("extraWarmup",extra)
                     .put("submitNs",submitted).put("finishNs",completed).put("mode",row[8]);
         }
     }

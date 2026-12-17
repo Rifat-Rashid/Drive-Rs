@@ -16,7 +16,7 @@ import java.nio.ByteOrder;
 final class TerrainDetail implements Disposable {
     private TerrainTrails trails;
     private Pixmap grain,history;
-    private Texture scatter,tracks,roads;
+    private Texture scatter,tracks,roads,soil;
 
     static boolean cliff(String name) { return "fc6a6ac7a7583fdc400c.png".equals(name); }
 
@@ -41,7 +41,7 @@ final class TerrainDetail implements Disposable {
         return t;
     }
 
-    void bind(ShaderProgram shader,int pass) {
+    void bind(ShaderProgram shader,int pass,LandscapeSettings landscape) {
         // Each material borrows the channels that the other does not use.
         // The renderer restores the road inputs before drawing cutout decals.
         if (scatter==null) {
@@ -62,13 +62,36 @@ final class TerrainDetail implements Disposable {
         if (pass==1) {
             shader.setUniformi("u_probe",9);
             roads.bind(9);
-            scatter.bind(13);
+            // Original scatter still serves both road passes. Only the
+            // enhanced terrain borrows unit 13 for its packed ground field.
+            if (landscape.enabled && landscape.terrain) {
+                if (soil==null) {
+                    soil=PackTexture.open("terrain/soil.webp");
+                    soil.setWrap(Texture.TextureWrap.Repeat,Texture.TextureWrap.Repeat);
+                    soil.setFilter(Texture.TextureFilter.MipMapLinearLinear,Texture.TextureFilter.Linear);
+                    soil.setAnisotropicFilter(2);
+                }
+                soil.bind(13);
+            } else {
+                if (soil!=null) {
+                    soil.dispose();
+                    soil=null;
+                }
+                scatter.bind(13);
+            }
             if (live) tracks.bind(14);
         } else {
             scatter.bind(1);
             roads.bind(2);
             if (pass==2 && live) tracks.bind(3);
         }
+        Gdx.gl.glActiveTexture(GL30.GL_TEXTURE0);
+    }
+
+    // The horizon grid follows the completed world passes. It has its own
+    // diffuse, cliff and height maps, and no more pavement draws in this view.
+    void highlands() {
+        soil.bind(13);
         Gdx.gl.glActiveTexture(GL30.GL_TEXTURE0);
     }
 
@@ -95,11 +118,12 @@ final class TerrainDetail implements Disposable {
 
     @Override public void dispose() {
         if (scatter!=null) scatter.dispose();
+        if (soil!=null) soil.dispose();
         if (roads!=null) RoadDistance.release(roads);
         if (tracks!=null) tracks.dispose();
         if (grain!=null) grain.dispose();
         if (history!=null) history.dispose();
-        scatter=roads=tracks=null;
+        scatter=roads=tracks=soil=null;
         grain=history=null;
         trails=null;
     }

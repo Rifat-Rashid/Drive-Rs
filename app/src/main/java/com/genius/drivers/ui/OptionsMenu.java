@@ -4,6 +4,7 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Preferences;
 import com.badlogic.gdx.utils.Disposable;
 import com.genius.drivers.FrameRate;
+import com.genius.drivers.rendering.LandscapeSettings;
 import com.genius.drivers.rendering.RoadSettings;
 import com.genius.drivers.world.DriveView;
 
@@ -23,6 +24,8 @@ public final class OptionsMenu implements Disposable {
     private final DriveHud hud;
     private final Preferences save;
     private final RoadOptions roadPage;
+    private final LandscapeOptions landscapePage;
+    private SettingsPanel page;
 
     public OptionsMenu(FrameRate rate,DriveView view,DriveHud hud,Preferences save) {
         this(rate,view,hud,save,false);
@@ -35,11 +38,17 @@ public final class OptionsMenu implements Disposable {
 
     public OptionsMenu(FrameRate rate,DriveView view,DriveHud hud,Preferences save,boolean previewWeather,
                        RoadSettings roads) {
+        this(rate,view,hud,save,previewWeather,roads,new LandscapeSettings());
+    }
+
+    public OptionsMenu(FrameRate rate,DriveView view,DriveHud hud,Preferences save,boolean previewWeather,
+                       RoadSettings roads,LandscapeSettings landscape) {
         this.rate=rate;
         this.view=view;
         this.hud=hud;
         this.save=save;
         roadPage=new RoadOptions(roads,save);
+        landscapePage=new LandscapeOptions(landscape,save);
         minimap=save==null || save.getBoolean("minimap",true);
         enhanced=save==null ? previewWeather : save.getBoolean("enhanced",false);
         mirror=save==null || save.getBoolean("mirror",true);
@@ -72,24 +81,26 @@ public final class OptionsMenu implements Disposable {
     }
 
     public boolean backToOptions() {
-        if (!roadPage.open) return false;
-        roadPage.open=false;
+        if (page==null) return false;
+        page=null;
         return true;
     }
 
     boolean touch(float px,float py,float w,float h) {
         float s=scale(w,h), x=(px-w/2)/s, y=(py-h/2)/s;
         int cell=hit(px,py,w,h);
-        if (roadPage.open) {
+        if (page!=null) {
             if (cell==CLOSE) {
-                roadPage.open=false;
+                page=null;
                 return y<0; // The cross closes all settings, Back returns to the first page.
             }
-            roadPage.touch(x,y);
+            page.touch(x,y);
             return false;
         }
-        if (enhanced && x>=-300 && x< -150 && Math.abs(y-CROSS)<34) {
-            roadPage.open=true;
+        if (enhanced && Math.abs(y-CROSS)<34) {
+            if (x>=-300 && x< -150) page=roadPage;
+            else if (x>=90 && x<240) page=landscapePage;
+            else return select(cell);
             return false;
         }
         return select(cell);
@@ -159,16 +170,15 @@ public final class OptionsMenu implements Disposable {
         float x=w/(2*s),y=h/(2*s);
         ui.begin(2*x,2*y);
         ui.shade(0,0,2*x,2*y,.54f);
-        boolean roads=roadPage.open;
-        int half=roads?358:334;
+        int half=page!=null?358:334;
         ui.panel(x-half,y-HALF_PANEL,2*half,2*HALF_PANEL,.93f);
-        ui.text("heading",roads?"ROAD SETTINGS":"OPTIONS",x,y+CROSS+4,38,true,1);
+        ui.text("heading",page!=null?page.title:"OPTIONS",x,y+CROSS+4,38,true,1);
         ui.image("close",x+263,y+CROSS-21,42,42,1,.85f);
         ui.strip(x-half+35,y+TOP-19,2*half-70,2,.14f,.82f,1,.95f,true);
-        if (roads) roadPage.draw(ui,x,y);
+        if (page!=null) page.draw(ui,x,y);
         else drawGeneral(x,y);
         ui.panel(x-142,y+DONE,284,76,.88f,.25f,.51f,1);
-        ui.text("heading",roads?"BACK":inDrive?"RESUME":"DONE",x,y+DONE+38,29,true,1);
+        ui.text("heading",page!=null?"BACK":inDrive?"RESUME":"DONE",x,y+DONE+38,29,true,1);
         ui.end();
     }
 
@@ -176,6 +186,8 @@ public final class OptionsMenu implements Disposable {
         if (enhanced) {
             ui.fill(x-296,y+CROSS-23,140,48,.04f,.34f,.45f,.95f);
             ui.text("title","ROADS",x-226,y+CROSS+1,22,true,1);
+            ui.fill(x+95,y+CROSS-23,140,48,.04f,.34f,.45f,.95f);
+            ui.text("title","SCENERY",x+165,y+CROSS+1,21,true,1);
         }
         for(int i=0;i<NAMES.length;i++) {
             float top=y+TOP+i*STEP;

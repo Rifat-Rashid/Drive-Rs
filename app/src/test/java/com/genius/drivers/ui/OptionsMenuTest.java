@@ -2,6 +2,7 @@ package com.genius.drivers.ui;
 
 import com.badlogic.gdx.Preferences;
 import com.genius.drivers.rendering.RoadSettings;
+import com.genius.drivers.rendering.LandscapeSettings;
 import org.junit.Test;
 
 import java.lang.reflect.Proxy;
@@ -137,6 +138,39 @@ public final class OptionsMenuTest {
             assertFalse(menu.backToOptions());
             menu.touch(w/2-226*s,h/2-296*s,w,h);
             assertTrue(menu.backToOptions());
+        }
+    }
+
+    @Test public void enhancedStartsWithSceneryAndKeepsAsphaltIndependent() {
+        for (int[] viewport:new int[][]{{1280,720},{2560,1440},{2424,1080},{1024,768}}) {
+            float w=viewport[0],h=viewport[1],s=Math.min(w/1280,h/720);
+            RoadSettings roads=new RoadSettings();
+            LandscapeSettings landscape=new LandscapeSettings();
+            OptionsMenu menu=new OptionsMenu(null,null,null,null,false,roads,landscape);
+            assertFalse(menu.touch(w/2+165*s,h/2-296*s,w,h));
+            assertFalse(menu.backToOptions());
+            menu.select(9);
+            assertTrue(landscape.enabled && landscape.terrain && landscape.trees
+                    && landscape.wind && landscape.interaction);
+            assertEquals(LandscapeSettings.HIGH,landscape.grass);
+            assertFalse(menu.touch(w/2+165*s,h/2-296*s,w,h));
+            menu.touch(w/2+50*s,h/2-208*s,w,h);
+            assertFalse(landscape.enabled);
+            menu.touch(w/2+50*s,h/2-72*s,w,h);
+            assertEquals(LandscapeSettings.HIGH,landscape.grass);
+            assertTrue(roads.enabled);
+            menu.touch(w/2+230*s,h/2-208*s,w,h);
+            menu.touch(w/2+142*s,h/2-72*s,w,h);
+            assertEquals(LandscapeSettings.MEDIUM,landscape.grass);
+            for(int row=1;row<6;row++) menu.touch(w/2+40*s,h/2+(-208+row*68)*s,w,h);
+            assertEquals(LandscapeSettings.LOW,landscape.grass);
+            assertFalse(landscape.terrain || landscape.trees || landscape.wind || landscape.interaction);
+            assertTrue(roads.enabled && roads.wear && roads.visibleWetness && roads.wetGrip && roads.detail);
+            assertTrue(menu.backToOptions());
+            menu.touch(w/2-226*s,h/2-296*s,w,h);
+            menu.touch(w/2+40*s,h/2-208*s,w,h);
+            assertFalse(roads.enabled);
+            assertTrue(landscape.enabled);
         }
     }
 

@@ -114,6 +114,7 @@ final class VergeGrass implements Disposable {
     private final float[] vertices=new float[MAX_VERTICES*STRIDE];
     private final short[] indices=triangles();
     private final Patch[] cache=new Patch[SPAN*SPAN];
+    int draws,triangles;
 
     VergeGrass() {
         field=new Field(Geometry.read(PATH,0x31475256));
@@ -258,6 +259,7 @@ final class VergeGrass implements Disposable {
     }
 
     void draw(Camera camera,ShaderProgram shader,WorldStream world) {
+        draws=triangles=0;
         float px=camera.position.x,pz=-camera.position.z;
         int cx=(int)Math.floor(px/SIDE), cz=(int)Math.floor(pz/SIDE);
         boolean bound=false;
@@ -281,6 +283,8 @@ final class VergeGrass implements Disposable {
             p.mesh.bind(shader);
             Gdx.gl30.glDrawElementsInstanced(GL20.GL_TRIANGLES,p.count,
                     GL20.GL_UNSIGNED_SHORT,p.first*Short.BYTES,CLUMPS_PER_ROOT);
+            draws++;
+            triangles+=p.count/3*CLUMPS_PER_ROOT;
             p.mesh.unbind(shader);
         }
     }

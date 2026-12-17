@@ -97,7 +97,7 @@ public final class WorldDriveAuditTest {
             this.app=app;
             this.plan=plan;
             this.trace=trace;
-            trace.println("id,step,ns,x,y,z,vx,vy,vz,grounded,paved,loaded,throttle,orbit,cockpit,mirror,rain,wet,night,gl,width,height");
+            trace.println("id,step,ns,x,y,z,vx,vy,vz,grounded,paved,loaded,throttle,orbit,cockpit,mirror,rain,wet,night,gl,width,height,roots,patches,pending,trees,foliageTriangles,grassBuildNs,grassUploadNs");
         }
 
         // Exercise the level-one city course with its ordinary requirements,
@@ -126,6 +126,12 @@ public final class WorldDriveAuditTest {
             target=Float.parseFloat(row[6]);
             renderer.holdWeather=true;
             renderer.setWeatherTime(Float.parseFloat(row[5]));
+            if (row.length>7) {
+                int preset=Integer.parseInt(row[7]);
+                assertTrue(preset>=-1 && preset<=LandscapeSettings.HIGH);
+                renderer.landscape.enabled=preset>=0;
+                renderer.landscape.grass=preset<0?LandscapeSettings.HIGH:preset;
+            }
             Object options=get(game,"options");
             field(options,"cockpit").setBoolean(options,false);
             if (city) {
@@ -200,10 +206,15 @@ public final class WorldDriveAuditTest {
             RearView mirror=(RearView)get(renderer,"mirror");
             boolean rear=mirror!=null && mirror.camera.position.dst2(car.x,car.y,-car.z)<64;
             float yaw=(float)get(orbit,"yaw");
+            CloseFoliage f=(CloseFoliage)get(renderer,"foliage");
+            if (f!=null) f.grassProfile=plan.get(index).length>7;
             trace.println(id+","+ticks+","+(now-last)+","+car.x+","+car.y+","+car.z+","+car.vx+","+car.vy+","+car.vz
                     +","+grounded+","+paved+","+(city || world.loaded(car.x,car.z)?1:0)+","+keys.throttle+","+yaw
                     +","+(renderer.cockpit.active?1:0)+","+(rear?1:0)+","+weather.rain+","+weather.wet+","+weather.night
-                    +","+Gdx.gl.glGetError()+","+Gdx.graphics.getWidth()+","+Gdx.graphics.getHeight());
+                    +","+Gdx.gl.glGetError()+","+Gdx.graphics.getWidth()+","+Gdx.graphics.getHeight()
+                    +(f==null?",0,0,0,0,0,0,0":","+f.grassRoots+","+f.grassPatches+","+f.grassPending
+                            +","+f.treeInstances+","+(f.treeTriangles+f.grassTriangles)
+                            +","+f.grassBuildNs+","+f.grassUploadNs));
             last=now;
             if (!orbiting && ticks>=100) {
                 capture(id+"_chase");

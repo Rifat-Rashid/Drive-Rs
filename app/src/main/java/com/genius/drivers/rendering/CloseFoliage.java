@@ -3,6 +3,7 @@ package com.genius.drivers.rendering;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Camera;
 import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.graphics.PerspectiveCamera;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.math.Matrix4;
@@ -25,8 +26,24 @@ final class CloseFoliage implements Disposable {
     private final Grove grove;
     private final Geometry[] trees;
     private final Batch[] batches;
-    private final VergeGrass grass;
-    private float reach;
+    private final boolean hasMeadow=MeadowField.available();
+    private final boolean hasVerges=Gdx.files.internal(VergeGrass.PATH).exists();
+    private static final String FIR="c5764a2d8420d1e1f57c.png";
+    private static final String FIR_DETAIL=BASE+"fir-detail.png";
+    private static final String PINE="510d4709b1165ba67eca.png";
+    private static final String PINE_DETAIL=BASE+"pine-detail.png";
+    private final boolean hasFir=Gdx.files.internal(FIR_DETAIL).exists();
+    private final boolean hasPine=Gdx.files.internal(PINE_DETAIL).exists();
+    private Texture fir,pine;
+    private VergeGrass grass;
+    private MeadowGrass meadow;
+    private float reach,fadeStart=FADE_START,fadeEnd=FADE_END,focal;
+    private boolean improved,coverage,warmed;
+    private int quality;
+    // Per main camera, with indices multiplied by actual instance counts.
+    int treeInstances,treeDraws,treeTriangles,grassPatches,grassRoots,grassDraws,grassTriangles,grassPending;
+    boolean grassProfile;
+    long grassBuildNs,grassUploadNs;
 
     static final class Tree {
         final int species;
@@ -100,32 +117,27 @@ final class CloseFoliage implements Disposable {
     static final class Batch {
         static final int INSTANCED=1<<30;
         final float[] transforms=new float[16*ConeBatch.CAPACITY];
-        int count;
+        int count, triangles;
+        Texture leaves;
 
         boolean append(Tree tree,Matrix4 model) {
             System.arraycopy(tree.transform(model).val,0,transforms,16*count++,16);
             return count==ConeBatch.CAPACITY;
         }
 
-        void flush(Geometry tree,ShaderProgram shader,boolean shadow) {
+        void flush(Geometry tree,ShaderProgram shader,boolean shadow,boolean coverage) {
             if (count==0) return;
-            if (!shadow) shader.setUniformMatrix4fv("u_cones[0]",transforms,0,16*count);
+            shader.setUniformMatrix4fv("u_cones[0]",transforms,0,16*count);
             for (int j=0;j<tree.parts.size();j++) {
                 Geometry.Part p=tree.parts.get(j);
                 int mode=16|p.flags|FoliageWind.NEAR|FoliageWind.mode(p.name);
-                shader.setUniformi("u_mode",shadow ? mode : mode|INSTANCED);
+                shader.setUniformi("u_mode",mode|INSTANCED);
                 if (shadow) shader.setUniformi("u_cutout",p.flags&1);
-                if (!shadow || (p.flags&1)!=0) p.texture.bind(0);
+                if ((p.flags&1)!=0 && coverage) leaves.bind(0);
+                else if (!shadow || (p.flags&1)!=0) p.texture.bind(0);
                 p.mesh.bind(shader);
                 int indices=p.mesh.getNumIndices();
-                if (shadow) {
-                    // sun.vert has a single model uniform. Keep the part bound
-                    // across all placements without changing its wind transform.
-                    for (int i=0;i<count;i++) {
-                        shader.setUniformMatrix4fv("u_model",transforms,16*i,16);
-                        Gdx.gl.glDrawElements(GL20.GL_TRIANGLES,indices,GL20.GL_UNSIGNED_SHORT,0);
-                    }
-                } else Gdx.gl30.glDrawElementsInstanced(GL20.GL_TRIANGLES,indices,
+                Gdx.gl30.glDrawElementsInstanced(GL20.GL_TRIANGLES,indices,
                         GL20.GL_UNSIGNED_SHORT,0,count);
                 p.mesh.unbind(shader);
             }
@@ -142,19 +154,93 @@ final class CloseFoliage implements Disposable {
             batches[i]=new Batch();
             ByteBuffer data=Geometry.read(BASE+grove.files[i],0x31535244);
             trees[i]=new Geometry(BASE,Geometry.prepare(BASE,data,null),textures);
+            for (Geometry.Part p:trees[i].parts) batches[i].triangles+=p.mesh.getNumIndices()/3;
         }
         if (grove!=null) for (Tree t:grove.entries) {
             t.bounds(trees[t.species]);
-            reach=Math.max(reach,FADE_END+t.radius);
+            reach=Math.max(reach,t.radius);
         }
-        grass=Gdx.files.internal(VergeGrass.PATH).exists() ? new VergeGrass() : null;
     }
 
     boolean hasTrees() { return grove!=null; }
 
+    int cardMode(String name) {
+        return coverage && (hasFir && FIR.equals(name) || hasPine && PINE.equals(name))
+                ? FoliageWind.DETAIL : 0;
+    }
+
+    Texture card(String name,Texture original) {
+        if (cardMode(name)==0) return original;
+        return FIR.equals(name)?fir:pine;
+    }
+
+    // Create managed texture chains before any shadow material can be bound.
+    // The first sighting of a new species must not stall a moving camera.
+    private void warmup() {
+        Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
+        for (int i=0;i<trees.length;i++) {
+            // Each supplied prototype has one distinct cutout material.
+            for (Geometry.Part part:trees[i].parts) if ((part.flags&1)!=0) {
+                batches[i].leaves=LeafMips.open(BASE+part.name);
+                break;
+            }
+        }
+        if (hasFir) fir=LeafMips.open(FIR_DETAIL);
+        if (hasPine) pine=LeafMips.open(PINE_DETAIL);
+        warmed=true;
+    }
+
+    static float projected(float viewportHeight,float verticalFov) {
+        return (float)(.5*Math.min(1080,viewportHeight)/Math.tan(Math.toRadians(verticalFov*.5)));
+    }
+
+    void configure(LandscapeSettings settings,PerspectiveCamera camera) {
+        improved=settings.enabled && hasMeadow;
+        coverage=settings.enabled && settings.trees;
+        if (coverage && !warmed && grove!=null) warmup();
+        if (improved && meadow==null) {
+            Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
+            meadow=new MeadowGrass();
+        }
+        quality=settings.grass;
+        focal=projected(camera.viewportHeight,camera.fieldOfView);
+        // Both halves of the existing complementary handoff share the same
+        // radius. Limit the overlap to projected 8 m crowns spanning 90–111
+        // pixels at 1080p to keep dissimilar mesh and card silhouettes solid.
+        fadeStart=coverage?Math.max(FADE_START,Math.min(76,focal*8/111)):FADE_START;
+        fadeEnd=coverage?Math.max(FADE_END,Math.min(94,focal*8/90)):FADE_END;
+    }
+
+    void bindRanges(ShaderProgram shader) {
+        shader.setUniformf("u_foliageRange",VergeGrass.FADE_START,VergeGrass.FADE_END,fadeStart,fadeEnd);
+    }
+
     void draw(Camera camera,ShaderProgram shader,WorldStream world) {
+        treeInstances=treeDraws=treeTriangles=0;
+        grassPatches=grassRoots=grassDraws=grassTriangles=grassPending=0;
+        grassBuildNs=grassUploadNs=0;
         if (grove!=null) drawTrees(camera,shader,camera.position,false);
-        if (grass!=null) grass.draw(camera,shader,world);
+        if (improved) {
+            long start=grassProfile?System.nanoTime():0;
+            meadow.collect(camera,world,quality,focal);
+            long upload=grassProfile?System.nanoTime():0;
+            meadow.draw(shader);
+            if (grassProfile) {
+                grassBuildNs=upload-start;
+                grassUploadNs=System.nanoTime()-upload;
+            }
+            grassPatches=meadow.visible;
+            grassRoots=meadow.roots();
+            grassDraws=meadow.draws();
+            grassTriangles=meadow.triangles();
+            grassPending=meadow.pending;
+        } else if (hasVerges) {
+            if (grass==null) grass=new VergeGrass();
+            grass.draw(camera,shader,world);
+            grassPatches=grassDraws=grass.draws;
+            grassTriangles=grass.triangles;
+            grassRoots=grassTriangles/(VergeGrass.PLANES*2*VergeGrass.CLUMPS_PER_ROOT);
+        }
     }
 
     void castTrees(Camera light,ShaderProgram shader,Vector3 anchor) {
@@ -164,22 +250,32 @@ final class CloseFoliage implements Disposable {
     }
 
     private void drawTrees(Camera camera,ShaderProgram shader,Vector3 eye,boolean shadow) {
-        for (int i=grove.start(eye.x-reach);i<grove.entries.length;i++) {
+        float distance=shadow?FADE_START:fadeEnd;
+        for (int i=grove.start(eye.x-reach-distance);i<grove.entries.length;i++) {
             Tree t=grove.entries[i];
-            if (t.x>eye.x+reach) break;
+            if (t.x>eye.x+reach+distance) break;
             // Transition is per fragment. Include crowns reaching inside the fade radius.
-            float dx=t.x-eye.x, dz=t.z-eye.z, limit=(shadow?FADE_START:FADE_END)+t.radius;
+            float dx=t.x-eye.x, dz=t.z-eye.z, limit=distance+t.radius;
             if (dx*dx+dz*dz>limit*limit || !camera.frustum.boundsInFrustum(
                     t.x,t.y+(t.high+t.low)*.5f,t.z,t.radius,(t.high-t.low)*.5f,t.radius)) continue;
             Batch batch=batches[t.species];
-            if (batch.append(t,model)) batch.flush(trees[t.species],shader,shadow);
+            if (!shadow) {
+                treeInstances++;
+                treeTriangles+=batch.triangles;
+                if (batch.count==0) treeDraws+=trees[t.species].parts.size();
+            }
+            if (batch.append(t,model)) batch.flush(trees[t.species],shader,shadow,coverage);
         }
-        for (int i=0;i<batches.length;i++) batches[i].flush(trees[i],shader,shadow);
+        for (int i=0;i<batches.length;i++) batches[i].flush(trees[i],shader,shadow,coverage);
         shader.setUniformMatrix("u_model",model.idt());
     }
 
     @Override public void dispose() {
+        if (fir!=null) fir.dispose();
+        if (pine!=null) pine.dispose();
         if (grass!=null) grass.dispose();
+        if (meadow!=null) meadow.dispose();
+        for (Batch b:batches) if (b.leaves!=null) b.leaves.dispose();
         for (Geometry tree:trees) tree.dispose();
         Geometry.releaseTextures(textures);
     }

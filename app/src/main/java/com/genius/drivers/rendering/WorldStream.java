@@ -157,6 +157,7 @@ final class WorldStream implements Disposable {
         VehiclePhysics.Road road, terrain, solids;
         Geometry.Upload render, props;
         BeachMask sand;
+        MeadowField meadow;
         final float lowest;
 
         // Only immutable asset metadata and the submitted mask choice cross
@@ -180,7 +181,19 @@ final class WorldStream implements Disposable {
             this(tile,racing);
             try {
                 render=Geometry.prepare(BASE, Geometry.read(tile.stem+".drs.drz",0x31535244),cached,tile.material,tile.hidden(racing));
-                if (tile.material!=null) sand=tile.material.prepare(render,cached,enhanced);
+                if (tile.material!=null) {
+                    sand=tile.material.prepare(render,cached,enhanced);
+                    // Mode changes can reuse an uploaded tile. Capture drawing
+                    // triangles here, before the upload releases its vertex data.
+                    for (Geometry.Part part:render.parts) if (part.terrain==tile.material) {
+                        String file=MeadowField.BASE+tile.x+"_"+tile.z+".drz";
+                        if (MeadowField.available() && Gdx.files.internal(file).exists())
+                            meadow=new MeadowField(tile.x,tile.z,part.vertices,part.indices,
+                                    Gdx.files.internal(file).readBytes());
+                        else for (int i=0;i<part.vertices.length;i+=9)
+                            GroundCover.verge(part.vertices,i,true);
+                    }
+                }
                 if (tile.structures) {
                     String path=STRUCTURES+tile.x+"_"+tile.z;
                     props=Geometry.prepare(STRUCTURES, Geometry.read(path+".drs.drz",0x31535244),cached);
@@ -265,6 +278,15 @@ final class WorldStream implements Disposable {
             if (tile.x==cx && tile.z==cz) return true;
         }
         return false;
+    }
+
+    MeadowField meadow(float x,float z) {
+        int cx=cell(x), cz=cell(z);
+        for (int i=0;i<active.size();i++) {
+            Tile tile=active.get(i);
+            if (tile.x==cx && tile.z==cz) return tile.data.meadow;
+        }
+        return null;
     }
 
     // Only solid architecture, terrain and roads block precipitation.

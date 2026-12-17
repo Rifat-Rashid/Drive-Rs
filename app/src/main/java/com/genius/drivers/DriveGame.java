@@ -148,7 +148,8 @@ final class DriveGame extends ApplicationAdapter {
         hud.setProgress(progress);
         view.tilt=view.hasTilt() && run==null && save.getBoolean("tilt",false);
         hud.metric=run==null && save.getBoolean("metric",false);
-        options=new OptionsMenu(refresh,view,hud,run==null?save:null,Float.isFinite(weatherStart),renderer.roads);
+        options=new OptionsMenu(refresh,view,hud,run==null?save:null,Float.isFinite(weatherStart),
+                renderer.roads,renderer.landscape);
         paint = new PaintShop(save,progress);
         if (run==null) {
             music=new MenuMusic(save);

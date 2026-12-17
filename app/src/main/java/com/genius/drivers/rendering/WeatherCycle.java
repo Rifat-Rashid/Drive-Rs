@@ -46,6 +46,7 @@ final class WeatherCycle {
     };
 
     private double seconds;
+    final LandscapeSettings landscape=new LandscapeSettings();
     final Vector3 sun = new Vector3(), zenith = new Vector3(), haze = new Vector3(), scatter = new Vector3();
     float phase, clouds, storm, rain, wet, headlights, night;
 

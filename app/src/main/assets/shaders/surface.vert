@@ -4,6 +4,9 @@ layout(location=0) in vec3 a_position;
 layout(location=1) in vec3 a_normal;
 layout(location=2) in vec2 a_texCoord0;
 layout(location=3) in vec4 a_color;
+layout(location=4) in vec4 a_root;
+layout(location=5) in vec4 a_slopeYaw;
+layout(location=6) in vec4 a_plant;
 uniform mat4 u_viewProjection;
 uniform mat4 u_model;
 uniform mat4 u_cones[32];
@@ -24,6 +27,7 @@ uniform highp sampler2D u_irradiance;
 uniform bool u_hasIrradiance;
 out vec4 indirectLight;
 uniform vec2 u_wind; // one turn per weather cycle, strength
+uniform vec3 u_grove; // landscape upgrade, fine wind and canopy detail
 uniform int u_bendCount;
 uniform vec4 u_bendBounds;
 uniform vec4 u_bendPath[7], u_bendShape[7], u_bendForce[7];
@@ -79,6 +83,25 @@ vec3 inWind(vec3 p) {
         else weight=step(uv.y,.95);
     }
     float t=u_wind.x;
+    if (u_grove.x>0.) {
+        // One 70 m gust shared by adjacent plants, with slower crown motion
+        // and shorter ripples. Integer harmonics join across the weather loop.
+        float field=dot(p.xz,vec2(.082,.027));
+        float gust=sin(field-29.*t)+.35*sin(field*.48+dot(p.xz,vec2(-.027,.052))-47.*t);
+        float sway=sin(dot(p,vec3(.251,.162,.071))-89.*t);
+        float ripple=u_grove.y>0. ? sin(dot(p,vec3(1.11,1.32,.67))-281.*t) : 0.;
+        bool card=type>=3 && type<=5;
+        float amplitude=card ? .225 : type==6 ? .078 : .103;
+        if (type==1 && (u_mode & 16777216)!=0)
+            weight*=smoothstep(.35,9.,a_position.y);
+        vec3 flow=vec3(1.,0.,.30)*(.32+.48*gust+.26*sway);
+        if (!card) flow+=vec3(.091,.055,-.103)*ripple;
+        if (type==6) flow.y-=.27*abs(flow.x);
+        if (type==6 && (u_mode & 134217728)!=0) weight*=smoothstep(0.,.28,a_root.w);
+        vec3 displaced=p+weight*u_wind.y*amplitude*flow;
+        if (type==6 || type==1 || type==2) return brushed(p,displaced,type,weight);
+        return displaced;
+    }
     float gust=sin(dot(p.xz,vec2(.126,.035))-39.*t);
     float sway=sin(dot(p,vec3(.19,.24,.081))-91.*t);
     float flutter=sin(dot(p,vec3(.87,1.43,.53))-367.*t);
@@ -140,8 +163,27 @@ void main() {
     mat4 model = (u_mode & 1073741824)!=0 ? u_cones[gl_InstanceID] : u_model;
     vec4 world = model * vec4(a_position, 1.);
     tex = a_texCoord0;
+    normal = mat3(model) * a_normal;
+    tint = a_color;
     if (u_enhanced && !u_garage) {
-        if (((u_mode>>21)&7)==6) {
+        if ((u_mode & 134217728)!=0 && ((u_mode>>21)&7)==3) {
+            // The atlas fits the original X and Z views side by side. Keep
+            // wind anchored to the original unmodified UVs in inWind().
+            tex=vec2(tex.x*1.90-.37*step(.37,tex.x)+.015,(tex.y-1.)*2.10+.965);
+        } else if ((u_mode & 134217728)!=0) {
+            // One compact record per root, shared by curved blades and cutout
+            // clumps. The two leading coefficients track the real terrain slope.
+            vec2 yaw=a_slopeYaw.zw;
+            mat2 turn=mat2(yaw,vec2(-yaw.y,yaw.x));
+            float h=a_root.w;
+            float width=smoothstep(0.,.16,h);
+            vec2 local=turn*a_position.xz*width;
+            world.xyz=a_root.xyz+vec3(local.x,dot(local,a_slopeYaw.xy)+a_position.y*h,local.y);
+            normal.xz=turn*a_normal.xz-.56*a_slopeYaw.xy;
+            float variant=floor(fract(abs(yaw.x-yaw.y)*3.73)*4.);
+            tex.x+=.25*variant;
+            tint.rgb*=a_plant.rgb;
+        } else if (((u_mode>>21)&7)==6) {
             // Three crossed quads share one anchor. Vary the axis per anchor,
             // keeping both roots inside the baked clearance around the road.
             // Three indexed quads per root, four distinct corners each.
@@ -157,14 +199,22 @@ void main() {
             }
             float fade=smoothstep(u_foliageRange.x,u_foliageRange.y,distance(world.xz,u_eye.xz));
             world.y-=.57*(1.-a_texCoord0.y)*fade;
+        } else if ((u_mode & 16777216)!=0 && u_grove.z>0.) {
+            // Nonuniform trunk/crown scales need a reciprocal normal transform.
+            vec3 scale2=vec3(dot(model[0].xyz,model[0].xyz),dot(model[1].xyz,model[1].xyz),
+                             dot(model[2].xyz,model[2].xyz));
+            normal=normalize(mat3(model)*(a_normal/max(scale2,vec3(.0001))));
+            if ((u_mode & 1)!=0) {
+                float variation=fract(dot(model[3].xz,vec2(.0813,.1357)));
+                float crown=smoothstep(1.,19.,a_position.y);
+                tint.rgb*=mix(vec3(.956,.982,.94),vec3(1.074,1.016,.975),variation)*mix(.92,1.04,crown);
+            }
         }
         world.xyz=inWind(world.xyz);
     }
     ray = u_eye - world.xyz;
     // Preserve millimetre-scale detail even kilometres from the world origin.
     panel = a_position;
-    normal = mat3(model) * a_normal;
-    tint = a_color;
     if (u_enhanced && !u_garage) {
         indirectLight=transport(world.xyz,normal);
         fixedShadow=(u_fixedVP*world).xyz*.5+.5;

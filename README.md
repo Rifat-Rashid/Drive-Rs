@@ -16,6 +16,12 @@ Driving requires a separate compatible content pack in `app/src/main/assets/loca
 
 The Android layer hosts libGDX. Physics runs at 100 Hz on the simulation thread with a positive-Z forward axis. Only the renderer converts to the negative-Z camera frame. Native third-party notices are packaged with the application.
 
+## Enhanced scenery
+
+With a compatible driving pack, select **Enhanced** in Options and open **Scenery**. Realistic scenery defaults to detailed terrain and trees, High grass, wind and bending around the car. Low, Medium and High use the same plant positions. Lower levels draw fewer clumps and fade them closer to the camera.
+
+Choose **Standard** in Scenery to return to the earlier landscape while keeping your **Roads** settings. Legacy retains its original rendering. New grass is decorative and has no collision or grip effect. Packs without meadow masks use the previous roadside grass where available.
+
 ## Driving with a Windows keyboard
 
 Enable hardware keyboard input on the `Pixel_10` AVD. With that emulator closed, run `powershell -NoProfile -File .\Start-DrivePixel.ps1` from the project root. Select the running device in Android Studio and run the app. Click inside the standalone emulator window to give it keyboard focus.
@@ -35,8 +41,10 @@ Two opt-in instrumentation tests accept headerless CSV files in the debug app's 
 | Test | Argument | Input | Output |
 | --- | --- | --- | --- |
 | `WorldAuditTest` | `-e worldAudit 1` | `world-plan.csv` with ID, Enhanced flag, X, Z, eye height, yaw, pitch, weather time, race flag, approach distance and optional absolute eye Y | `world-audit.bin` with camera metadata, color, static draw IDs and depth |
-| `WorldDriveAuditTest` | `-e worldDrive 1` | `drives.csv` with route ID, X, Y, Z, heading, weather time and target displacement | `drive-frames.csv` and chase, orbit and finish screenshots |
+| `WorldDriveAuditTest` | `-e worldDrive 1` | `drives.csv` with route ID, X, Y, Z, heading, weather time, target displacement and optional grass preset | `drive-frames.csv` and chase, orbit and finish screenshots |
 
 Use metres and degrees in simulation coordinates and 0 or 1 for flags. The camera test forces a small render surface for repeatable captures. Measure driving frame times with the drive test.
+
+The optional eighth column of the drive test selects Standard (-1) or Realistic with Low (0), Medium (1) or High (2) grass. It also enables CPU timing for grass collection and submission. These settings apply only to the test session.
 
 For draw counts, add `-e glStats 1` to a `WorldAuditTest` run. Each camera record then includes GL calls, draw calls, texture bindings and the vertex count reported by libGDX. Add `-e terrainStats 1` alongside it to count batches hidden by terrain. Use the same camera plan for both builds and turn profiling off when comparing frame times. GL interception adds overhead.
